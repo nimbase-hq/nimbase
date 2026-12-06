@@ -1435,7 +1435,11 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
       ...repoDetail,
       skills: repoDetail.skills.map((s) =>
         "patch" in s
-          ? { ...s, patch: s.patch + "\\ No newline at end of file\n" }
+          ? {
+              ...s,
+              latest: 6,
+              patch: s.patch + "\\ No newline at end of file\n",
+            }
           : s,
       ),
     },
@@ -1462,7 +1466,7 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
   ])
     expect(screen.getAllByText(value).length).toBeGreaterThan(0);
   expect(
-    screen.getByRole("row", { name: /run-tests v5 Edited here/ }),
+    screen.getByRole("row", { name: /run-tests v5 → v6 Edited here/ }),
   ).toBeTruthy();
   await user.click(await button("Use in every repo"));
   await screen.findByText(

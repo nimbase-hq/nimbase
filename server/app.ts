@@ -574,7 +574,7 @@ export function createApp(
       c.get("userId"),
       c.req.param("name"),
     );
-    await deliveries.removeRepo(db, a, c.req.param("id"));
+    await deliveries.removeRepo(db, client, a, c.req.param("id"));
     return c.body(null, 204);
   });
   app.get("/api/github/install", async (c) =>

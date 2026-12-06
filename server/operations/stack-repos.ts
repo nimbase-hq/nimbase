@@ -200,17 +200,21 @@ export const repoOperations = [
         const targets = await Promise.all(
           remove.map((n) => delivery.targetRepo(db, a.stackId, n, true)),
         );
-        for (const r of targets) await delivery.removeRepo(db, a, r.id);
+        for (const r of targets) await delivery.removeRepo(db, client, a, r.id);
         return (
           "Stopped updating " +
           remove.join(", ") +
           ". Their files stay in place. Call list_stack_repos to see remaining repos."
         );
       }
-      return (
-        summary((await delivery.updateRepos(db, client, a)).repos) +
-        "\nReview open pull requests and merge them in GitHub."
-      );
+      const { repos } = await delivery.updateRepos(db, client, a);
+      if (!repos.length) return summary(repos);
+      const closing = repos.some((r) => r.pr)
+        ? "Review open pull requests and merge them in GitHub."
+        : repos.every((r) => r.status === "current")
+          ? "Every repo is up to date."
+          : "Check the repo statuses above and retry.";
+      return summary(repos) + "\n" + closing;
     },
   }),
   repoOperation({
@@ -226,21 +230,22 @@ export const repoOperations = [
       action: z.enum(["use_everywhere", "use_shared"]),
     }),
     run: async ({ db, a, client }, { repo, skill, action }) => {
+      const result = await delivery.resolveEdit(
+        db,
+        client,
+        a,
+        await delivery.targetRepo(db, a.stackId, repo, true),
+        skill,
+        action === "use_everywhere" ? "promote" : "reset",
+      );
       return (
-        detail(
-          await delivery.resolveEdit(
-            db,
-            client,
-            a,
-            await delivery.targetRepo(db, a.stackId, repo, true),
-            skill,
-            action === "use_everywhere" ? "promote" : "reset",
-          ),
-        ) +
+        detail(result) +
         "\n" +
         (action === "use_everywhere"
           ? "Call update_stack_repos to send the shared version to other repos."
-          : "Review the pull request and merge it in GitHub.")
+          : result.pr
+            ? "Review the pull request and merge it in GitHub."
+            : "The repo is up to date.")
       );
     },
   }),

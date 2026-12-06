@@ -455,7 +455,7 @@ export function RepoScreen({
                       <TableCell>
                         v{s.base ?? s.latest}
                         {s.base !== null &&
-                          ["open", "conflict", "behind"].includes(s.status) &&
+                          s.base < s.latest &&
                           " → v" + s.latest}
                       </TableCell>
                       <TableCell

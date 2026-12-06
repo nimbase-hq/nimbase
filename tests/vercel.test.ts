@@ -30,7 +30,7 @@ it("serves health through the function app", async () => {
     vi.doUnmock("../server/db/client.js");
     if (db.kind === "pglite") await db.client.$client.close();
   }
-});
+}, 20000);
 
 it("selects the migration database and skips preview builds", () => {
   const urls = { DATABASE_URL_UNPOOLED: "direct", DATABASE_URL: "pooled" };

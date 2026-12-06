@@ -129,10 +129,11 @@ export async function deliver(
   id: string,
   options?: { replace?: string },
 ) {
+  return queueRepo(id, () => update(db, client, id, options?.replace));
+}
+async function queueRepo(id: string, work: () => Promise<void>) {
   const previous = running.get(id);
-  const task = (previous ?? Promise.resolve())
-    .catch(() => {})
-    .then(() => update(db, client, id, options?.replace));
+  const task = (previous ?? Promise.resolve()).catch(() => {}).then(work);
   running.set(id, task);
   try {
     await task;
@@ -298,7 +299,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     ).sha;
     await client.pointBranch(full, scan.token, branch, head, !!pr);
     const body = [
-      "Updated: " + updated.join(", "),
+      ...(updated.length ? ["Updated: " + updated.join(", ")] : []),
       "Repo edits kept: " + (kept.join(", ") || "none"),
       "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
       ...(links.length ? ["Links added: " + links.join(", ")] : []),
@@ -515,7 +516,7 @@ export async function deliveryAccess(db: Db, uid: string, name: string) {
   return db.transaction(async (tx) => {
     const member = await memberContext(tx, uid, true);
     const permission = await skillPermission(tx, member, name, stack);
-    return { ...member, stackId: permission.id };
+    return { ...member, stackId: permission.id, stackName: name };
   });
 }
 export async function targetRepo(
@@ -700,11 +701,40 @@ export async function resolveEdit(
   } else await deliver(db, client, repo.id, { replace: name });
   return repoDetail(db, client, await targetRepo(db, a.stackId, repo.id));
 }
-export async function removeRepo(db: Db, a: DeliveryAccess, id: string) {
-  await db.transaction(async (tx) => {
-    await lockWorkspace(tx, a.workspaceId);
-    await tx
-      .delete(stackRepo)
-      .where(and(eq(stackRepo.stackId, a.stackId), eq(stackRepo.id, id)));
+export async function removeRepo(
+  db: Db,
+  client: Client,
+  a: DeliveryAccess,
+  id: string,
+) {
+  await queueRepo(id, async () => {
+    const condition = and(
+      eq(stackRepo.stackId, a.stackId),
+      eq(stackRepo.id, id),
+    );
+    const [repo] = await db.select().from(stackRepo).where(condition);
+    if (repo?.prNumber)
+      await closeDelivery(client, repo, repo.prNumber, a.stackName).catch(
+        () => {},
+      );
+    await db.transaction(async (tx) => {
+      await lockWorkspace(tx, a.workspaceId);
+      await tx.delete(stackRepo).where(condition);
+    });
   });
+}
+async function closeDelivery(
+  client: Client,
+  repo: Repo,
+  prNumber: number,
+  stackName: string,
+) {
+  const token = await client.token(repo.installationId);
+  const pull = await client.pull(repo.fullName, token, prNumber);
+  if (pull.state === "open" && !pull.merged) {
+    await client.closePull(repo.fullName, token, prNumber);
+    const branch = "nimbase/" + stackName;
+    if (branch !== (await client.repo(repo.fullName, token)).default_branch)
+      await client.deleteBranch(repo.fullName, token, branch);
+  }
 }

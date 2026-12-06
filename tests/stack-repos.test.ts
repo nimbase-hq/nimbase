@@ -70,6 +70,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     const mergedPulls = new Set<number>();
     const branches = new Set<number>();
     let ledgerPull = 0;
+    let failBranchDelete = false;
     const server = createApp(db, auth, null, async (input, init) => {
       const p = new URL(String(input)).pathname;
       const body = JSON.parse(String(init?.body ?? "{}"));
@@ -134,6 +135,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       }
       if (route === "/git/refs/heads/nimbase/kit") {
         if (init?.method === "DELETE") {
+          if (failBranchDelete) return new Response(null, { status: 503 });
           branches.delete(repo.id);
           return new Response(null, { status: 204 });
         }
@@ -264,6 +266,21 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     await accept();
     expect((await status()).status).toBe("current");
     expect(branches.has(1)).toBe(false);
+    expect(await call("update_stack_repos", { stack: "kit" })).toContain(
+      "Check the repo statuses above and retry.",
+    );
+    expect((await req("/" + first[0].id, "DELETE")).status).toBe(204);
+    expect(await call("update_stack_repos", { stack: "kit" })).toMatch(
+      /Every repo is up to date\.$/,
+    );
+    expect(
+      await call("resolve_repo_edit", {
+        stack: "kit",
+        repo: full,
+        skill: "guide",
+        action: "use_shared",
+      }),
+    ).toMatch(/The repo is up to date\.$/);
     for (const [p, v] of Object.entries(files))
       archive[p.replace(".claude", ".agents")] = v;
     archive[path.replace(".claude", ".agents")] += "\nRepo note";
@@ -288,9 +305,9 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         content: "../../.agents/skills/notes",
       },
     ]);
-    expect(patches.get(linked.pr!.number)?.body.split("\n")).toContain(
-      "Links added: notes",
-    );
+    const body = patches.get(linked.pr!.number)?.body;
+    expect(body?.split("\n")).toContain("Links added: notes");
+    expect(body).not.toMatch(/^Updated:/m);
     await edit(instructions.replace("Last", "Shared"));
     expect((await status()).status).toBe("behind");
     expect(await call("update_stack_repos", { stack: "kit" })).toContain(
@@ -434,7 +451,32 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         remove: [repos[1].full_name],
       }),
     ).toContain("Stopped updating");
+    expect(patches.get(linked.pr!.number)).toEqual({ state: "closed" });
+    expect(branches.has(2)).toBe(false);
+    expect((await req("/" + existing.id)).status).toBe(404);
     expect((await req("/" + id, "DELETE")).status).toBe(204);
+    expect(patches.get(ledgerPull)).toEqual({ state: "closed" });
+    expect(branches.has(1)).toBe(false);
+    const mergedFiles = { ...files };
+    expect(files[path]).toContain("Repo ending");
+    await edit("Another shared update");
+    await action("", "POST", targets(1, 2));
+    await edit("A subsequent update");
+    const retry = stackRepos.parse(await action("/update", "POST")).repos;
+    expect(retry.every((r) => r.pr)).toBe(true);
+    failBranchDelete = true;
+    expect((await req("/" + retry[1].id, "DELETE")).status).toBe(204);
+    expect(
+      await call("update_stack_repos", {
+        stack: "kit",
+        remove: [repos[1].full_name],
+      }),
+    ).toContain("Stopped updating");
+    expect(branches.has(2)).toBe(true);
+    expect((await req("/" + retry[0].id)).status).toBe(404);
+    expect(files).toEqual(mergedFiles);
+    expect(branches.has(1)).toBe(true);
+    expect((await req("/" + retry[1].id)).status).toBe(404);
     expect(
       await db.client
         .select()
