@@ -30,6 +30,9 @@ Where the product and the infrastructure stand.
 - Pushes and manual syncs follow the default branch, adding new members, versioning changed skills and removing missing folders. Skipped folders record a reason on their stack.
 - A failed or partial scan changes nothing. A broken `SKILL.md` skips that folder.
 - Disconnecting keeps the skills and stacks as editable copies without a repo source.
+- Admins can deliver a stack to installed repositories through pull requests.
+- Each repo copy remembers its shared version. Updates keep repo edits and mark overlapping changes for review.
+- An admin can promote a repo edit to the shared skill or reset the copy through a pull request.
 
 ## Onboarding
 
@@ -56,8 +59,8 @@ Where the product and the infrastructure stand.
 - One connector serves every agent: a remote MCP server with OAuth, at `/mcp` on the app's address.
 - The web app has a connect step for each agent, and lists the agents a person has connected. A person can disconnect an agent.
 - Agent-first: what a person can do in the web app, an agent can do through the connector. Signing in, connecting a GitHub repo, exporting or deleting the workspace, deleting an account and disconnecting an agent stay in the web app.
-- 24 tools, each defined once in a single list: the guide; find, use, read, save, upload, history and restore for skills; list, read, save and switch for stacks; delete, share, public link, import from GitHub and update from source for both; workspace and usage; invite, member, team and workspace settings for admins; report an issue.
-- The four people and settings tools are listed only for admins.
+- 28 tools, each defined once in a single list: the guide; find, use, read, save, upload, history and restore for skills; list, read, save and switch for stacks; delete, share, public link, import from GitHub and update from source for both; workspace and usage; invite, member, team and workspace settings plus list_stack_repos, add_stack_to_repos, update_stack_repos and resolve_repo_edit for admins; report an issue.
+- The eight people, settings and stack delivery tools are listed only for admins.
 - Reading a skill to edit it does not count as a use. Only following a skill does.
 - Updates are patches: what a call leaves out is kept.
 - The guide has seven topics, loaded one at a time: the core, building a stack, writing skills, sharing, importing, reviewing and local files.

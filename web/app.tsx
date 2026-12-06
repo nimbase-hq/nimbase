@@ -1,3 +1,4 @@
+import { RepoPage } from "./pages/stack-repos";
 import { Welcome } from "./pages/welcome";
 import { Stacks, StackPage } from "./pages/stack";
 import { PageHeader } from "./components/page-header";
@@ -36,6 +37,10 @@ const previews = import.meta.env.DEV
       { path: "/preview/connect", Screen: lazy(() => import("./dev/connect")) },
       { path: "/preview/share", Screen: lazy(() => import("./dev/share")) },
       { path: "/preview/stack", Screen: lazy(() => import("./dev/stack")) },
+      ...["stack-repos", "add-to-repos", "stack-repo"].map((slug) => ({
+        path: "/preview/" + slug,
+        Screen: lazy(() => import("./dev/stack-repos")),
+      })),
       { path: "/preview/people", Screen: lazy(() => import("./dev/people")) },
     ]
   : [];
@@ -105,6 +110,7 @@ export function App() {
             }
           />
           <Route path="/stacks" element={<Stacks />} />
+          <Route path="/stacks/:name/repos/:id" element={<RepoPage />} />
           <Route path="/stacks/:name" element={<StackPage />} />
           <Route path="*" element={<PageHeader>Page not found</PageHeader>} />
           <Route

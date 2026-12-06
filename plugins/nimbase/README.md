@@ -4,7 +4,7 @@ Find, use, save and share your team's agent skills from your coding agent.
 
 The plugin adds two things:
 
-- The Nimbase connector, so your agent can read and save the team's skills.
+- The Nimbase connector, so your agent can read and save the team's skills. Workspace admins can also send stacks to GitHub repos and review repo edits.
 - A `team-skills` skill, which tells the agent to look for a team skill before it starts a task.
 
 ## Install

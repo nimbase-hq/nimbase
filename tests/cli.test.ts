@@ -344,6 +344,14 @@ test("runs connector commands from the live tool schemas", async () => {
       ).result;
     const { tools } = await direct("tools/list", {});
     const names = operations.map((o) => o.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "list_stack_repos",
+        "add_stack_to_repos",
+        "update_stack_repos",
+        "resolve_repo_edit",
+      ]),
+    );
     expect(new Set(names).size).toBe(names.length);
     expect(tools.map((t: { name: string }) => t.name)).toEqual(names);
     expect(await command("commands")).toBe(0);

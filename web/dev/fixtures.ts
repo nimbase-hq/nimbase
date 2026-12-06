@@ -118,3 +118,72 @@ export const access = [
   ["Hannah Lindqvist", "Can edit"],
   ["Anyone with the link", "Can use"],
 ] as const;
+
+const folder = ".claude/skills";
+const samples = [
+  ["ledger-api", "current"],
+  ["web-app", "current"],
+  ["mobile-client", "current"],
+  ["data-pipelines", "open", 212],
+  ["billing-worker", "conflict", 88],
+  ["docs-site", "behind"],
+] as const;
+export const repoList = {
+  repos: samples.map(([id, status, number]) => ({
+    id,
+    fullName: "brackenmoor/" + id,
+    status,
+    folder,
+    skills: 7,
+    edits: id === "mobile-client" ? 1 : 0,
+    pr: number
+      ? {
+          number,
+          url: "https://github.com/brackenmoor/" + id + "/pull/" + number,
+        }
+      : null,
+  })),
+};
+export const repoChoices = {
+  repos: [...repoList.repos.map((r) => r.id), "asset-worker", "report-api"].map(
+    (id, i) => ({
+      installationId: "1",
+      repoId: String(i + 1),
+      fullName: "brackenmoor/" + id,
+      added: i < repoList.repos.length,
+    }),
+  ),
+};
+export const repoDetail = {
+  ...repoList.repos[4],
+  skills: [
+    ...(
+      [
+        ["ci-prep", 9],
+        ["fix-bug", 4],
+        ["code-dedup", 3],
+      ] as const
+    ).map(([name, base]) => ({
+      name,
+      base,
+      latest: base,
+      status: "current" as const,
+    })),
+    {
+      name: "run-tests",
+      base: 5,
+      latest: 5,
+      status: "edited" as const,
+      patch:
+        "--- SKILL.md\n+++ SKILL.md\n@@ -1,1 +1,3 @@\n Run tests\n+Start the queue emulator first:\n+make emulator-up\n",
+    },
+    { name: "spec-check", base: 5, latest: 6, status: "open" as const },
+    { name: "submit-pr", base: 7, latest: 8, status: "conflict" as const },
+    {
+      name: "upgrade-packages",
+      base: 2,
+      latest: 2,
+      status: "current" as const,
+    },
+  ],
+};

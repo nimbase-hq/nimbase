@@ -21,13 +21,14 @@ export async function request<T>(
   return schema.parse(value);
 }
 export function useResource<T>(
-  path: string,
+  path: string | null,
   schema: z.ZodType<T>,
   revision = 0,
 ) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState("");
   useEffect(() => {
+    if (path === null) return;
     let active = true;
     request(path, schema)
       .then((value) => {

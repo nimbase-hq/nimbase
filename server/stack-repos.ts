@@ -1,0 +1,595 @@
+import { memberContext } from "./people.js";
+import { z } from "zod";
+import { and, eq, desc } from "drizzle-orm";
+import { merge } from "node-diff3";
+import { createPatch } from "diff";
+import {
+  githubInstallation,
+  stackRepo,
+  stackRepoSkill,
+  stack,
+  skillVersion,
+} from "./db/schema.js";
+import { type github, type TreeChange } from "./github.js";
+import { readTree } from "./github-sync.js";
+import { stackMembers } from "./stacks.js";
+import {
+  historyVersion,
+  sameFiles,
+  SkillError,
+  type Db,
+  lockWorkspace,
+  type Access,
+  saveSkill,
+  requireLocal,
+  skillPermission,
+  requireEdit,
+} from "./skills.js";
+import { isSkillText } from "./uploads.js";
+type Client = ReturnType<typeof github>;
+type Scan = Awaited<ReturnType<typeof readTree>>;
+type Files = { path: string; content: string }[];
+type Repo = typeof stackRepo.$inferSelect;
+async function members(db: Db, id: string) {
+  return Promise.all(
+    (await stackMembers(db, id)).map(async (m) => {
+      const [v] = await db
+        .select({ latest: skillVersion.number })
+        .from(skillVersion)
+        .where(eq(skillVersion.skillId, m.skillId))
+        .orderBy(desc(skillVersion.number))
+        .limit(1);
+      return { ...m, ...v };
+    }),
+  );
+}
+function detectedFolder(scan: Scan, fallback: string) {
+  for (const folder of [".agents/skills", ".claude/skills"])
+    if (
+      scan.tree.tree.some(
+        (e) =>
+          e.type === "blob" &&
+          e.mode !== "120000" &&
+          e.path.startsWith(folder + "/") &&
+          /^[^/]+\/SKILL\.md$/.test(e.path.slice(folder.length + 1)),
+      )
+    )
+      return folder;
+  return fallback;
+}
+async function copy(client: Client, repo: Repo, scan: Scan, name: string) {
+  const prefix = repo.folder + "/" + name + "/";
+  return Promise.all(
+    scan.tree.tree
+      .filter((e) => e.type === "blob" && e.path.startsWith(prefix))
+      .map(async (e) => {
+        const bytes = await client.blob(repo.fullName, e.sha, scan.token);
+        if (e.mode === "120000" || !isSkillText(bytes))
+          throw new Error("The skill contains a link or binary file.");
+        return { path: e.path.slice(prefix.length), content: bytes.toString() };
+      }),
+  );
+}
+export function mergeFiles(
+  base: Files,
+  ours: Files,
+  theirs: Files,
+  repo: string,
+  name: string,
+) {
+  const files: Files = [];
+  let conflict = false;
+  for (const path of new Set([...ours, ...theirs].map((f) => f.path))) {
+    const at = (list: Files) => list.find((f) => f.path === path)?.content;
+    const a = at(ours),
+      o = at(base),
+      b = at(theirs);
+    if (a === undefined && o !== undefined) continue;
+    if (a === o || a === b) {
+      if (b !== undefined) files.push({ path, content: b });
+      continue;
+    }
+    if (o === b) {
+      if (a !== undefined) files.push({ path, content: a });
+      continue;
+    }
+    const lines = (s: string | undefined) =>
+      s === undefined ? [] : s.split("\n");
+    const result = merge(lines(a), lines(o), lines(b), {
+      label: { a: repo, b: name },
+    });
+    conflict ||= result.conflict;
+    files.push({ path, content: result.result.join("\n") });
+  }
+  return { files, conflict };
+}
+const running = new Map<string, Promise<void>>();
+export async function deliver(
+  db: Db,
+  client: Client,
+  id: string,
+  options?: { replace?: string },
+) {
+  const previous = running.get(id);
+  const task = (previous ?? Promise.resolve())
+    .catch(() => {})
+    .then(() => update(db, client, id, options?.replace));
+  running.set(id, task);
+  try {
+    await task;
+  } finally {
+    if (running.get(id) === task) running.delete(id);
+  }
+}
+async function update(db: Db, client: Client, id: string, replace?: string) {
+  const [record] = await db
+    .select({
+      repo: stackRepo,
+      name: stack.name,
+      workspaceId: stack.workspaceId,
+    })
+    .from(stackRepo)
+    .innerJoin(stack, eq(stack.id, stackRepo.stackId))
+    .where(eq(stackRepo.id, id));
+  if (!record) return;
+  const { repo, name, workspaceId } = record,
+    full = repo.fullName;
+  const scan = await readTree(client, full, repo.installationId);
+  if (!repo.checkedAt) repo.folder = detectedFolder(scan, repo.folder);
+  const previous = await db
+    .select()
+    .from(stackRepoSkill)
+    .where(eq(stackRepoSkill.stackRepoId, id));
+  let pr = repo.prNumber,
+    url = repo.prUrl;
+  if (pr) {
+    const pull = await client.pull(full, scan.token, pr);
+    if (pull.state === "closed" || pull.merged) {
+      for (const row of previous) {
+        if (pull.merged && row.pending !== null) row.base = row.pending;
+        row.pending = null;
+        row.conflict = false;
+      }
+      pr = null;
+      url = null;
+    }
+  }
+  const changes: TreeChange[] = [],
+    rows: typeof previous = [],
+    updated: string[] = [],
+    kept: string[] = [],
+    conflicts: string[] = [];
+  for (const m of await members(db, repo.stackId)) {
+    const old = previous.find((r) => r.skillId === m.skillId);
+    const row = old ?? {
+      stackRepoId: id,
+      skillId: m.skillId,
+      base: m.latest,
+      edited: false,
+      conflict: false,
+      pending: null,
+    };
+    const ours = await copy(client, repo, scan, m.name);
+    const latest = (await historyVersion(db, m.skillId, m.latest)).files;
+    const base =
+      row.base === m.latest
+        ? latest
+        : (await historyVersion(db, m.skillId, row.base)).files;
+    const resetting =
+      replace === m.name || (pr && row.pending === row.base && row.edited);
+    row.edited = ours.length > 0 && !sameFiles(ours, base);
+    row.pending = null;
+    row.conflict = false;
+    let target = ours;
+    if (resetting || !ours.length) target = latest;
+    else if (row.base !== m.latest) {
+      const result = row.edited
+        ? mergeFiles(base, ours, latest, full, name)
+        : { files: latest, conflict: false };
+      target = result.files;
+      row.conflict = result.conflict;
+    }
+    if (row.edited && !resetting) kept.push(m.name);
+    if (row.conflict) conflicts.push(m.name);
+    if (!sameFiles(target, ours)) {
+      row.pending = m.latest;
+      updated.push(m.name);
+      const prefix = repo.folder + "/" + m.name + "/";
+      for (const path of new Set([...ours, ...target].map((f) => f.path))) {
+        const content = target.find((f) => f.path === path)?.content;
+        if (content === ours.find((f) => f.path === path)?.content) continue;
+        const mode =
+          scan.tree.tree.find((e) => e.path === prefix + path)?.mode ??
+          "100644";
+        changes.push({
+          path: prefix + path,
+          mode,
+          type: "blob",
+          ...(content === undefined ? { sha: null } : { content }),
+        });
+      }
+    } else {
+      row.base = m.latest;
+      row.edited = !sameFiles(ours, latest);
+    }
+    rows.push(row);
+  }
+  if (changes.length || pr) {
+    const title = "Update " + name + " skills",
+      branch = "nimbase/" + name;
+    if (branch === scan.branch)
+      throw new SkillError(409, "The delivery branch is the default branch.");
+    let head = scan.head.sha;
+    if (changes.length) {
+      const tree = await client.createTree(
+        full,
+        scan.token,
+        scan.tree.sha,
+        changes,
+      );
+      head = (
+        await client.createCommit(full, scan.token, title, tree.sha, head)
+      ).sha;
+    }
+    await client.pointBranch(full, scan.token, branch, head, !!pr);
+    const body = [
+      "Updated: " + updated.join(", "),
+      "Repo edits kept: " + (kept.join(", ") || "none"),
+      "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
+    ].join("\n");
+    if (pr) await client.updatePull(full, scan.token, pr, title, body);
+    else {
+      const pull = await client.openPull(
+        full,
+        scan.token,
+        branch,
+        scan.branch,
+        title,
+        body,
+      );
+      pr = pull.number;
+      url = pull.html_url;
+    }
+  }
+  await db.transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const saved = await tx
+      .update(stackRepo)
+      .set({
+        folder: repo.folder,
+        defaultBranch: scan.branch,
+        checkedAt: new Date(),
+        prNumber: pr,
+        prUrl: url,
+      })
+      .where(eq(stackRepo.id, id))
+      .returning({ id: stackRepo.id });
+    if (!saved.length) return;
+    await tx.delete(stackRepoSkill).where(eq(stackRepoSkill.stackRepoId, id));
+    if (rows.length) await tx.insert(stackRepoSkill).values(rows);
+  });
+}
+async function describe(
+  db: Db,
+  repo: Repo,
+  live?: { client: Client; scan: Scan; allFiles: boolean },
+) {
+  const rows = await db
+    .select()
+    .from(stackRepoSkill)
+    .where(eq(stackRepoSkill.stackRepoId, repo.id));
+  const skills = await Promise.all(
+    (await members(db, repo.stackId)).map(async (m) => {
+      const row = rows.find((r) => r.skillId === m.skillId);
+      let edited = row?.edited,
+        patch: string | undefined;
+      if (live && row) {
+        const ours = await copy(live.client, repo, live.scan, m.name);
+        const base = (await historyVersion(db, m.skillId, row.base)).files;
+        edited = ours.length > 0 && !sameFiles(ours, base);
+        if (edited || row.conflict) {
+          const paths = live.allFiles
+            ? new Set([...base, ...ours].map((f) => f.path))
+            : ["SKILL.md"];
+          patch = Array.from(paths)
+            .flatMap((path) => {
+              const before = base.find((f) => f.path === path)?.content;
+              const after = ours.find((f) => f.path === path)?.content;
+              return live.allFiles && before === after
+                ? []
+                : [createPatch(path, before ?? "", after ?? "")];
+            })
+            .join("\n");
+        }
+      }
+      return {
+        name: m.name,
+        latest: m.latest,
+        base: row?.base ?? null,
+        status: row?.conflict
+          ? "conflict"
+          : row?.pending
+            ? "open"
+            : edited
+              ? "edited"
+              : !row || row.base < m.latest
+                ? "behind"
+                : "current",
+        patch,
+      };
+    }),
+  );
+  const pr = repo.prNumber ? { number: repo.prNumber, url: repo.prUrl! } : null;
+  const status = pr
+    ? rows.some((r) => r.conflict)
+      ? "conflict"
+      : "open"
+    : skills.some((s) => s.base === null || s.base < s.latest)
+      ? "behind"
+      : "current";
+  return {
+    detail: {
+      id: repo.id,
+      fullName: repo.fullName,
+      folder: repo.folder,
+      status,
+      pr,
+      skills,
+    },
+    edits: rows.filter((r) => r.edited).length,
+    count: rows.length,
+  };
+}
+export async function listRepos(db: Db, id: string) {
+  const repos = await db
+    .select()
+    .from(stackRepo)
+    .where(eq(stackRepo.stackId, id))
+    .orderBy(stackRepo.fullName);
+  return Promise.all(
+    repos.map(async (repo) => {
+      const { detail, edits, count } = await describe(db, repo);
+      return { ...detail, skills: count, edits };
+    }),
+  );
+}
+export async function repoDetail(
+  db: Db,
+  client: Client,
+  repo: Repo,
+  allFiles = false,
+) {
+  const scan = await readTree(client, repo.fullName, repo.installationId);
+  return (await describe(db, repo, { client, scan, allFiles })).detail;
+}
+export async function promote(
+  db: Db,
+  client: Client,
+  a: Access,
+  repo: Repo,
+  name: string,
+) {
+  const m = (await members(db, repo.stackId)).find((m) => m.name === name);
+  if (!m) throw new SkillError(404, "Skill not found.");
+  const scan = await readTree(client, repo.fullName, repo.installationId),
+    files = await copy(client, repo, scan, name);
+  await db.transaction(async (tx) => {
+    await lockWorkspace(tx, a.workspaceId);
+    requireEdit((await skillPermission(tx, a, name)).level);
+    await requireLocal(tx, m.skillId);
+    const saved = await saveSkill(tx, a, name, {
+      kind: "files",
+      base: m.latest,
+      files,
+      message: "From " + repo.fullName,
+    });
+    const fields = {
+      base: saved.version,
+      edited: false,
+      conflict: false,
+      pending: null,
+    };
+    await tx
+      .insert(stackRepoSkill)
+      .values({ ...fields, stackRepoId: repo.id, skillId: m.skillId })
+      .onConflictDoUpdate({
+        target: [stackRepoSkill.stackRepoId, stackRepoSkill.skillId],
+        set: fields,
+      });
+  });
+}
+export async function deliveryAccess(db: Db, uid: string, name: string) {
+  return db.transaction(async (tx) => {
+    const member = await memberContext(tx, uid, true);
+    const permission = await skillPermission(tx, member, name, stack);
+    return { ...member, stackId: permission.id };
+  });
+}
+export async function targetRepo(
+  db: Db,
+  stackId: string,
+  id: string,
+  byName = false,
+) {
+  const [repo] = await db
+    .select()
+    .from(stackRepo)
+    .where(
+      and(
+        eq(stackRepo.stackId, stackId),
+        eq(byName ? stackRepo.fullName : stackRepo.id, id),
+      ),
+    );
+  if (!repo) throw new SkillError(404, "Repo not found.");
+  return repo;
+}
+async function reachable(client: Client, installationId: string) {
+  return client.repos(await client.token(installationId));
+}
+type DeliveryAccess = Awaited<ReturnType<typeof deliveryAccess>>;
+export async function availableRepos(
+  db: Db,
+  client: Client,
+  a: DeliveryAccess,
+  skipUnavailable = false,
+) {
+  const installations = await db
+    .select()
+    .from(githubInstallation)
+    .where(eq(githubInstallation.workspaceId, a.workspaceId));
+  const added = await db
+    .select()
+    .from(stackRepo)
+    .where(eq(stackRepo.stackId, a.stackId));
+  const results = await Promise.all(
+    installations.map(async (i) =>
+      (
+        await reachable(client, i.id).catch((error) => {
+          if (skipUnavailable) return [];
+          throw error;
+        })
+      ).map((r) => ({
+        installationId: i.id,
+        repoId: String(r.id),
+        fullName: r.full_name,
+        added: added.some((x) => x.repoId === String(r.id)),
+      })),
+    ),
+  );
+  return results.flat();
+}
+export const addInput = z.object({
+  repos: z
+    .array(z.object({ installationId: z.string(), repoId: z.string() }))
+    .min(1),
+  folder: z
+    .string()
+    .regex(/^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[.\w-]+(?:\/[.\w-]+)*$/)
+    .default(".claude/skills"),
+});
+
+export async function addRepos(
+  db: Db,
+  client: Client,
+  a: DeliveryAccess,
+  input: z.output<typeof addInput>,
+) {
+  const failures = new Map<string, string>();
+  const missing = [];
+  for (const r of input.repos) {
+    let id: string | undefined;
+    let fullName = r.repoId;
+    try {
+      const [installation] = await db
+        .select()
+        .from(githubInstallation)
+        .where(
+          and(
+            eq(githubInstallation.workspaceId, a.workspaceId),
+            eq(githubInstallation.id, r.installationId),
+          ),
+        );
+      if (!installation) throw new SkillError(404, "Installation not found.");
+      const found = (await reachable(client, installation.id)).find(
+        (repo) => String(repo.id) === r.repoId,
+      );
+      if (!found) throw new SkillError(404, "Repo unavailable.");
+      fullName = found.full_name;
+      id = await db.transaction(async (tx) => {
+        await lockWorkspace(tx, a.workspaceId);
+        await tx
+          .insert(stackRepo)
+          .values({
+            ...r,
+            stackId: a.stackId,
+            folder: input.folder,
+            fullName,
+            defaultBranch: found.default_branch,
+          })
+          .onConflictDoNothing();
+        const [repo] = await tx
+          .select()
+          .from(stackRepo)
+          .where(
+            and(
+              eq(stackRepo.stackId, a.stackId),
+              eq(stackRepo.repoId, r.repoId),
+            ),
+          );
+        return repo.id;
+      });
+      await deliver(db, client, id);
+    } catch (error) {
+      const problem =
+        error instanceof SkillError
+          ? error.message
+          : "Could not update this repo.";
+      if (id) failures.set(id, problem);
+      else
+        missing.push({
+          id: r.repoId,
+          fullName,
+          folder: input.folder,
+          skills: 0,
+          edits: 0,
+          status: "failed",
+          pr: null,
+          problem,
+        });
+    }
+  }
+  const repos = (await listRepos(db, a.stackId)).map((r) =>
+    failures.has(r.id)
+      ? { ...r, status: "failed", problem: failures.get(r.id) }
+      : r,
+  );
+  return {
+    repos: [...repos, ...missing].sort((a, b) =>
+      a.fullName.localeCompare(b.fullName),
+    ),
+  };
+}
+
+export async function updateRepos(db: Db, client: Client, a: DeliveryAccess) {
+  const failed = new Set<string>();
+  for (const r of await db
+    .select()
+    .from(stackRepo)
+    .where(eq(stackRepo.stackId, a.stackId))) {
+    try {
+      await deliver(db, client, r.id);
+    } catch {
+      failed.add(r.id);
+    }
+  }
+  return {
+    repos: (await listRepos(db, a.stackId)).map((r) =>
+      failed.has(r.id)
+        ? { ...r, status: "failed", problem: "Could not update this repo." }
+        : r,
+    ),
+  };
+}
+
+export async function resolveEdit(
+  db: Db,
+  client: Client,
+  a: DeliveryAccess,
+  repo: Repo,
+  name: string,
+  action: string,
+) {
+  if (!(await stackMembers(db, a.stackId)).some((m) => m.name === name))
+    throw new SkillError(404, "Skill not found.");
+  if (action === "promote") await promote(db, client, a, repo, name);
+  else await deliver(db, client, repo.id, { replace: name });
+  return repoDetail(db, client, await targetRepo(db, a.stackId, repo.id));
+}
+export async function removeRepo(db: Db, a: DeliveryAccess, id: string) {
+  await db.transaction(async (tx) => {
+    await lockWorkspace(tx, a.workspaceId);
+    await tx
+      .delete(stackRepo)
+      .where(and(eq(stackRepo.stackId, a.stackId), eq(stackRepo.id, id)));
+  });
+}

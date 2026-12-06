@@ -521,3 +521,39 @@ export const skillUse = pgTable(
   },
   (t) => [index().on(t.skillId, t.createdAt)],
 );
+export const stackRepo = pgTable(
+  "stack_repo",
+  {
+    id: id(),
+    stackId: text("stack_id")
+      .notNull()
+      .references(() => stack.id, { onDelete: "cascade" }),
+    installationId: text("installation_id")
+      .notNull()
+      .references(() => githubInstallation.id, { onDelete: "cascade" }),
+    repoId: text("repo_id").notNull(),
+    fullName: text("full_name").notNull(),
+    defaultBranch: text("default_branch").notNull(),
+    folder: text().notNull(),
+    prNumber: integer("pr_number"),
+    prUrl: text("pr_url"),
+    checkedAt: time("checked_at"),
+  },
+  (t) => [unique().on(t.stackId, t.repoId)],
+);
+export const stackRepoSkill = pgTable(
+  "stack_repo_skill",
+  {
+    stackRepoId: text("stack_repo_id")
+      .notNull()
+      .references(() => stackRepo.id, { onDelete: "cascade" }),
+    skillId: text("skill_id")
+      .notNull()
+      .references(() => skill.id, { onDelete: "cascade" }),
+    base: integer().notNull(),
+    edited: boolean().notNull(),
+    conflict: boolean().notNull(),
+    pending: integer(),
+  },
+  (t) => [primaryKey({ columns: [t.stackRepoId, t.skillId] })],
+);

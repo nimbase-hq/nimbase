@@ -20,7 +20,7 @@ Read the topic for the job first, with get_guide and topic:
 - writing-skills: create, update, undo or delete a skill
 - building-a-stack: create a stack for a team or a kind of work, from scratch or from an existing stack
 - sharing: who can use or edit a skill or stack, public links, people and teams
-- importing: bring skills in from GitHub and keep them up to date
+- importing: bring skills in from GitHub or send a stack to repos as an admin
 - reviewing: usage, unused and duplicate skills, cleaning up
 - local-files: keep skills as files on a laptop with the nimbase CLI
 - onboarding: verify the connection and reach a first useful result
@@ -34,7 +34,7 @@ Three rules hold everywhere:
 
 ## What needs the web app
 
-Signing in, connecting a GitHub repo, exporting or deleting the workspace, deleting an account and disconnecting an agent. get_workspace gives the address. Do not try to do these another way.
+Signing in, connecting GitHub, exporting or deleting the workspace, deleting an account and disconnecting an agent. get_workspace gives the address. Once GitHub is connected, admins can use list_stack_repos, add_stack_to_repos, update_stack_repos and resolve_repo_edit. See the importing topic.
 
 ## When Nimbase gets in your way
 
@@ -204,7 +204,13 @@ Keep imported names. A renamed skill no longer matches its source.
 
 ## Connected repos
 
-A skill or stack that lives in a connected GitHub repo is changed in that repo, and updates arrive when the repo is pushed. An admin connects a repo in the web app.`,
+A skill or stack that lives in a connected GitHub repo is changed in that repo, and updates arrive when the repo is pushed. An admin connects a repo in the web app.
+
+## Sending a stack to repos
+
+When the team keeps skill files in many repos and wants one shared version, an admin must connect GitHub in the web app first. Use list_stack_repos to see available repos, then add_stack_to_repos to open pull requests. Existing differences stay as repo edits. update_stack_repos sends later changes without overwriting edits. If changes overlap, resolve them in the pull request.
+
+Inspect an edit with list_stack_repos and the repo name. With resolve_repo_edit, use_everywhere saves the edit to the shared skill and use_shared sends the shared version back to the repo.`,
   reviewing: `# Reviewing skills
 
 Use this when the person asks what is used, what is stale, or to clean up.

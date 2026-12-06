@@ -1,3 +1,4 @@
+import { repoList, repoDetail, repoChoices } from "../../web/dev/fixtures";
 import { afterEach, test, expect, vi } from "vitest";
 import {
   cleanup,
@@ -1307,4 +1308,165 @@ test("shows the unavailable stack page", async () => {
   open("/k/gone", { "public/stacks/gone": Response.json({}, { status: 404 }) });
   expect(await screen.findByText("This link is not available")).toBeTruthy();
   expect(screen.getByText("It was turned off or has expired.")).toBeTruthy();
+});
+
+const deliveryPath = "stacks/bundle/repos";
+const deliveryRoutes = {
+  session: { ...session, githubEnabled: true },
+  stacks: [bundle],
+  "stacks/bundle": bundle,
+  "stacks/bundle/access": permission,
+  [deliveryPath]: repoList,
+};
+test.each([
+  [true, "member"],
+  [false, "admin"],
+])(
+  "stack repo controls respect github=%s and role=%s",
+  async (githubEnabled, role) => {
+    const { fetch } = open("/stacks/bundle?tab=repos", {
+      ...deliveryRoutes,
+      session: { ...session, githubEnabled, workspace: { ...workspace, role } },
+    });
+    await screen.findByText("No skills in this stack yet.");
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add to repos" })).toBeNull();
+    expect(fetch).not.toHaveBeenCalledWith(
+      "/api/" + deliveryPath,
+      expect.anything(),
+    );
+  },
+);
+test("lists stack repos and opens outstanding updates", async () => {
+  const { user, fetch } = open("/stacks/bundle?tab=repos", {
+    ...deliveryRoutes,
+    [deliveryPath]: {
+      repos: [
+        ...repoList.repos,
+        {
+          ...repoList.repos[0],
+          id: "failed",
+          status: "failed",
+          problem: "Could not update this repo.",
+        },
+      ],
+    },
+    ["POST " + deliveryPath + "/update"]: { repos: [] },
+  });
+  await button("Open pull requests");
+  for (const status of [
+    "Up to date",
+    "Up to date · 1 edit kept",
+    "Update ready",
+    "Update open",
+    "Needs a look",
+    "Could not update this repo.",
+  ])
+    expect(screen.getAllByText(status).length).toBeGreaterThan(0);
+  expect(
+    screen
+      .getByRole("link", { name: "Pull request #212" })
+      .getAttribute("href"),
+  ).toBe(repoList.repos[3].pr?.url);
+  await user.click(await button("Open pull requests"));
+  await screen.findByText("Not in any repo yet.");
+  expect(
+    screen.queryByRole("button", { name: "Open pull requests" }),
+  ).toBeNull();
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/" + deliveryPath + "/update",
+    expect.objectContaining({ method: "POST" }),
+  );
+});
+test("adds selected repos in the chosen folder", async () => {
+  const { user, fetch } = open("/stacks/bundle", {
+    ...deliveryRoutes,
+    [deliveryPath + "/available"]: repoChoices,
+  });
+  await user.click(await button("Add to repos"));
+  expect(
+    (await screen.findByRole("checkbox", { name: /ledger-api/ })).hasAttribute(
+      "disabled",
+    ),
+  ).toBe(true);
+  expect((await button("Open pull requests")).hasAttribute("disabled")).toBe(
+    true,
+  );
+  await user.click(screen.getByRole("checkbox", { name: /asset-worker/ }));
+  await button("Open 1 pull request");
+  await user.click(screen.getByRole("checkbox", { name: /report-api/ }));
+  const folder = screen.getByLabelText("Folder");
+  expect((folder as HTMLInputElement).value).toBe(".claude/skills");
+  await user.clear(folder);
+  await user.type(folder, "skills");
+  await user.click(await button("Open 2 pull requests"));
+  await screen.findByRole("link", { name: "brackenmoor/ledger-api" });
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/" + deliveryPath,
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify({
+        repos: [
+          { installationId: "1", repoId: "7" },
+          { installationId: "1", repoId: "8" },
+        ],
+        folder: "skills",
+      }),
+    }),
+  );
+});
+test("reviews repo edits, promotes or resets a skill, and stops updates", async () => {
+  const path = deliveryPath + "/billing-worker",
+    skillPath = path + "/skills/run-tests";
+  const { user, fetch } = open("/" + path, {
+    ...deliveryRoutes,
+    [path]: repoDetail,
+    ["POST " + skillPath + "/promote"]: Response.json(
+      { message: "Edit this skill in its connected repo." },
+      { status: 409 },
+    ),
+    ["POST " + skillPath + "/reset"]: { ...repoDetail, skills: [] },
+    ["DELETE " + path]: {},
+  });
+  await screen.findByText("make emulator-up");
+  expect(screen.queryByText(/^@@/)).toBeNull();
+  for (const value of [
+    "v5 → v6",
+    "v7 → v8",
+    "Up to date",
+    "Update open",
+    "Needs a look",
+    "The update and this repo's edit change the same step. Choose one in the pull request.",
+  ])
+    expect(screen.getAllByText(value).length).toBeGreaterThan(0);
+  expect(
+    screen.getByRole("row", { name: /run-tests v5 Edited here/ }),
+  ).toBeTruthy();
+  await user.click(await button("Use in every repo"));
+  await screen.findByText("Edit this skill in its connected repo.");
+  await user.click(await button("Use shared version"));
+  await waitFor(() =>
+    expect(screen.queryByText("make emulator-up")).toBeNull(),
+  );
+  for (const op of ["promote", "reset"])
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/" + skillPath + "/" + op,
+      expect.objectContaining({ method: "POST" }),
+    );
+  await user.click(await button("Stop updating"));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Stop updating this repo?",
+  });
+  expect(fetch).not.toHaveBeenCalledWith(
+    "/api/" + path,
+    expect.objectContaining({ method: "DELETE" }),
+  );
+  await user.click(
+    within(dialog).getByRole("button", { name: "Stop updating" }),
+  );
+  await screen.findByRole("tab", { name: /Repos/, selected: true });
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/" + path,
+    expect.objectContaining({ method: "DELETE" }),
+  );
 });

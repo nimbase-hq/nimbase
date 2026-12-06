@@ -57,8 +57,20 @@ async function fixture(domain: string) {
 }
 test("workspace tools follow membership and describe the caller's directory", async () => {
   const { admin, member, email, owner } = await fixture("fenmere");
-  const names = ["invite", "update_member", "save_team", "update_workspace"];
+  const names = [
+    "invite",
+    "update_member",
+    "save_team",
+    "update_workspace",
+    "list_stack_repos",
+    "add_stack_to_repos",
+    "update_stack_repos",
+    "resolve_repo_edit",
+  ];
   expect(await admin.list()).toEqual(expect.arrayContaining(names));
+  expect(await admin.call("list_stack_repos", { stack: "kit" })).toContain(
+    "GitHub is not set up on this server",
+  );
   const listed = await member.list();
   for (const name of names) expect(listed).not.toContain(name);
   expect(

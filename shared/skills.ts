@@ -215,3 +215,42 @@ export const connectionPreview = z.object({
     }),
   ),
 });
+const deliveryStatus = z.enum(["conflict", "open", "behind", "current"]);
+const deliveryRepo = z.object({
+  id: z.string(),
+  fullName: z.string(),
+  folder: z.string(),
+  status: deliveryStatus,
+  pr: z.object({ number: z.number(), url: z.string() }).nullable(),
+});
+export const stackRepos = z.object({
+  repos: z.array(
+    deliveryRepo.extend({
+      status: z.enum([...deliveryStatus.options, "failed"]),
+      problem: z.string().optional(),
+      skills: z.number(),
+      edits: z.number(),
+    }),
+  ),
+});
+export const stackRepoDetail = deliveryRepo.extend({
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      base: z.number().nullable(),
+      latest: z.number(),
+      status: z.enum([...deliveryStatus.options, "edited"]),
+      patch: z.string().optional(),
+    }),
+  ),
+});
+export const availableRepos = z.object({
+  repos: z.array(
+    z.object({
+      installationId: z.string(),
+      repoId: z.string(),
+      fullName: z.string(),
+      added: z.boolean(),
+    }),
+  ),
+});

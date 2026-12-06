@@ -14,7 +14,11 @@ import {
 } from "./skills.js";
 
 type Client = ReturnType<typeof github>;
-async function readTree(client: Client, full: string, installationId: string) {
+export async function readTree(
+  client: Client,
+  full: string,
+  installationId: string,
+) {
   const token = await client.token(installationId);
   const { default_branch: branch } = await client.repo(full, token);
   const head = await client.commit(full, branch, "", token);

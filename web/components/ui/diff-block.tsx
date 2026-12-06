@@ -10,7 +10,7 @@ export function DiffBlock({
 }: ComponentProps<typeof Card> & {
   file: string;
   count: string;
-  lines: { type: "context" | "add" | "remove"; text: string }[];
+  lines: { type: "context" | "add" | "remove" | "hunk"; text: string }[];
 }) {
   return (
     <Card className={cn("overflow-hidden font-mono", className)} {...props}>
@@ -29,6 +29,7 @@ export function DiffBlock({
             key={i}
             className={cn(
               "flex px-3.5 whitespace-pre-wrap",
+              type === "hunk" && "text-ink-faint",
               type === "add" && "bg-success-wash text-success",
               type === "remove" && "bg-danger-wash text-danger",
             )}

@@ -33,7 +33,8 @@ import { recordFeedback, feedbackMessage } from "./feedback.js";
 import { rateLimit } from "./db/schema.js";
 import { github, installState, validState, matches } from "./github.js";
 import { previewRepo, syncRepo, disconnectRepo } from "./github-sync.js";
-import { githubRepo, githubInstallation } from "./db/schema.js";
+import * as deliveries from "./stack-repos.js";
+import { stackRepo, githubRepo, githubInstallation } from "./db/schema.js";
 import { upload } from "./uploads.js";
 import { env } from "./env.js";
 import { sendEmail, type Sender } from "./email.js";
@@ -151,6 +152,12 @@ export function createApp(
     });
   const smallBody = limitBody(64 * 1024);
   const largeBody = limitBody(4 * 1024 * 1024);
+  app.use("/api/stacks/:name/repos", async (c, next) =>
+    env.GITHUB_APP_ID ? next() : c.notFound(),
+  );
+  app.use("/api/stacks/:name/repos/*", async (c, next) =>
+    env.GITHUB_APP_ID ? next() : c.notFound(),
+  );
   app.use("/api/github/*", async (c, next) =>
     env.GITHUB_APP_ID ? next() : c.notFound(),
   );
@@ -201,6 +208,7 @@ export function createApp(
     const event = c.req.header("x-github-event"),
       payload = JSON.parse(body.toString());
     const installationId = String(payload.installation?.id);
+    const outbound: string[] = [];
     const pending: { id: string; workspaceId: string }[] = [];
     await db.transaction(async (tx) => {
       const [installation] = await tx
@@ -209,6 +217,38 @@ export function createApp(
         .where(eq(githubInstallation.id, installationId));
       if (!installation) return;
       await lockWorkspace(tx, installation.workspaceId);
+      if (event === "installation_repositories") {
+        const ids = (payload.repositories_removed ?? []).map(
+          (r: { id: number }) => String(r.id),
+        );
+        if (ids.length)
+          await tx
+            .delete(stackRepo)
+            .where(
+              and(
+                eq(stackRepo.installationId, installationId),
+                inArray(stackRepo.repoId, ids as string[]),
+              ),
+            );
+      }
+      if (event === "push") {
+        const targets = await tx
+          .select()
+          .from(stackRepo)
+          .where(
+            and(
+              eq(stackRepo.installationId, installationId),
+              eq(stackRepo.repoId, String(payload.repository?.id)),
+            ),
+          );
+        for (const r of targets)
+          if (
+            payload.ref ===
+            "refs/heads/" +
+              (payload.repository.default_branch ?? r.defaultBranch)
+          )
+            outbound.push(r.id);
+      }
       const repos = await tx
         .select()
         .from(githubRepo)
@@ -251,6 +291,7 @@ export function createApp(
     });
     for (const repo of pending)
       await syncRepo(db, client, repo.id, repo.workspaceId);
+    await Promise.all(outbound.map((id) => deliveries.deliver(db, client, id)));
     return c.body(null, 204);
   });
   app.post("/api/uploads/:token", (c) =>
@@ -459,6 +500,83 @@ export function createApp(
     return c.body(null, 204);
   });
 
+  const deliveryPath = "/api/stacks/:name/repos";
+  app.get(deliveryPath, async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    return c.json({ repos: await deliveries.listRepos(db, a.stackId) });
+  });
+  app.get("/api/stacks/:name/repos/available", async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    return c.json({ repos: await deliveries.availableRepos(db, client, a) });
+  });
+  app.post(deliveryPath, async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    const input = await body(c, deliveries.addInput);
+    return c.json(await deliveries.addRepos(db, client, a, input));
+  });
+  app.post("/api/stacks/:name/repos/update", async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    return c.json(await deliveries.updateRepos(db, client, a));
+  });
+  app.get("/api/stacks/:name/repos/:id", async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    return c.json(
+      await deliveries.repoDetail(
+        db,
+        client,
+        await deliveries.targetRepo(db, a.stackId, c.req.param("id")),
+      ),
+    );
+  });
+  for (const action of ["reset", "promote"])
+    app.post(
+      `/api/stacks/:name/repos/:id/skills/:skill/${action}` as const,
+      async (c) => {
+        const a = await deliveries.deliveryAccess(
+          db,
+          c.get("userId"),
+          c.req.param("name"),
+        );
+        const repo = await deliveries.targetRepo(
+            db,
+            a.stackId,
+            c.req.param("id"),
+          ),
+          name = c.req.param("skill");
+        return c.json(
+          await deliveries.resolveEdit(db, client, a, repo, name, action),
+        );
+      },
+    );
+  app.delete("/api/stacks/:name/repos/:id", async (c) => {
+    const a = await deliveries.deliveryAccess(
+      db,
+      c.get("userId"),
+      c.req.param("name"),
+    );
+    await deliveries.removeRepo(db, a, c.req.param("id"));
+    return c.body(null, 204);
+  });
   app.get("/api/github/install", async (c) =>
     db.transaction(async (tx) => {
       const member = await memberContext(tx, c.get("userId"), true);

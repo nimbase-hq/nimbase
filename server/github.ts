@@ -44,17 +44,30 @@ const installation = z.object({
   id: z.number(),
   account: z.object({ login: z.string() }),
 });
+export type TreeChange = { path: string; mode: string; type: "blob" } & (
+  { content: string } | { sha: null }
+);
+const sha = z.object({ sha: z.string() });
+const pull = z.object({
+  number: z.number(),
+  html_url: z.string(),
+  state: z.enum(["open", "closed"]),
+  merged: z.boolean(),
+});
 export function github(fetcher: typeof fetch) {
   async function api<T>(
     path: string,
     token: string,
     schema: z.ZodType<T>,
     method = "GET",
+    body?: unknown,
   ) {
     const response = await fetcher("https://api.github.com" + path, {
       method,
+      body: JSON.stringify(body),
       headers: {
         Authorization: "Bearer " + token,
+        ...(body ? { "Content-Type": "application/json" } : {}),
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2026-03-10",
       },
@@ -123,7 +136,7 @@ export function github(fetcher: typeof fetch) {
     },
     async repos(token: string) {
       const result: z.infer<typeof repo>[] = [];
-      for (let page = 1; page <= 3; page++) {
+      for (let page = 1; ; page++) {
         const { repositories, total_count } = await api(
           "/installation/repositories?per_page=100&page=" + page,
           token,
@@ -152,10 +165,88 @@ export function github(fetcher: typeof fetch) {
               path: z.string(),
               type: z.string(),
               sha: z.string(),
+              mode: z.string().optional(),
               size: z.number().optional(),
             }),
           ),
         }),
+      ),
+    createTree: (
+      full: string,
+      token: string,
+      base_tree: string,
+      tree: TreeChange[],
+    ) =>
+      api("/repos/" + full + "/git/trees", token, sha, "POST", {
+        base_tree,
+        tree,
+      }),
+    createCommit: (
+      full: string,
+      token: string,
+      message: string,
+      tree: string,
+      parent: string,
+    ) =>
+      api("/repos/" + full + "/git/commits", token, sha, "POST", {
+        message,
+        tree,
+        parents: [parent],
+      }),
+    async pointBranch(
+      full: string,
+      token: string,
+      branch: string,
+      head: string,
+      open: boolean,
+    ) {
+      const path = "/repos/" + full + "/git/refs";
+      if (!open)
+        try {
+          await api(path, token, z.unknown(), "POST", {
+            ref: "refs/heads/" + branch,
+            sha: head,
+          });
+          return;
+        } catch (error) {
+          if (!(
+            error instanceof Error &&
+            error.message === "GitHub request failed (422)."
+          ))
+            throw error;
+        }
+      await api(path + "/heads/" + branch, token, z.unknown(), "PATCH", {
+        sha: head,
+        force: true,
+      });
+    },
+    pull: (full: string, token: string, number: number) =>
+      api("/repos/" + full + "/pulls/" + number, token, pull),
+    updatePull: (
+      full: string,
+      token: string,
+      number: number,
+      title: string,
+      body: string,
+    ) =>
+      api("/repos/" + full + "/pulls/" + number, token, z.unknown(), "PATCH", {
+        title,
+        body,
+      }),
+    openPull: (
+      full: string,
+      token: string,
+      head: string,
+      base: string,
+      title: string,
+      body: string,
+    ) =>
+      api(
+        "/repos/" + full + "/pulls",
+        token,
+        pull.pick({ number: true, html_url: true }),
+        "POST",
+        { head, base, title, body },
       ),
     async blob(full: string, sha: string, token: string) {
       const data = await api(

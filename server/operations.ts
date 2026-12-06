@@ -1,3 +1,4 @@
+import { repoOperations } from "./operations/stack-repos.js";
 import { sharingOperations } from "./operations/sharing.js";
 import { stackOperations } from "./operations/stacks.js";
 import { get_guide, report_issue } from "./operations/general.js";
@@ -8,6 +9,7 @@ export const operations = [
   get_guide,
   ...skillOperations,
   ...stackOperations,
+  ...repoOperations,
   ...sharingOperations,
   ...workspaceOperations,
   report_issue,

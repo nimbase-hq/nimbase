@@ -159,3 +159,28 @@ export async function connection(
       }),
   };
 }
+
+export async function connector(cookie: string, server = app) {
+  const { token } = await connection(
+    async (input, init) => server.fetch(new Request(input, init)),
+    cookie,
+  );
+  return async (name: string, args = {}) => {
+    const response = await server.request("/mcp", {
+      method: "POST",
+      headers: {
+        authorization: "Bearer " + token,
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name, arguments: args },
+      }),
+    });
+    expect(response.status).toBe(200);
+    return String((await response.json()).result.content[0].text);
+  };
+}

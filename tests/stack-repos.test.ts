@@ -1,0 +1,353 @@
+import { test, expect } from "vitest";
+import { createHmac, generateKeyPairSync } from "node:crypto";
+import { db, auth, person, connector } from "./app.js";
+import { createApp } from "../server/app.js";
+import { env } from "../server/env.js";
+import {
+  githubInstallation,
+  membership,
+  stackRepoSkill,
+} from "../server/db/schema.js";
+import { eq } from "drizzle-orm";
+import type { TreeChange } from "../server/github.js";
+import {
+  stackRepos,
+  stackRepoDetail,
+  availableRepos,
+} from "../shared/skills.js";
+
+test("delivers and reconciles stack copies through pull requests", async () => {
+  const settings = { ...env };
+  Object.assign(env, {
+    GITHUB_APP_ID: "7",
+    GITHUB_WEBHOOK_SECRET: "hook",
+    GITHUB_APP_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 })
+      .privateKey.export({ type: "pkcs8", format: "pem" })
+      .toString(),
+  });
+  try {
+    const owner = await person("Fern Vale", "fern@brackenmoor.example");
+    const ws = await (
+      await owner.request("workspaces", "POST", { name: "Brackenmoor" })
+    ).json();
+    const member = await person("Ash Vale", "ash@brackenmoor.example");
+    await db.client
+      .insert(membership)
+      .values({ workspaceId: ws.id, userId: member.userId, role: "member" });
+    await db.client.insert(githubInstallation).values({
+      id: "7",
+      workspaceId: ws.id,
+      account: "brackenmoor",
+      connectedBy: owner.userId,
+    });
+    const instructions = "First line\nMiddle line\nLast line";
+    for (const name of ["guide", "notes"])
+      expect(
+        (
+          await owner.request("skills", "POST", {
+            name,
+            description: "Notes",
+            instructions,
+            files: [{ path: "example.txt", content: "Example" }],
+          })
+        ).status,
+      ).toBe(201);
+    await owner.request("stacks", "POST", { name: "kit", description: "Kit" });
+    await owner.request("stacks/kit", "PUT", { skills: ["guide", "notes"] });
+    const repos = ["ledger-api", "archive", "broken"].map((name, i) => ({
+      id: i + 1,
+      full_name: "brackenmoor/" + name,
+      default_branch: "main",
+      private: true,
+    }));
+    const path = ".claude/skills/guide/SKILL.md";
+    const files: Record<string, string> = {},
+      archive: Record<string, string> = {};
+    const changes = new Map<string, TreeChange[]>();
+    const patches = new Map<number, { title: string; body: string }>();
+    let prs = 0;
+    const mergedPulls = new Set<number>();
+    const branches = new Set<number>();
+    let ledgerPull = 0;
+    const server = createApp(db, auth, null, async (input, init) => {
+      const p = new URL(String(input)).pathname;
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (p.endsWith("access_tokens"))
+        return Response.json({ token: "installation" });
+      if (p === "/installation/repositories")
+        return Response.json({ repositories: repos, total_count: 3 });
+      const repo = repos.find((r) => p.startsWith("/repos/" + r.full_name));
+      if (!repo || repo.id === 3) return new Response(null, { status: 503 });
+      const route = p.slice(7 + repo.full_name.length),
+        store = repo.id === 1 ? files : archive;
+      if (!route) return Response.json(repo);
+      if (route === "/commits")
+        return Response.json([
+          {
+            sha: "head",
+            commit: {
+              tree: { sha: "tree" },
+              message: "Update",
+              author: { name: "Fern" },
+            },
+          },
+        ]);
+      if (route === "/git/trees/tree")
+        return Response.json({
+          sha: "tree",
+          truncated: false,
+          tree: Object.keys(store).map((path) => ({
+            path,
+            sha: Buffer.from(path).toString("hex"),
+            type: "blob",
+            mode: "100644",
+          })),
+        });
+      if (route.startsWith("/git/blobs/"))
+        return Response.json({
+          encoding: "base64",
+          content: Buffer.from(
+            store[Buffer.from(route.slice(11), "hex").toString()],
+          ).toString("base64"),
+        });
+      if (route === "/git/trees") {
+        expect(body.base_tree).toBe("tree");
+        changes.set(repo.full_name, body.tree);
+        return Response.json({ sha: "next-tree" });
+      }
+      if (route === "/git/commits") {
+        expect(body).toEqual({
+          message: "Update kit skills",
+          tree: "next-tree",
+          parents: ["head"],
+        });
+        return Response.json({ sha: "next-head" });
+      }
+      if (route === "/git/refs") {
+        expect(body.ref).toBe("refs/heads/nimbase/kit");
+        if (branches.has(repo.id)) return new Response(null, { status: 422 });
+        branches.add(repo.id);
+        return Response.json({});
+      }
+      if (route === "/git/refs/heads/nimbase/kit") {
+        expect(init?.method).toBe("PATCH");
+        expect(body.force).toBe(true);
+        return Response.json({});
+      }
+      if (route === "/pulls") {
+        expect(body).toMatchObject({
+          base: "main",
+          head: "nimbase/kit",
+          title: "Update kit skills",
+        });
+        if (repo.id === 1) ledgerPull = prs + 1;
+        return Response.json({
+          number: ++prs,
+          html_url: "https://example.org/pulls/" + prs,
+        });
+      }
+      if (route.startsWith("/pulls/")) {
+        const number = Number(route.slice(7)),
+          merged = mergedPulls.has(number);
+        if (init?.method === "PATCH") patches.set(number, body);
+        return Response.json({
+          number,
+          html_url: "https://example.org/pulls/" + prs,
+          state: merged ? "closed" : "open",
+          merged,
+        });
+      }
+      throw Error(route);
+    });
+    const call = await connector(owner.cookie, server);
+    const req = (
+      suffix = "",
+      method = "GET",
+      body?: unknown,
+      cookie = owner.cookie,
+    ) =>
+      server.request("/api/stacks/kit/repos" + suffix, {
+        method,
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const action = async (suffix = "", method = "GET", body?: unknown) => {
+      const res = await req(suffix, method, body);
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const targets = (...ids: number[]) => ({
+      repos: ids.map((id) => ({ installationId: "7", repoId: String(id) })),
+    });
+    const added = await call("add_stack_to_repos", {
+      stack: "kit",
+      repos: ["brackenmoor/missing", repos[2].full_name, repos[0].full_name],
+    });
+    expect(added).toContain("brackenmoor/missing · Repo unavailable");
+    expect(added).toContain("https://example.org/pulls/1");
+    expect(added).toContain("merge them in GitHub");
+    const first = stackRepos.parse(
+      await action("", "POST", targets(3, 1)),
+    ).repos;
+    expect(first.map((r) => r.status)).toEqual(["failed", "open"]);
+    const id = first[1].id,
+      full = repos[0].full_name;
+    expect(prs).toBe(1);
+    expect(
+      await call("list_stack_repos", { stack: "kit", available: true }),
+    ).toContain("Available: brackenmoor/archive");
+    expect(
+      changes
+        .get(full)
+        ?.map((f) => f.path)
+        .sort(),
+    ).toEqual(
+      ["guide", "notes"].flatMap((n) =>
+        ["SKILL.md", "example.txt"].map((p) => ".claude/skills/" + n + "/" + p),
+      ),
+    );
+    expect(
+      availableRepos
+        .parse(await action("/available"))
+        .repos.map((r) => r.added),
+    ).toEqual([true, false, true]);
+    expect((await req("", "GET", undefined, member.cookie)).status).toBe(403);
+    async function push() {
+      const body = JSON.stringify({
+        installation: { id: 7 },
+        repository: { id: 1, default_branch: "main" },
+        ref: "refs/heads/main",
+      });
+      expect(
+        (
+          await server.request("/api/github/webhook", {
+            method: "POST",
+            headers: {
+              "x-hub-signature-256":
+                "sha256=" +
+                createHmac("sha256", "hook").update(body).digest("hex"),
+              "x-github-event": "push",
+            },
+            body,
+          })
+        ).status,
+      ).toBe(204);
+    }
+    async function accept() {
+      for (const f of changes.get(full)!)
+        if ("content" in f) files[f.path] = f.content;
+        else delete files[f.path];
+      mergedPulls.add(ledgerPull);
+      await push();
+    }
+    const status = async () =>
+      stackRepos.parse(await action()).repos.find((r) => r.id === id)!;
+    const edit = async (instructions: string) =>
+      expect(
+        (
+          await owner.request("skills/guide", "PUT", {
+            description: "Notes",
+            instructions,
+          })
+        ).status,
+      ).toBe(200);
+    const proposed = () =>
+      changes.get(full)?.find((f) => f.path === path && "content" in f);
+    await accept();
+    expect((await status()).status).toBe("current");
+    for (const [p, v] of Object.entries(files))
+      archive[p.replace(".claude", ".agents")] = v;
+    archive[path.replace(".claude", ".agents")] += "\nRepo note";
+    const existing = stackRepos
+      .parse(await action("", "POST", targets(2)))
+      .repos.find((r) => r.fullName === repos[1].full_name)!;
+    expect(existing).toMatchObject({
+      folder: ".agents/skills",
+      edits: 1,
+      pr: null,
+    });
+    expect(changes.has(existing.fullName)).toBe(false);
+    await edit(instructions.replace("Last", "Shared"));
+    expect((await status()).status).toBe("behind");
+    expect(await call("update_stack_repos", { stack: "kit" })).toContain(
+      "update open",
+    );
+    expect(proposed()).toMatchObject({
+      content: expect.stringContaining("Shared line"),
+    });
+    await accept();
+    files[path] = files[path].replace("First", "Local");
+    await edit(instructions.replace("Last", "Latest"));
+    await action("/update", "POST");
+    expect(proposed()).toMatchObject({
+      content: expect.stringContaining("Local line\nMiddle line\nLatest line"),
+    });
+    await accept();
+    await edit(
+      instructions.replace("First", "Changed").replace("Last", "Latest"),
+    );
+    await action("/update", "POST");
+    expect((await status()).status).toBe("conflict");
+    expect(proposed()).toMatchObject({
+      content: expect.stringContaining("<<<<<<< " + full),
+    });
+    const detail = stackRepoDetail.parse(await action("/" + id));
+    expect(detail.skills[0].patch).toContain("+Local line");
+    expect(
+      await call("list_stack_repos", { stack: "kit", repo: full }),
+    ).toContain("+Local line");
+    const reset = await action("/" + id + "/skills/guide/reset", "POST");
+    expect(reset.skills[0].status).toBe("open");
+    expect(patches.get(ledgerPull)).toEqual({
+      title: "Update kit skills",
+      body: "Updated: guide\nRepo edits kept: none\nOverlapping edits to review: none",
+    });
+    expect(
+      await call("resolve_repo_edit", {
+        stack: "kit",
+        repo: full,
+        skill: "guide",
+        action: "use_shared",
+      }),
+    ).toContain("update open");
+    expect(proposed()).toMatchObject({
+      content: expect.stringContaining("Changed line"),
+    });
+    await accept();
+    expect((await status()).edits).toBe(0);
+    files[path] += "\nRepo note";
+    await push();
+    expect(
+      await call("resolve_repo_edit", {
+        stack: "kit",
+        repo: full,
+        skill: "guide",
+        action: "use_everywhere",
+      }),
+    ).toContain("latest 5");
+    const promoted = stackRepoDetail.parse(await action("/" + id));
+    expect(promoted.skills[0]).toMatchObject({
+      base: 5,
+      latest: 5,
+      status: "current",
+    });
+    expect(
+      (await (await owner.request("skills/guide")).json()).instructions,
+    ).toContain("Repo note");
+    expect(
+      await call("update_stack_repos", {
+        stack: "kit",
+        remove: [repos[1].full_name],
+      }),
+    ).toContain("Stopped updating");
+    expect((await req("/" + id, "DELETE")).status).toBe(204);
+    expect(
+      await db.client
+        .select()
+        .from(stackRepoSkill)
+        .where(eq(stackRepoSkill.stackRepoId, id)),
+    ).toEqual([]);
+  } finally {
+    Object.assign(env, settings);
+  }
+});

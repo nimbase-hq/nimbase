@@ -124,13 +124,16 @@ export default function Components() {
   );
   return (
     <main className="mx-auto max-w-5xl space-y-8 p-6">
-      <nav aria-label="Previews" className="flex gap-4">
+      <nav aria-label="Previews" className="flex flex-wrap gap-4">
         {[
           "skills",
           "skill",
           "skill-history",
           "share",
           "stack",
+          "stack-repos",
+          "add-to-repos",
+          "stack-repo",
           "people",
           "new-skill",
           "connect",

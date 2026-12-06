@@ -35,6 +35,7 @@ Save a skill once and share it with your team. Every teammate's agent can then f
 ## What you get
 
 - **One home for skills.** A skill lives in Nimbase or in a GitHub repo you connect.
+- **Stacks in repos.** Admins can send shared skills to repos through pull requests and keep each repo’s edits.
 - **Every agent.** One MCP connector serves coding agents and chat apps. Agents look for a team skill before they start a task.
 - **No install step.** Once a skill is shared with you, your connected agents can use it.
 - **History.** Every save is a numbered version with its author, a person or their agent, and a diff. Undo or restore any of them.

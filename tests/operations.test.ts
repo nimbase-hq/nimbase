@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { eq } from "drizzle-orm";
-import { app, connection, db, person } from "./app.js";
+import { app, connector, db, person } from "./app.js";
 import {
   membership,
   skillUse,
@@ -10,31 +10,6 @@ import {
   githubRepo,
 } from "../server/db/schema.js";
 import { gzipTar } from "./tar.js";
-
-async function connector(cookie: string) {
-  const { token } = await connection(
-    async (input, init) => app.fetch(new Request(input, init)),
-    cookie,
-  );
-  return async (name: string, args = {}) => {
-    const response = await app.request("/mcp", {
-      method: "POST",
-      headers: {
-        authorization: "Bearer " + token,
-        accept: "application/json, text/event-stream",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
-    });
-    expect(response.status).toBe(200);
-    return String((await response.json()).result.content[0].text);
-  };
-}
 
 test("build, inspect, switch and delete shared stacks through the connector", async () => {
   const owner = await person("Rowan", "rowan@fenmere.example"),
