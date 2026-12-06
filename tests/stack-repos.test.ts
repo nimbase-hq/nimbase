@@ -103,7 +103,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
             path,
             sha: Buffer.from(path).toString("hex"),
             type: "blob",
-            mode: "100644",
+            mode: path === ".claude/skills/guide" ? "120000" : "100644",
           })),
         });
       if (route.startsWith("/git/blobs/"))
@@ -147,6 +147,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
           head: "nimbase/kit",
           title: "Update kit skills",
         });
+        patches.set(prs + 1, body);
         if (repo.id === 1) ledgerPull = prs + 1;
         return Response.json({
           number: ++prs,
@@ -262,6 +263,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       changes.get(full)?.find((f) => f.path === path && "content" in f);
     await accept();
     expect((await status()).status).toBe("current");
+    expect(branches.has(1)).toBe(false);
     for (const [p, v] of Object.entries(files))
       archive[p.replace(".claude", ".agents")] = v;
     archive[path.replace(".claude", ".agents")] += "\nRepo note";
@@ -274,6 +276,21 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       pr: null,
     });
     expect(changes.has(existing.fullName)).toBe(false);
+    archive[".claude/skills/guide"] = "../../.agents/skills/guide";
+    const linked = stackRepos
+      .parse(await action("/update", "POST"))
+      .repos.find((r) => r.id === existing.id)!;
+    expect(changes.get(existing.fullName)).toEqual([
+      {
+        path: ".claude/skills/notes",
+        mode: "120000",
+        type: "blob",
+        content: "../../.agents/skills/notes",
+      },
+    ]);
+    expect(patches.get(linked.pr!.number)?.body.split("\n")).toContain(
+      "Links added: notes",
+    );
     await edit(instructions.replace("Last", "Shared"));
     expect((await status()).status).toBe("behind");
     expect(await call("update_stack_repos", { stack: "kit" })).toContain(
@@ -317,6 +334,8 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     expect(await status()).toMatchObject({ status: "behind", pr: conflictPr });
     expect((await action("/" + id)).skills[0].status).toBe("behind");
     const reset = await action("/" + id + "/skills/guide/reset", "POST");
+    expect(reset.skills[0].patch).toBeUndefined();
+    expect((await status()).edits).toBe(0);
     expect(reset.skills[0].status).toBe("open");
     expect(patches.get(ledgerPull)).toEqual({
       title: "Update kit skills",
@@ -348,6 +367,8 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     const newlineOnly = (await action("/" + id)).skills[0];
     expect(newlineOnly.status).toBe("current");
     expect(newlineOnly.patch).toBeUndefined();
+    await push();
+    expect(await status()).toMatchObject({ edits: 0, pr: null });
     files[path] += "\nRepo note";
     await push();
     await action("/" + id + "/skills/guide/reset", "POST");
@@ -379,7 +400,12 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     files[path] = previous.replace("Newest line", "Local first line");
     const guide = await (await owner.request("skills/guide")).json();
     await edit(guide.instructions.replace("Latest line", "Shared last line"));
-    await action("/" + id + "/skills/guide/promote", "POST");
+    const pendingReset = await action(
+      "/" + id + "/skills/guide/promote",
+      "POST",
+    );
+    expect(pendingReset.skills[0].status).toBe("behind");
+    expect(pendingReset.skills[0].patch).toBeUndefined();
     const expected = files[path].replace("Latest line", "Shared last line");
     expect(
       (await (await owner.request("skills/guide")).json()).instructions,
@@ -393,6 +419,15 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       edits: 0,
       pr: null,
     });
+    const sharedGuide = await (await owner.request("skills/guide")).json();
+    files[path] =
+      files[path].trimEnd().replace("Repo note", "Repo ending") + "\n";
+    await edit(sharedGuide.instructions.replace("Local first", "Shared first"));
+    await action("/update", "POST");
+    expect(proposed()).toMatchObject({
+      content: files[path].replace("Local first", "Shared first"),
+    });
+    expect((await status()).status).toBe("open");
     expect(
       await call("update_stack_repos", {
         stack: "kit",

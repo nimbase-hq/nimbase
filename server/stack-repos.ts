@@ -70,6 +70,17 @@ async function copy(client: Client, repo: Repo, scan: Scan, name: string) {
       }),
   );
 }
+function withoutEnding(content: string) {
+  return content.endsWith("\n") ? content.slice(0, -1) : content;
+}
+function sameCopies(a: Files, b: Files) {
+  const normalize = (files: Files) =>
+    files.map(({ path, content }) => ({
+      path,
+      content: withoutEnding(content),
+    }));
+  return sameFiles(normalize(a), normalize(b));
+}
 export function mergeFiles(
   base: Files,
   ours: Files,
@@ -81,16 +92,21 @@ export function mergeFiles(
   let conflict = false;
   for (const path of new Set([...ours, ...theirs].map((f) => f.path))) {
     const at = (list: Files) => list.find((f) => f.path === path)?.content;
-    const a = at(ours),
-      o = at(base),
-      b = at(theirs);
+    const original = at(ours) ?? at(theirs)!;
+    const normalized = (list: Files) => {
+      const content = at(list);
+      return content === undefined ? undefined : withoutEnding(content);
+    };
+    const a = normalized(ours),
+      o = normalized(base),
+      b = normalized(theirs);
     if (a === undefined && o !== undefined) continue;
     if (a === o || a === b) {
-      if (b !== undefined) files.push({ path, content: b });
+      if (b !== undefined) files.push({ path, content: at(theirs)! });
       continue;
     }
     if (o === b) {
-      if (a !== undefined) files.push({ path, content: a });
+      if (a !== undefined) files.push({ path, content: at(ours)! });
       continue;
     }
     const lines = (s: string | undefined) =>
@@ -99,7 +115,10 @@ export function mergeFiles(
       label: { a: repo, b: name },
     });
     conflict ||= result.conflict;
-    files.push({ path, content: result.result.join("\n") });
+    files.push({
+      path,
+      content: result.result.join("\n") + (original.endsWith("\n") ? "\n" : ""),
+    });
   }
   return { files, conflict };
 }
@@ -142,9 +161,12 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     .where(eq(stackRepoSkill.stackRepoId, id));
   let pr = repo.prNumber,
     url = repo.prUrl;
+  const branch = "nimbase/" + name;
   if (pr) {
     const pull = await client.pull(full, scan.token, pr);
     if (pull.state === "closed" || pull.merged) {
+      if (pull.merged && branch !== scan.branch)
+        await client.deleteBranch(full, scan.token, branch);
       for (const row of previous) {
         if (pull.merged && row.pending !== null) row.base = row.pending;
         row.pending = null;
@@ -157,9 +179,15 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
   }
   const changes: TreeChange[] = [],
     rows: typeof previous = [],
+    links: string[] = [],
     updated: string[] = [],
     kept: string[] = [],
     conflicts: string[] = [];
+  const linked =
+    repo.folder === ".agents/skills" &&
+    scan.tree.tree.some(
+      (e) => e.mode === "120000" && /^\.claude\/skills\/[^/]+$/.test(e.path),
+    );
   for (const m of await members(db, repo.stackId)) {
     const old = previous.find((r) => r.skillId === m.skillId);
     const row = old ?? {
@@ -178,7 +206,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
         ? latest
         : (await historyVersion(db, m.skillId, row.base)).files;
     row.resetting ||= replace === m.name;
-    row.edited = ours.length > 0 && !sameFiles(ours, base);
+    row.edited = ours.length > 0 && !sameCopies(ours, base);
     row.pending = null;
     row.conflict = false;
     let target = ours;
@@ -192,13 +220,19 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     }
     if (row.edited && !row.resetting) kept.push(m.name);
     if (row.conflict) conflicts.push(m.name);
-    if (!sameFiles(target, ours)) {
+    if (!sameCopies(target, ours)) {
       row.pending = m.latest;
       updated.push(m.name);
       const prefix = repo.folder + "/" + m.name + "/";
       for (const path of new Set([...ours, ...target].map((f) => f.path))) {
         const content = target.find((f) => f.path === path)?.content;
-        if (content === ours.find((f) => f.path === path)?.content) continue;
+        const existing = ours.find((f) => f.path === path)?.content;
+        if (
+          content !== undefined &&
+          existing !== undefined &&
+          withoutEnding(content) === withoutEnding(existing)
+        )
+          continue;
         const mode =
           scan.tree.tree.find((e) => e.path === prefix + path)?.mode ??
           "100644";
@@ -206,17 +240,38 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
           path: prefix + path,
           mode,
           type: "blob",
-          ...(content === undefined ? { sha: null } : { content }),
+          ...(content === undefined
+            ? { sha: null }
+            : {
+                content:
+                  existing === undefined
+                    ? content
+                    : withoutEnding(content) +
+                      (existing.endsWith("\n") ? "\n" : ""),
+              }),
         });
       }
     } else {
       row.resetting = false;
       row.base = m.latest;
-      row.edited = !sameFiles(ours, latest);
+      row.edited = !sameCopies(ours, latest);
+    }
+    const link = ".claude/skills/" + m.name;
+    if (
+      linked &&
+      target.length &&
+      !scan.tree.tree.some((e) => e.path === link)
+    ) {
+      changes.push({
+        path: link,
+        mode: "120000",
+        type: "blob",
+        content: "../../.agents/skills/" + m.name,
+      });
+      links.push(m.name);
     }
     rows.push(row);
   }
-  const branch = "nimbase/" + name;
   if ((changes.length || pr) && branch === scan.branch)
     throw new SkillError(409, "The delivery branch is the default branch.");
   if (!changes.length && pr) {
@@ -246,6 +301,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       "Updated: " + updated.join(", "),
       "Repo edits kept: " + (kept.join(", ") || "none"),
       "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
+      ...(links.length ? ["Links added: " + links.join(", ")] : []),
     ].join("\n");
     if (pr) await client.updatePull(full, scan.token, pr, title, body);
     else {
@@ -299,14 +355,12 @@ async function describe(
       const row = rows.find((r) => r.skillId === m.skillId);
       let edited = row?.edited,
         patch: string | undefined;
-      if (live && row) {
-        const ours = displayFiles(
-          await copy(live.client, repo, live.scan, m.name),
-        );
-        const base = displayFiles(
-          (await historyVersion(db, m.skillId, row.base)).files,
-        );
-        edited = ours.length > 0 && !sameFiles(ours, base);
+      if (live && row && !row.resetting) {
+        const files = await copy(live.client, repo, live.scan, m.name);
+        const ours = displayFiles(files);
+        const shared = (await historyVersion(db, m.skillId, row.base)).files;
+        const base = displayFiles(shared);
+        edited = ours.length > 0 && !sameCopies(files, shared);
         if (edited || row.conflict) {
           const paths = live.allFiles
             ? new Set([...base, ...ours].map((f) => f.path))
@@ -326,8 +380,11 @@ async function describe(
         name: m.name,
         latest: m.latest,
         base: row?.base ?? null,
-        status:
-          repo.prNumber && (!row || (row.pending ?? row.base) < m.latest)
+        status: row?.resetting
+          ? row.pending !== null
+            ? "open"
+            : "behind"
+          : repo.prNumber && (!row || (row.pending ?? row.base) < m.latest)
             ? "behind"
             : row?.conflict
               ? "conflict"
@@ -361,7 +418,7 @@ async function describe(
       pr,
       skills,
     },
-    edits: rows.filter((r) => r.edited).length,
+    edits: rows.filter((r) => r.edited && !r.resetting).length,
     count: rows.length,
   };
 }
@@ -429,7 +486,7 @@ export async function promote(
           "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
         );
       target = merged.files;
-      edited = !sameFiles(files, base.files);
+      edited = !sameCopies(files, base.files);
     }
     const saved = await saveSkill(tx, a, name, {
       kind: "files",
@@ -437,7 +494,7 @@ export async function promote(
       files: target,
       message: "From " + repo.fullName,
     });
-    const needsUpdate = !sameFiles(files, target);
+    const needsUpdate = !sameCopies(files, target);
     const fields = {
       base: needsUpdate && row ? row.base : saved.version,
       edited: needsUpdate && edited,
