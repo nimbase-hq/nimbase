@@ -66,6 +66,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     const changes = new Map<string, TreeChange[]>();
     const patches = new Map<number, { title: string; body: string }>();
     let prs = 0;
+    const writes: string[] = [];
     const mergedPulls = new Set<number>();
     const branches = new Set<number>();
     let ledgerPull = 0;
@@ -80,6 +81,8 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       if (!repo || repo.id === 3) return new Response(null, { status: 503 });
       const route = p.slice(7 + repo.full_name.length),
         store = repo.id === 1 ? files : archive;
+      if (repo.id === 1 && init?.method !== "GET")
+        writes.push(init?.method + " " + route);
       if (!route) return Response.json(repo);
       if (route === "/commits")
         return Response.json([
@@ -130,6 +133,10 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         return Response.json({});
       }
       if (route === "/git/refs/heads/nimbase/kit") {
+        if (init?.method === "DELETE") {
+          branches.delete(repo.id);
+          return new Response(null, { status: 204 });
+        }
         expect(init?.method).toBe("PATCH");
         expect(body.force).toBe(true);
         return Response.json({});
@@ -296,6 +303,19 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     expect(
       await call("list_stack_repos", { stack: "kit", repo: full }),
     ).toContain("+Local line");
+    const rejected = await req("/" + id + "/skills/guide/promote", "POST");
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({
+      message:
+        "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
+    });
+    expect((await action("/" + id)).skills[0].latest).toBe(4);
+    const conflictPr = (await status()).pr;
+    await edit(
+      instructions.replace("First", "Newest").replace("Last", "Latest"),
+    );
+    expect(await status()).toMatchObject({ status: "behind", pr: conflictPr });
+    expect((await action("/" + id)).skills[0].status).toBe("behind");
     const reset = await action("/" + id + "/skills/guide/reset", "POST");
     expect(reset.skills[0].status).toBe("open");
     expect(patches.get(ledgerPull)).toEqual({
@@ -310,13 +330,28 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         action: "use_shared",
       }),
     ).toContain("update open");
-    expect(proposed()).toMatchObject({
-      content: expect.stringContaining("Changed line"),
+    const shared = proposed();
+    expect(shared).toMatchObject({
+      content: expect.stringContaining("Newest line"),
     });
+    expect(shared).toMatchObject({
+      content: expect.not.stringContaining("<<<<<<<"),
+    });
+    await push();
+    expect(proposed()).toEqual(shared);
     await accept();
     expect((await status()).edits).toBe(0);
+    expect((await action("/" + id)).skills[0].status).toBe("current");
+    files[path] = files[path].endsWith("\n")
+      ? files[path].slice(0, -1)
+      : files[path] + "\n";
+    const newlineOnly = (await action("/" + id)).skills[0];
+    expect(newlineOnly.status).toBe("current");
+    expect(newlineOnly.patch).toBeUndefined();
     files[path] += "\nRepo note";
     await push();
+    await action("/" + id + "/skills/guide/reset", "POST");
+    writes.length = 0;
     expect(
       await call("resolve_repo_edit", {
         stack: "kit",
@@ -324,16 +359,40 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         skill: "guide",
         action: "use_everywhere",
       }),
-    ).toContain("latest 5");
+    ).toContain("latest 6");
+    expect(writes).toEqual([
+      "PATCH /pulls/" + ledgerPull,
+      "DELETE /git/refs/heads/nimbase/kit",
+    ]);
+    expect(patches.get(ledgerPull)).toEqual({ state: "closed" });
+    expect((await status()).pr).toBeNull();
     const promoted = stackRepoDetail.parse(await action("/" + id));
     expect(promoted.skills[0]).toMatchObject({
-      base: 5,
-      latest: 5,
+      base: 6,
+      latest: 6,
       status: "current",
     });
     expect(
       (await (await owner.request("skills/guide")).json()).instructions,
     ).toContain("Repo note");
+    const previous = files[path];
+    files[path] = previous.replace("Newest line", "Local first line");
+    const guide = await (await owner.request("skills/guide")).json();
+    await edit(guide.instructions.replace("Latest line", "Shared last line"));
+    await action("/" + id + "/skills/guide/promote", "POST");
+    const expected = files[path].replace("Latest line", "Shared last line");
+    expect(
+      (await (await owner.request("skills/guide")).json()).instructions,
+    ).toContain("Local first line\nMiddle line\nShared last line");
+    expect((await status()).status).toBe("behind");
+    await push();
+    expect(proposed()).toMatchObject({ content: expected });
+    await accept();
+    expect(await status()).toMatchObject({
+      status: "current",
+      edits: 0,
+      pr: null,
+    });
     expect(
       await call("update_stack_repos", {
         stack: "kit",

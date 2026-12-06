@@ -554,6 +554,7 @@ export const stackRepoSkill = pgTable(
     edited: boolean().notNull(),
     conflict: boolean().notNull(),
     pending: integer(),
+    resetting: boolean().notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.stackRepoId, t.skillId] })],
 );

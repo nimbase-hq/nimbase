@@ -330,14 +330,14 @@ function patchLines(patch: string) {
   if (start < 0) return [];
   return lines
     .slice(start + 1)
-    .filter(Boolean)
+    .filter((line) => line && !line.startsWith("\\ "))
     .map((line) => {
       if (line.startsWith("@@")) return { type: "hunk" as const, text: "" };
       const type =
         line[0] === "+" ? "add" : line[0] === "-" ? "remove" : "context";
       return {
         type,
-        text: line.startsWith("\\") ? line : line.slice(1),
+        text: line.slice(1),
       } as const;
     });
 }

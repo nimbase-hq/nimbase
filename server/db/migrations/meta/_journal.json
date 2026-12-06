@@ -99,6 +99,13 @@
       "when": 1796542902313,
       "tag": "0013_stack_repos",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796546318084,
+      "tag": "0014_stack_repo_reset",
+      "breakpoints": true
     }
   ]
 }

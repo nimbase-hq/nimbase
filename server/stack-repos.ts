@@ -148,6 +148,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       for (const row of previous) {
         if (pull.merged && row.pending !== null) row.base = row.pending;
         row.pending = null;
+        row.resetting = false;
         row.conflict = false;
       }
       pr = null;
@@ -168,6 +169,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       edited: false,
       conflict: false,
       pending: null,
+      resetting: false,
     };
     const ours = await copy(client, repo, scan, m.name);
     const latest = (await historyVersion(db, m.skillId, m.latest)).files;
@@ -175,13 +177,12 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       row.base === m.latest
         ? latest
         : (await historyVersion(db, m.skillId, row.base)).files;
-    const resetting =
-      replace === m.name || (pr && row.pending === row.base && row.edited);
+    row.resetting ||= replace === m.name;
     row.edited = ours.length > 0 && !sameFiles(ours, base);
     row.pending = null;
     row.conflict = false;
     let target = ours;
-    if (resetting || !ours.length) target = latest;
+    if (row.resetting || !ours.length) target = latest;
     else if (row.base !== m.latest) {
       const result = row.edited
         ? mergeFiles(base, ours, latest, full, name)
@@ -189,7 +190,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       target = result.files;
       row.conflict = result.conflict;
     }
-    if (row.edited && !resetting) kept.push(m.name);
+    if (row.edited && !row.resetting) kept.push(m.name);
     if (row.conflict) conflicts.push(m.name);
     if (!sameFiles(target, ours)) {
       row.pending = m.latest;
@@ -209,28 +210,37 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
         });
       }
     } else {
+      row.resetting = false;
       row.base = m.latest;
       row.edited = !sameFiles(ours, latest);
     }
     rows.push(row);
   }
-  if (changes.length || pr) {
-    const title = "Update " + name + " skills",
-      branch = "nimbase/" + name;
-    if (branch === scan.branch)
-      throw new SkillError(409, "The delivery branch is the default branch.");
-    let head = scan.head.sha;
-    if (changes.length) {
-      const tree = await client.createTree(
+  const branch = "nimbase/" + name;
+  if ((changes.length || pr) && branch === scan.branch)
+    throw new SkillError(409, "The delivery branch is the default branch.");
+  if (!changes.length && pr) {
+    await client.closePull(full, scan.token, pr);
+    await client.deleteBranch(full, scan.token, branch);
+    pr = null;
+    url = null;
+  } else if (changes.length) {
+    const title = "Update " + name + " skills";
+    const tree = await client.createTree(
+      full,
+      scan.token,
+      scan.tree.sha,
+      changes,
+    );
+    const head = (
+      await client.createCommit(
         full,
         scan.token,
-        scan.tree.sha,
-        changes,
-      );
-      head = (
-        await client.createCommit(full, scan.token, title, tree.sha, head)
-      ).sha;
-    }
+        title,
+        tree.sha,
+        scan.head.sha,
+      )
+    ).sha;
     await client.pointBranch(full, scan.token, branch, head, !!pr);
     const body = [
       "Updated: " + updated.join(", "),
@@ -269,6 +279,12 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     if (rows.length) await tx.insert(stackRepoSkill).values(rows);
   });
 }
+function displayFiles(files: Files) {
+  return files.map(({ path, content }) => ({
+    path,
+    content: !content.endsWith("\n") ? content + "\n" : content,
+  }));
+}
 async function describe(
   db: Db,
   repo: Repo,
@@ -284,8 +300,12 @@ async function describe(
       let edited = row?.edited,
         patch: string | undefined;
       if (live && row) {
-        const ours = await copy(live.client, repo, live.scan, m.name);
-        const base = (await historyVersion(db, m.skillId, row.base)).files;
+        const ours = displayFiles(
+          await copy(live.client, repo, live.scan, m.name),
+        );
+        const base = displayFiles(
+          (await historyVersion(db, m.skillId, row.base)).files,
+        );
         edited = ours.length > 0 && !sameFiles(ours, base);
         if (edited || row.conflict) {
           const paths = live.allFiles
@@ -295,7 +315,7 @@ async function describe(
             .flatMap((path) => {
               const before = base.find((f) => f.path === path)?.content;
               const after = ours.find((f) => f.path === path)?.content;
-              return live.allFiles && before === after
+              return before === after
                 ? []
                 : [createPatch(path, before ?? "", after ?? "")];
             })
@@ -306,24 +326,29 @@ async function describe(
         name: m.name,
         latest: m.latest,
         base: row?.base ?? null,
-        status: row?.conflict
-          ? "conflict"
-          : row?.pending
-            ? "open"
-            : edited
-              ? "edited"
-              : !row || row.base < m.latest
-                ? "behind"
-                : "current",
+        status:
+          repo.prNumber && (!row || (row.pending ?? row.base) < m.latest)
+            ? "behind"
+            : row?.conflict
+              ? "conflict"
+              : row?.pending
+                ? "open"
+                : edited
+                  ? "edited"
+                  : !row || row.base < m.latest
+                    ? "behind"
+                    : "current",
         patch,
       };
     }),
   );
   const pr = repo.prNumber ? { number: repo.prNumber, url: repo.prUrl! } : null;
   const status = pr
-    ? rows.some((r) => r.conflict)
-      ? "conflict"
-      : "open"
+    ? skills.some((s) => s.status === "behind")
+      ? "behind"
+      : rows.some((r) => r.conflict)
+        ? "conflict"
+        : "open"
     : skills.some((s) => s.base === null || s.base < s.latest)
       ? "behind"
       : "current";
@@ -369,25 +394,56 @@ export async function promote(
   repo: Repo,
   name: string,
 ) {
-  const m = (await members(db, repo.stackId)).find((m) => m.name === name);
-  if (!m) throw new SkillError(404, "Skill not found.");
   const scan = await readTree(client, repo.fullName, repo.installationId),
     files = await copy(client, repo, scan, name);
   await db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
+    const m = (await members(tx, repo.stackId)).find((m) => m.name === name);
+    if (!m) throw new SkillError(404, "Skill not found.");
     requireEdit((await skillPermission(tx, a, name)).level);
     await requireLocal(tx, m.skillId);
+    const [row] = await tx
+      .select()
+      .from(stackRepoSkill)
+      .where(
+        and(
+          eq(stackRepoSkill.stackRepoId, repo.id),
+          eq(stackRepoSkill.skillId, m.skillId),
+        ),
+      );
+    let target = files;
+    let edited = false;
+    if (row && row.base < m.latest) {
+      const base = await historyVersion(tx, m.skillId, row.base);
+      const latest = await historyVersion(tx, m.skillId, m.latest);
+      const merged = mergeFiles(
+        base.files,
+        files,
+        latest.files,
+        repo.fullName,
+        name,
+      );
+      if (merged.conflict)
+        throw new SkillError(
+          409,
+          "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
+        );
+      target = merged.files;
+      edited = !sameFiles(files, base.files);
+    }
     const saved = await saveSkill(tx, a, name, {
       kind: "files",
       base: m.latest,
-      files,
+      files: target,
       message: "From " + repo.fullName,
     });
+    const needsUpdate = !sameFiles(files, target);
     const fields = {
-      base: saved.version,
-      edited: false,
+      base: needsUpdate && row ? row.base : saved.version,
+      edited: needsUpdate && edited,
       conflict: false,
       pending: null,
+      resetting: needsUpdate,
     };
     await tx
       .insert(stackRepoSkill)
@@ -581,8 +637,10 @@ export async function resolveEdit(
 ) {
   if (!(await stackMembers(db, a.stackId)).some((m) => m.name === name))
     throw new SkillError(404, "Skill not found.");
-  if (action === "promote") await promote(db, client, a, repo, name);
-  else await deliver(db, client, repo.id, { replace: name });
+  if (action === "promote") {
+    await promote(db, client, a, repo, name);
+    if (repo.prNumber) await deliver(db, client, repo.id);
+  } else await deliver(db, client, repo.id, { replace: name });
   return repoDetail(db, client, await targetRepo(db, a.stackId, repo.id));
 }
 export async function removeRepo(db: Db, a: DeliveryAccess, id: string) {

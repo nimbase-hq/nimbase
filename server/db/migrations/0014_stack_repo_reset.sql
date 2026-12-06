@@ -1,0 +1,1 @@
+ALTER TABLE "stack_repo_skill" ADD COLUMN "resetting" boolean DEFAULT false NOT NULL;

@@ -74,7 +74,9 @@ export function github(fetcher: typeof fetch) {
     });
     if (!response.ok)
       throw new Error("GitHub request failed (" + response.status + ").");
-    return schema.parse(await response.json());
+    return schema.parse(
+      response.status === 204 ? undefined : await response.json(),
+    );
   }
   return {
     async authorized(code: string, id: string) {
@@ -222,6 +224,29 @@ export function github(fetcher: typeof fetch) {
     },
     pull: (full: string, token: string, number: number) =>
       api("/repos/" + full + "/pulls/" + number, token, pull),
+    closePull: (full: string, token: string, number: number) =>
+      api("/repos/" + full + "/pulls/" + number, token, z.unknown(), "PATCH", {
+        state: "closed",
+      }),
+    async deleteBranch(full: string, token: string, branch: string) {
+      try {
+        await api(
+          "/repos/" + full + "/git/refs/heads/" + branch,
+          token,
+          z.unknown(),
+          "DELETE",
+        );
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          [
+            "GitHub request failed (404).",
+            "GitHub request failed (422).",
+          ].includes(error.message)
+        ))
+          throw error;
+      }
+    },
     updatePull: (
       full: string,
       token: string,

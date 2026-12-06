@@ -1345,6 +1345,12 @@ test("lists stack repos and opens outstanding updates", async () => {
         ...repoList.repos,
         {
           ...repoList.repos[0],
+          id: "stale",
+          status: "behind",
+          pr: { number: 220, url: "https://example.org/pulls/220" },
+        },
+        {
+          ...repoList.repos[0],
           id: "failed",
           status: "failed",
           problem: "Could not update this repo.",
@@ -1368,6 +1374,11 @@ test("lists stack repos and opens outstanding updates", async () => {
       .getByRole("link", { name: "Pull request #212" })
       .getAttribute("href"),
   ).toBe(repoList.repos[3].pr?.url);
+  const stale = within(screen.getByRole("row", { name: /Pull request #220/ }));
+  expect(stale.getByText("Update ready")).toBeTruthy();
+  expect(
+    stale.getByRole("link", { name: "Pull request #220" }).getAttribute("href"),
+  ).toBe("https://example.org/pulls/220");
   await user.click(await button("Open pull requests"));
   await screen.findByText("Not in any repo yet.");
   expect(
@@ -1420,15 +1431,26 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
     skillPath = path + "/skills/run-tests";
   const { user, fetch } = open("/" + path, {
     ...deliveryRoutes,
-    [path]: repoDetail,
+    [path]: {
+      ...repoDetail,
+      skills: repoDetail.skills.map((s) =>
+        "patch" in s
+          ? { ...s, patch: s.patch + "\\ No newline at end of file\n" }
+          : s,
+      ),
+    },
     ["POST " + skillPath + "/promote"]: Response.json(
-      { message: "Edit this skill in its connected repo." },
+      {
+        message:
+          "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
+      },
       { status: 409 },
     ),
     ["POST " + skillPath + "/reset"]: { ...repoDetail, skills: [] },
     ["DELETE " + path]: {},
   });
   await screen.findByText("make emulator-up");
+  expect(screen.queryByText(/No newline at end of file/)).toBeNull();
   expect(screen.queryByText(/^@@/)).toBeNull();
   for (const value of [
     "v5 → v6",
@@ -1443,7 +1465,9 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
     screen.getByRole("row", { name: /run-tests v5 Edited here/ }),
   ).toBeTruthy();
   await user.click(await button("Use in every repo"));
-  await screen.findByText("Edit this skill in its connected repo.");
+  await screen.findByText(
+    "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
+  );
   await user.click(await button("Use shared version"));
   await waitFor(() =>
     expect(screen.queryByText("make emulator-up")).toBeNull(),
