@@ -31,7 +31,7 @@ Do not silently rewrite project instructions. Installing MCP alone does not prov
 
 ## Reach a useful result
 
-1. Call get_guide with topic onboarding, then get_workspace and find_skills. Confirm the workspace from the actual response.
+1. Call get_guide with topic onboarding, then get_workspace and find_skills. Confirm the workspace from the actual response. For a self-hosted server, run npx -y nimbase@latest login --url ${origin} before the laptop preview. Tell the person to check their browser and wait for them to approve sign-in. With shell access on the person's laptop, follow the onboarding guide to run npx -y nimbase@latest import --dry-run and offer a private import once, after any task they arrived with. Upload, save or share only with their agreement. After import, offer automatic session-start sync once and enable it only with their agreement.
 2. Continue the person's task if it is already known. Otherwise ask what they want to work on. Load a relevant skill with use_skill and apply it to that real task; briefly name the skill and version returned.
 3. If no relevant skill exists, offer to use instructions the person chooses from their current project, or call get_guide with topic example-pr-description to try a clearly labelled example. Do not scan or upload unrelated files. Do not save the example or project instructions without the person's request or agreement.
 4. If they want to keep the result as a skill, read writing-skills and save it privately by default. Ask about sharing only when their intended audience is unclear. Workspace admins can access workspace skills.

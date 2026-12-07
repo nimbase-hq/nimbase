@@ -10,14 +10,14 @@ Where the product and the infrastructure stand.
 - Each skill lives in Nimbase or in a connected GitHub repo.
 - It works with coding agents and AI chat apps: Claude Code, Claude, ChatGPT, Codex, Cursor and any other MCP client.
 - A web app to browse, create, edit, share and see history.
-- The Skills page has search, ownership and stack filters, and sorting.
+- The Skills page has search, ownership and stack filters, and sorting. When empty, it offers to bring in the person’s skills.
 - No desktop app.
 - The server makes no model calls. All AI work runs on the user's own agent.
 - Sign-in with GitHub, Google or a link sent by email. One email is one account across all three.
 
 ## GitHub
 
-- Members can import private, editable skills from public GitHub folders or zip files.
+- Members can import private, editable skills from public GitHub folders or zip files. A zip can hold many skills, with each chosen before import.
 - Public GitHub imports record the source folder and commit and update only when an editor asks.
 - A plugin link imports only its declared skills. A marketplace link lets you pick one plugin.
 - A stack imported from GitHub remembers its source and version.
@@ -38,8 +38,8 @@ Where the product and the infrastructure stand.
 
 - A new admin names the workspace, then connects an agent, adds skills and invites the team. Every step can be skipped.
 - A person who joins by invite connects an agent.
-- Skills come in by asking the connected agent to save them and share them with the workspace.
-- The steps show once, right after the workspace is made or joined. Nothing is stored.
+- After connecting, a coding agent offers once to bring in skills from the laptop. It imports privately only on a yes, then offers automatic sync once.
+- The steps show once, right after the workspace is made or joined. The page shows connection, discovery and private import as three steps for coding agents. Chat agents finish at connection.
 
 ## People
 
@@ -63,7 +63,7 @@ Where the product and the infrastructure stand.
 - The eight people, settings and stack delivery tools are listed only for admins.
 - Reading a skill to edit it does not count as a use. Only following a skill does.
 - Updates are patches: what a call leaves out is kept.
-- The guide has seven topics, loaded one at a time: the core, building a stack, writing skills, sharing, importing, reviewing and local files.
+- The guide has nine topics, loaded one at a time: the core, building a stack, writing skills, sharing, importing, reviewing, local files, onboarding and an example PR description.
 - The connector's opening instructions tell an agent to look for a skill before it starts a task, name the skills the person can use, and name the stacks that are off for them.
 - Results and errors say the next step, because agents often skip the guide.
 - Every call carries the agent's name, so each change shows who made it.
@@ -73,9 +73,12 @@ Where the product and the infrastructure stand.
 ## CLI
 
 - `nimbase` keeps a laptop's skill folders in step with the registry, for coding agents that read skills as files.
-- Commands: login, logout, status, sync and publish. Every connector tool is also a command with the same name, read from the server when it runs, so the two cannot drift.
+- Import finds user-level skill folders, uploads new skills privately, adopts identical registry copies in place and links identical Agents and Claude copies.
+- Commands: login, logout, status, sync, auto-sync, import and publish. Every connector tool is also a command with the same name, read from the server when it runs, so the two cannot drift.
 - Skills are written to `~/.agents/skills` and linked into `~/.claude/skills`.
-- Sync shows what will change and waits for Enter. It never overwrites a local edit.
+- By default sync shows what will change and waits for Enter. It never overwrites a local edit.
+- Auto-sync adds a session-start hook that runs sync --quiet without prompting or printing on success. Auto-sync --off removes it.
+- A coding agent is told when the laptop is behind and offers to sync their skill files and mentions automatic updates.
 - Publish sends a local skill up as a new version. If the team's copy changed since the last sync, it stops unless forced.
 - Deleting a local folder and syncing takes the team's copy.
 - The CLI signs in through the browser like an agent, and shows in the list of connected agents.
@@ -114,9 +117,9 @@ Where the product and the infrastructure stand.
 
 ## Evals
 
-- `pnpm evals` runs 40 use cases against Claude Code on Sonnet 5.5 and Codex on Sol 6.1, headless, on the person's own subscriptions.
+- `pnpm evals` runs 48 use cases against Claude Code on Sonnet 5.5 and Codex on Sol 6.1, headless, on the person's own subscriptions.
 - Each case gets a fresh local server with a seeded, fictional workspace, and one prompt that never names a tool.
-- A case passes on the database state and the agent's tool calls afterwards.
+- A case passes on the database state and the agent's tool calls afterwards, plus the sealed laptop file when specified.
 - `--repeat` reruns each case, so one that passes only some of the time shows as flaky.
 - Runs are sealed from the person's own skills, settings and connectors.
 

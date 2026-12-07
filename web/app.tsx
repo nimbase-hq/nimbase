@@ -24,6 +24,10 @@ const Components = import.meta.env.DEV
   : null;
 const previews = import.meta.env.DEV
   ? [
+      {
+        path: "/preview/skills/:state",
+        Screen: lazy(() => import("./dev/empty-skills")),
+      },
       { path: "/preview/skills", Screen: lazy(() => import("./dev/skills")) },
       { path: "/preview/skill", Screen: lazy(() => import("./dev/skill")) },
       {
@@ -33,6 +37,10 @@ const previews = import.meta.env.DEV
       {
         path: "/preview/new-skill",
         Screen: lazy(() => import("./dev/new-skill")),
+      },
+      {
+        path: "/preview/welcome/:state",
+        Screen: lazy(() => import("./dev/welcome")),
       },
       { path: "/preview/connect", Screen: lazy(() => import("./dev/connect")) },
       { path: "/preview/share", Screen: lazy(() => import("./dev/share")) },

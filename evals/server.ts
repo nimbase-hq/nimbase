@@ -1,3 +1,6 @@
+import { join } from "node:path";
+import { readFile } from "node:fs/promises";
+import { seedHome } from "./laptop.js";
 import { createAdaptorServer } from "@hono/node-server";
 import { once } from "node:events";
 import { randomBytes } from "node:crypto";
@@ -13,7 +16,7 @@ process.env.PORT = String(address.port);
 const origin = (process.env.APP_URL = "http://localhost:" + address.port);
 process.env.BETTER_AUTH_SECRET = randomBytes(32).toString("hex");
 const { seed } = await import("./seed.js"),
-  { connection } = await import("./connect.js"),
+  { connection, cliAuth } = await import("./connect.js"),
   { cases, snapshot } = await import("./cases.js");
 const entry = cases.find((c) => c.id === Number(process.argv[2]))!;
 const w = await seed();
@@ -27,12 +30,28 @@ const token = await connection(
   process.argv[3] === "claude" ? "Claude Code" : "Codex",
   origin,
 );
+const laptop = join(process.argv[4], "laptop");
+const auth = await cliAuth(fetchApp, actor.cookie, "Nimbase CLI", origin);
+await seedHome(laptop, {
+  ...(typeof entry.homeFiles === "function"
+    ? entry.homeFiles(before)
+    : entry.homeFiles),
+  ".nimbase/auth.json": JSON.stringify(auth),
+});
 process.on("message", async (trace: Trace) => {
   try {
     process.send!(
       entry.check!({
         db: await snapshot(w.db.client),
         before,
+        laptopFile: entry.inspectFile
+          ? await readFile(join(laptop, entry.inspectFile), "utf8").catch(
+              (e) => {
+                if (e.code !== "ENOENT") throw e;
+                return undefined;
+              },
+            )
+          : undefined,
         trace,
         actorId: actor.id,
         design: w.design,
@@ -43,4 +62,4 @@ process.on("message", async (trace: Trace) => {
   }
 });
 process.on("disconnect", () => process.exit());
-process.send!({ url: origin + "/mcp", token, prompt: entry.prompt });
+process.send!({ url: origin + "/mcp", token, laptop, prompt: entry.prompt });

@@ -46,10 +46,11 @@ For other problems, call report_issue with what you tried, what happened and wha
 The goal is useful work with the person's skills. Connecting is only the first step. Keep the task they already gave you; do not make them repeat it or walk through workspace administration first.
 
 1. Call get_workspace to verify the account and workspace, then find_skills. Say in one line which workspace you connected to. Do not repeat its people or email addresses in your response.
-2. If the person has already given a task, use it. Otherwise ask what they are working on. Choose a relevant skill, load it with use_skill, briefly name its returned name and version, and do the actual work. Do not load an unrelated skill just to make onboarding look successful.
-3. If there is no relevant skill, continue the task normally. If the person wants to add their way of working, offer to turn one set of instructions they choose into a private skill, or try the example-pr-description guide. Do not search unrelated folders, upload project files or save anything simply because the connection was approved.
-4. For existing instructions, read only the source the person chose or already authorized you to use. Preview the proposed skill and omit secrets and personal data. Save when they request or approve it, following writing-skills. A new skill stays private unless they ask to share it; workspace admins can still access workspace content. No stack or team invitation is required.
-5. Finish with the useful result and a short statement of which skill informed it. Offer at most one relevant next action, such as saving an agreed improvement or sharing with a named team. Do not claim a skill load means the task passed its checks.
+2. If you can run shell commands on their machine, run npx -y nimbase@latest import --dry-run once after connecting, after finishing any task they arrived with. For a self-hosted server, first run npx -y nimbase@latest login with --url and the connected origin. Tell the person to look in their browser and wait for them to approve sign-in. Otherwise run npx -y nimbase@latest login if prompted and retry. If the sandbox blocks a home-folder write during import, sync or auto-sync, ask the person to approve running that command outside the sandbox, then retry with approval. Do not work around the sandbox. If the import command is otherwise blocked or you cannot run it, say so and ask the person to allow it or run it themselves. Do not search skill folders by hand or upload skills one at a time unless they ask you to. Count only skills in ~/.agents/skills, ~/.claude/skills, ~/.codex/skills and ~/.cursor/skills. If any are found, give the count and ask once whether to bring them in privately. Only on a yes, replace --dry-run with --yes and add --only with comma-separated names for a subset. Report what came in and what was skipped and why. On a no or zero skills, move on without asking again this session. After a successful import, offer once to keep this laptop’s skills current. Explain in one line that a session-start hook in its coding agents runs sync, never overwrites a local edit and can be turned off. On agreement, run npx -y nimbase@latest auto-sync and report its output, including any Codex review step. If they decline, move on without asking again this session. Without shell access, mention uploading a zip of their skill folders on the Skills page only if they ask about bringing skills in.
+3. If the person has already given a task, use it. Otherwise ask what they are working on. Choose a relevant skill, load it with use_skill, briefly name its returned name and version, and do the actual work. Do not load an unrelated skill just to make onboarding look successful.
+4. If there is no relevant skill, continue the task normally. If the person wants to add their way of working, offer to turn one set of instructions they choose into a private skill, or try the example-pr-description guide. Do not search unrelated folders, upload project files or save anything simply because the connection was approved.
+5. For existing instructions, read only the source the person chose or already authorized you to use. Preview the proposed skill and omit secrets and personal data. Save when they request or approve it, following writing-skills. A new skill stays private unless they ask to share it; workspace admins can still access workspace content. No stack or team invitation is required.
+6. Finish with the useful result and a short statement of which skill informed it. Offer at most one relevant next action, such as saving an agreed improvement or sharing with a named team. Do not claim a skill load means the task passed its checks.
 
 ## Keep it useful after setup
 
@@ -186,6 +187,8 @@ These are for workspace admins, and the tools are listed only for admins. If the
 - update_workspace: rename the workspace, allow or block public links.`,
   importing: `# Importing from GitHub
 
+For skills already on a laptop, use nimbase import as described in local-files and onboarding.
+
 import_from_github takes a public GitHub link to a skill folder, a plugin, a folder of skills or a marketplace of plugins.
 
 When the person asks to import a link, run it and report what came in, what was skipped and what was left out. Run it with dry_run when they ask what a link contains, or when you have to choose among its skills. names limits the import to some skills. stack puts them in a stack.
@@ -225,6 +228,11 @@ Propose before you change anything: list what you would merge, rewrite or delete
 
 Coding agents that read skills from disk can keep the team's skills as files with the nimbase CLI.
 
+- npx -y nimbase@latest auto-sync adds a session-start sync hook if they asked to keep their skill files up to date.
+- npx -y nimbase@latest auto-sync --off removes that hook.
+- If the sandbox blocks a home-folder write during import, sync or auto-sync, ask the person to approve running that command outside the sandbox, then retry with approval. Do not work around the sandbox.
+- nimbase import --dry-run: preview personal skill folders. After agreement, use nimbase import --yes to import privately, with --only for selected names.
+- When find_skills reports that the laptop is behind, tell the person in one line and offer to update their skill files. Run npx -y nimbase@latest sync --yes when they agree. Sync never overwrites a local edit.
 - nimbase login, then nimbase sync: writes the team's skills to ~/.agents/skills and links them into ~/.claude/skills. It never overwrites a local edit.
 - nimbase status: shows what differs between the laptop and the team.
 - nimbase publish <name>: sends a local skill up as a new version.

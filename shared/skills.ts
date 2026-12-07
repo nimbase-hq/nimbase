@@ -133,15 +133,30 @@ export const agentSave = createSkill.extend({
 export const agents = z.array(
   z.object({ name: z.string(), lastUsedAt: z.iso.datetime() }),
 );
+export const importProgress = z.object({
+  found: z.int().nonnegative().max(2147483647),
+  total: z.int().nonnegative().max(2147483647),
+  imported: z.int().nonnegative().max(2147483647),
+  skipped: z.int().nonnegative().max(2147483647),
+  current: skillName.nullish(),
+  folders: z
+    .array(
+      z.enum([
+        "~/.agents/skills",
+        "~/.claude/skills",
+        "~/.codex/skills",
+        "~/.cursor/skills",
+      ]),
+    )
+    .max(4),
+  done: z.boolean(),
+});
 export const onboardingStatus = z.object({
-  connected: z.boolean(),
-  latestUse: z
-    .object({
-      name: z.string(),
-      agent: z.string(),
-      usedAt: z.iso.datetime(),
-    })
+  import: importProgress
+    .extend({ current: skillName.nullable(), updatedAt: z.iso.datetime() })
     .nullable(),
+  connected: z.boolean(),
+  agents: z.array(z.string()),
 });
 export const consentDetails = z.object({ name: z.string(), host: z.string() });
 export const level = z.enum(["use", "edit"]);

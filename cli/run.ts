@@ -1,7 +1,8 @@
+import { autoSync } from "./auto-sync.js";
 import { connector } from "./connector.js";
 import manifest from "../package.json" with { type: "json" };
 import * as fs from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
@@ -15,6 +16,7 @@ import {
   current,
   hash,
   writeFolder,
+  validateImportName,
   save,
   name,
   type File,
@@ -51,20 +53,31 @@ const defaults = {
   },
 };
 const usage =
-  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes]\n       nimbase publish <name> [-m <message>] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version";
+  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version";
 type RecordEntry = {
   name: string;
   version: number;
   hash: string;
   path?: string;
+  alias?: boolean;
 };
 export async function run(
   args: string[],
   effects: Partial<typeof defaults> = {},
 ) {
   const io = { ...defaults, ...effects };
+  class Unavailable extends Error {}
+  let quiet = false;
   try {
-    const local = ["login", "logout", "publish", "sync", "status"];
+    const local = [
+      "login",
+      "logout",
+      "publish",
+      "sync",
+      "status",
+      "import",
+      "auto-sync",
+    ];
     const remoteCommand =
       args[0] && !args[0].startsWith("-") && !local.includes(args[0]);
     const {
@@ -77,6 +90,16 @@ export async function run(
         version: { type: "boolean" },
         help: { type: "boolean" },
         url: { type: "string" },
+        ...(args[0] === "import"
+          ? {
+              "dry-run": { type: "boolean" as const },
+              only: { type: "string" as const },
+            }
+          : {}),
+        ...(args[0] === "sync" ? { quiet: { type: "boolean" as const } } : {}),
+        ...(args[0] === "auto-sync"
+          ? { off: { type: "boolean" as const } }
+          : {}),
         yes: { type: "boolean" },
         force: { type: "boolean" },
         message: { type: "string", short: "m" },
@@ -100,46 +123,77 @@ export async function run(
       io.write("Signed out.");
       return 0;
     }
+    if (command === "auto-sync") {
+      const { lines, active } = await autoSync(
+        io.home,
+        values.off ? "off" : "on",
+      );
+      for (const line of lines) io.write(line);
+      if (!lines.length) io.write("No coding agents installed.");
+      if (active.length && !(await stat(authPath)))
+        io.write("Sync will start working after nimbase login.");
+      return 0;
+    }
+    if (command === "status") {
+      const { active } = await autoSync(io.home, "status");
+      io.write(
+        "Automatic sync: " +
+          (active.length ? "on for " + active.join(", ") : "off") +
+          ".",
+      );
+    }
+    quiet = command === "sync" && !!values.quiet;
+    if (quiet) {
+      values.yes = true;
+      io.write = () => {};
+    }
     let auth: Auth;
-    if (command === "login") {
-      const address = new URL(
-        values.url ?? io.env.NIMBASE_URL ?? "https://skills.nimbase.ai",
-      ).origin;
-      auth = await login(address, io.fetch, io.open, io.write);
-      await fs.mkdir(config, { recursive: true, mode: 0o700 });
-      await fs.chmod(config, 0o700);
-      await save(authPath, auth);
-    } else {
+    if (command !== "login") {
       if (!(await stat(authPath)))
-        throw new Error("Sign in first with nimbase login.");
+        throw new Unavailable("Sign in first with nimbase login.");
       auth = JSON.parse(await fs.readFile(authPath, "utf8"));
     }
-    async function request(path: string, init?: RequestInit) {
+    async function request(path: string, init?: RequestInit, refresh = false) {
       const send = () =>
-        io.fetch(auth.address + path, {
-          ...init,
-          headers: {
-            ...init?.headers,
-            authorization: "Bearer " + auth.accessToken,
-            "content-type": "application/json",
-          },
-        });
-      let res = auth.expiry <= Date.now() ? null : await send();
+        io
+          .fetch(auth.address + path, {
+            ...init,
+            headers: {
+              ...init?.headers,
+              authorization: "Bearer " + auth.accessToken,
+              "content-type": "application/json",
+            },
+          })
+          .catch((e) => {
+            throw new Unavailable(e instanceof Error ? e.message : String(e));
+          });
+      let res = refresh || auth.expiry <= Date.now() ? null : await send();
       if (!res || res.status === 401) {
         try {
           auth = await exchange(io.fetch, auth, {
             grant_type: "refresh_token",
             refresh_token: auth.refreshToken,
           });
-          await save(authPath, auth);
         } catch {
-          throw new Error("Sign in again with nimbase login.");
+          throw new Unavailable("Sign in again with nimbase login.");
         }
+        await save(authPath, auth);
         res = await send();
         if (res.status === 401)
-          throw new Error("Sign in again with nimbase login.");
+          throw new Unavailable("Sign in again with nimbase login.");
       }
-      const data = await res.json();
+      if (res.status === 204) return;
+      if (
+        command === "import" &&
+        res.status === 409 &&
+        init?.method === "PUT" &&
+        path.endsWith("/files")
+      )
+        throw new Error("Name taken.", { cause: 409 });
+      const data = await res.json().catch((e) => {
+        if (e instanceof TypeError) throw new Unavailable(e.message);
+        throw e;
+      });
       if (!res.ok) {
         if (res.status === 409 && data.message === "The team's copy changed.")
           throw new Error(
@@ -153,8 +207,28 @@ export async function run(
       return await connector(command, args.slice(1), request, io.write);
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
+    const reportSync = () => api("sync", { method: "PUT" }).catch(() => {});
     if (command === "login") {
-      const s = await api("session");
+      const address = new URL(
+        values.url ?? io.env.NIMBASE_URL ?? "https://skills.nimbase.ai",
+      ).origin;
+      let s;
+      try {
+        auth = JSON.parse(await fs.readFile(authPath, "utf8"));
+        if (auth.address === address) {
+          s = await api("session");
+          if (!s?.user) s = await request("/api/session", undefined, true);
+        }
+      } catch {
+        s = undefined;
+      }
+      if (!s?.user) {
+        auth = await login(address, io.fetch, io.open, io.write);
+        await fs.mkdir(config, { recursive: true, mode: 0o700 });
+        await fs.chmod(config, 0o700);
+        await save(authPath, auth);
+        s = await api("session");
+      }
       io.write(
         s.workspace
           ? "Signed in as " + s.user.email + " in " + s.workspace.name + "."
@@ -162,28 +236,38 @@ export async function run(
       );
       return 0;
     }
-    const records: RecordEntry[] = (await stat(index))
+    let records: RecordEntry[] = (await stat(index))
       ? JSON.parse(await fs.readFile(index, "utf8"))
       : [];
     const agents = join(io.home, ".agents"),
       claude = join(io.home, ".claude"),
       root = join(agents, "skills"),
       links = join(claude, "skills");
-    for (const p of [agents, root, claude, links]) {
+    const roots = [
+      root,
+      links,
+      ...[".codex", ".cursor"].map((dir) => join(io.home, dir, "skills")),
+    ];
+    for (const p of roots
+      .filter(
+        (dir) =>
+          command === "import" ||
+          dir === root ||
+          dir === links ||
+          records.some((r) => r.path && dirname(r.path) === dir),
+      )
+      .flatMap((dir) => [dirname(dir), dir])) {
       const s = await stat(p);
       if (s && !s.isDirectory())
         throw new Error("Expected a real directory at " + p);
     }
     for (const r of records) {
       const n = name(r.name);
-      if (
-        r.path !== undefined &&
-        r.path !== join(root, n) &&
-        r.path !== join(links, n)
-      )
+      if (r.path !== undefined && !roots.some((dir) => r.path === join(dir, n)))
         throw new Error("Invalid managed skill path.");
     }
     function other(n: string, folder: string) {
+      if (![root, links].includes(dirname(folder))) return null;
       return join(folder === join(root, n) ? links : root, n);
     }
     async function ownsLink(target: string, folder: string) {
@@ -194,6 +278,7 @@ export async function run(
     }
     async function link(n: string, folder: string) {
       const target = other(n, folder);
+      if (!target) return;
       if (dirname(target) === root) await directory(agents);
       else if (!(await stat(claude))) return;
       await directory(dirname(target));
@@ -204,23 +289,288 @@ export async function run(
       version: number,
       digest: string,
       path: string,
+      alias?: boolean,
     ) {
+      const next = [...records];
       const i = records.findIndex((r) => r.name === n);
-      records.splice(i < 0 ? records.length : i, i < 0 ? 0 : 1, {
+      next.splice(i < 0 ? records.length : i, i < 0 ? 0 : 1, {
         name: n,
         version,
         hash: digest,
         path,
+        ...(alias ? { alias: true } : {}),
       });
-      await save(index, records);
+      await save(index, next);
+      records = next;
     }
     const remote: { name: string; version: number }[] = await api("skills");
+    if (command === "import") {
+      const label = (p: string) =>
+        "~" + p.slice(io.home.length).split(sep).join("/");
+      const groups = new Map<string, string[]>(),
+        folders: string[] = [];
+      for (const dir of roots) {
+        if (!(await stat(dir))) continue;
+        for (const item of await fs.readdir(dir, { withFileTypes: true })) {
+          if (!item.isDirectory() && !item.isSymbolicLink()) continue;
+          const folder = join(dir, item.name);
+          const marker = await fs.stat(join(folder, "SKILL.md")).catch((e) => {
+            if (["ENOENT", "ENOTDIR"].includes(e.code)) return null;
+            throw e;
+          });
+          if (!marker?.isFile()) continue;
+          if (!folders.includes(label(dir))) folders.push(label(dir));
+          const copies = groups.get(item.name) ?? [];
+          copies.push(folder);
+          groups.set(item.name, copies);
+        }
+      }
+      const only =
+        typeof values.only === "string" ? values.only.split(",") : undefined;
+      for (const n of only ?? [])
+        if (!groups.has(n)) throw new Error("Unknown skill: " + n);
+      type Row = {
+        n: string;
+        folder: string;
+        state: string;
+        reason?: string;
+        digest?: string;
+        version?: number;
+        alias?: boolean;
+      };
+      const rows: Row[] = [];
+      for (const [n, copies] of groups) {
+        if (only && !only.includes(n)) continue;
+        const r = records.find((r) => r.name === n);
+        const recorded = r && (r.path ?? join(root, n));
+        let folder =
+          recorded && copies.includes(recorded) ? recorded : copies[0];
+        const row: Row = { n, folder, state: "skipped" };
+        rows.push(row);
+        try {
+          name(n);
+          if (!recorded || !copies.includes(recorded)) {
+            const targets = new Set<string>();
+            for (const copy of copies)
+              if ((await stat(copy))?.isSymbolicLink())
+                targets.add(await fs.realpath(copy));
+            for (const copy of copies)
+              if (
+                (await stat(copy))?.isDirectory() &&
+                targets.has(await fs.realpath(copy))
+              ) {
+                folder = row.folder = copy;
+                break;
+              }
+          }
+          const seen = new Set<string>(),
+            hashes = new Set<string>();
+          for (const copy of [folder, ...copies]) {
+            const real = await fs.realpath(copy);
+            if (seen.has(real)) continue;
+            seen.add(real);
+            const files = await readFiles(real, true);
+            validateImportName(n, files);
+            const digest = hash(files);
+            row.digest ??= digest;
+            hashes.add(digest);
+          }
+          if (hashes.size > 1)
+            throw new Error("copies differ: " + copies.map(label).join(", "));
+          row.alias = (await stat(folder))?.isSymbolicLink();
+          row.state = r ? "synced" : "new";
+          if (!r && remote.some((s) => s.name === n)) {
+            row.state = "failed";
+            const detail = await api("skills/" + n);
+            row.version = detail.version;
+            row.state =
+              hash(
+                detail.files.filter(
+                  (f: File) => f.path.split("/").at(-1) !== ".DS_Store",
+                ),
+              ) === row.digest
+                ? "in Nimbase"
+                : "name taken";
+          }
+        } catch (e) {
+          row.reason = e instanceof Error ? e.message : String(e);
+        }
+      }
+      rows.sort(
+        (a, b) => a.state.localeCompare(b.state) || a.n.localeCompare(b.n),
+      );
+      const plan = rows.filter((r) => ["new", "in Nimbase"].includes(r.state));
+      let imported = 0,
+        skipped = rows.filter((r) =>
+          ["skipped", "name taken"].includes(r.state),
+        ).length,
+        failed = rows.filter((r) => r.state === "failed").length;
+      const report = (current: string | null, done = false) =>
+        api("import", {
+          method: "PUT",
+          body: JSON.stringify({
+            found: groups.size,
+            total: plan.length,
+            imported,
+            skipped,
+            current,
+            folders,
+            done,
+          }),
+        }).catch(() => {});
+      await report(
+        values["dry-run"] || (!io.terminal && !values.yes)
+          ? null
+          : (plan[0]?.n ?? null),
+      );
+      if (!groups.size) {
+        io.write("No skills found.");
+        if (!values["dry-run"]) {
+          await report(null, true);
+          await reportSync();
+        }
+        return 0;
+      }
+      for (const r of rows)
+        if (r.state !== "synced")
+          io.write(
+            r.state + "   " + r.n + "   " + (r.reason ?? label(r.folder)),
+          );
+      const counts = [
+        "new",
+        "in Nimbase",
+        "synced",
+        "name taken",
+        "skipped",
+        "failed",
+        "not selected",
+      ].flatMap((state) => {
+        const count =
+          state === "not selected"
+            ? groups.size - rows.length
+            : rows.filter((r) => r.state === state).length;
+        return count
+          ? [
+              count +
+                " " +
+                (state === "in Nimbase" ? "already in Nimbase" : state),
+            ]
+          : [];
+      });
+      io.write(
+        groups.size +
+          (groups.size === 1 ? " skill" : " skills") +
+          " found: " +
+          counts.join(", ") +
+          ".",
+      );
+      if (values["dry-run"]) return failed ? 1 : 0;
+      if (!values.yes) {
+        if (!io.terminal) throw new Error("Rerun with --yes to import.");
+        io.write("Press Enter to import, or Ctrl+C to cancel.");
+        await io.enter();
+      }
+      for (const [i, r] of plan.entries()) {
+        let copyPath: string | undefined;
+        try {
+          const files = await readFiles(
+            r.alias ? await fs.realpath(r.folder) : r.folder,
+            true,
+          );
+          const digest = hash(files);
+          if (digest !== r.digest) throw new Error("Local folder changed.");
+          const version =
+            r.state === "new"
+              ? (
+                  await api("skills/" + r.n + "/files", {
+                    method: "PUT",
+                    body: JSON.stringify({
+                      files,
+                      message: "Import from this laptop",
+                      createOnly: true,
+                    }),
+                  })
+                ).version
+              : r.version!;
+          try {
+            await record(r.n, version, digest, r.folder, r.alias);
+          } catch (e) {
+            throw new Error(
+              (r.state === "new" ? "Uploaded" : "Already in Nimbase") +
+                " but not tracked on this laptop: " +
+                (e instanceof Error ? e.message : String(e)),
+              { cause: e },
+            );
+          }
+          imported++;
+          for (const dir of [root, links]) {
+            const copy = join(dir, r.n);
+            copyPath = copy;
+            if (
+              copy === r.folder ||
+              !(await stat(copy))?.isDirectory() ||
+              (await current(copy)) !== digest
+            )
+              continue;
+            const backup = copy + "." + randomUUID();
+            await fs.rename(copy, backup);
+            try {
+              if ((await current(backup)) !== digest) {
+                await fs.rename(backup, copy);
+                continue;
+              }
+              await fs.symlink(r.folder, copy, "dir");
+            } catch (e) {
+              if (!(await stat(copy))) await fs.rename(backup, copy);
+              throw e;
+            }
+            await fs.rm(backup, { recursive: true });
+          }
+          copyPath = other(r.n, r.folder) ?? r.folder;
+          await link(r.n, r.folder);
+        } catch (e) {
+          if (copyPath)
+            io.write(
+              "imported   " +
+                r.n +
+                "   copy in " +
+                label(copyPath) +
+                " could not be linked: " +
+                (e instanceof Error ? e.message : String(e)),
+            );
+          else if (e instanceof Error && e.cause === 409) {
+            skipped++;
+            io.write("name taken   " + r.n);
+          } else {
+            failed++;
+            io.write(
+              "failed   " +
+                r.n +
+                "   " +
+                (e instanceof Error ? e.message : String(e)),
+            );
+          }
+        }
+        await report(plan[i + 1]?.n ?? null);
+      }
+      await report(null, true);
+      await reportSync();
+      io.write(
+        imported +
+          " imported, " +
+          skipped +
+          " skipped" +
+          (failed ? ", " + failed + " failed" : "") +
+          ".",
+      );
+      return failed ? 1 : 0;
+    }
     if (command === "publish") {
       const n = name(arg),
         r = records.find((s) => s.name === n);
       let folder = r?.path ?? join(root, n);
       if (!r && !(await stat(folder))?.isDirectory()) folder = join(links, n);
-      if (!(await stat(folder))?.isDirectory())
+      if (!(await (r?.alias ? fs.stat(folder) : stat(folder)))?.isDirectory())
         throw new Error(
           "No skill folder named " +
             n +
@@ -231,7 +581,9 @@ export async function run(
           n +
             " already exists in the team's registry. Use --force to publish this folder as its next version.",
         );
-      const files = await readFiles(folder);
+      const files = await readFiles(
+        r?.alias ? await fs.realpath(folder) : folder,
+      );
       if (!files.some((f) => f.path === "SKILL.md"))
         throw new Error("SKILL.md is required.");
       const result = await api("skills/" + n + "/files", {
@@ -242,13 +594,14 @@ export async function run(
           base: values.force ? undefined : r?.version,
         }),
       });
-      await record(n, result.version, hash(files), folder);
+      await record(n, result.version, hash(files), folder, r?.alias);
       await link(n, folder);
       io.write(
         remote.find((skill) => skill.name === n)?.version === result.version
           ? "Nothing changed."
           : "Published " + n + " v" + result.version + ".",
       );
+      await reportSync();
       return 0;
     }
     const rows = [];
@@ -258,12 +611,14 @@ export async function run(
         folder = r?.path ?? join(root, n),
         exists = await stat(folder),
         target = other(n, folder),
-        changed = r && exists && (await current(folder)) !== r.hash;
+        changed = r && exists && (await current(folder, r?.alias)) !== r.hash;
       const state = !team
         ? "removed"
         : !r || !exists
           ? exists ||
-            ((await stat(target)) && !(r && (await ownsLink(target, folder))))
+            (target &&
+              (await stat(target)) &&
+              !(r && (await ownsLink(target, folder))))
             ? "blocked"
             : "new"
           : changed
@@ -317,6 +672,7 @@ export async function run(
           ? "Everything is up to date."
           : "Nothing to sync.",
       );
+      await reportSync();
       return 0;
     }
     if (!values.yes) {
@@ -328,11 +684,15 @@ export async function run(
     for (const { n, r, team, folder, state } of plan) {
       const target = other(n, folder);
       if (state === "removed") {
-        if ((await current(folder)) === r!.hash) {
+        if ((await current(folder, r?.alias)) === r!.hash) {
           await fs.rm(folder, { recursive: true });
-          if (await ownsLink(target, folder)) await fs.unlink(target);
         } else if (await stat(folder)) io.write("Kept local folder " + n + ".");
-        else if (await ownsLink(target, folder)) await fs.unlink(target);
+        if (!(await stat(folder))) {
+          for (const dir of [root, links]) {
+            const copy = join(dir, n);
+            if (await ownsLink(copy, folder)) await fs.unlink(copy);
+          }
+        }
         records.splice(records.indexOf(r!), 1);
         await save(index, records);
         count++;
@@ -352,14 +712,14 @@ export async function run(
         );
         await writeFolder(stage, files);
         if (r && state === "update") {
-          if ((await current(folder)) !== r.hash) {
+          if ((await current(folder, r?.alias)) !== r.hash) {
             io.write("Skipped changed folder " + n + ".");
             continue;
           }
           const backup = folder + "." + randomUUID();
           await fs.rename(folder, backup);
           try {
-            if ((await current(backup)) !== r.hash)
+            if ((await current(backup, r?.alias)) !== r.hash)
               throw new Error("Local folder changed.");
             await fs.rename(stage, folder);
           } catch (e) {
@@ -369,7 +729,8 @@ export async function run(
           await fs.rm(backup, { recursive: true });
         } else {
           if (
-            ((await stat(target)) &&
+            (target &&
+              (await stat(target)) &&
               !(r && (await ownsLink(target, folder)))) ||
             (await stat(folder))
           )
@@ -389,9 +750,11 @@ export async function run(
         await fs.rm(stage, { recursive: true, force: true });
       }
     }
+    if (count === plan.length) await reportSync();
     io.write(count + (count === 1 ? " skill synced." : " skills synced."));
     return 0;
   } catch (e) {
+    if (quiet && e instanceof Unavailable) return 0;
     io.error(e instanceof Error ? e.message : String(e));
     return 1;
   }

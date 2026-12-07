@@ -3,8 +3,10 @@ import type { StackContext } from "./stack";
 import { SearchField } from "../components/ui/search-field";
 import { Segmented } from "../components/ui/segmented";
 import { Select } from "../components/ui/select";
-import { Input } from "../components/ui/input";
-import { ImportSkill, uploadSkill } from "../components/import-skill";
+import { EmptySkills } from "../components/empty-skills";
+import { ZipImport } from "../components/zip-import";
+import { matchesAgent, importPrompt, promptLink } from "../lib/agent-setup";
+import { ImportSkill } from "../components/import-skill";
 import {
   Menu,
   MenuTrigger,
@@ -16,7 +18,7 @@ import {
 } from "../components/ui/menu";
 import { Account } from "../session";
 import { GitHubMark } from "../components/ui/github-mark";
-import { Fragment, useContext, useRef, useState } from "react";
+import { Fragment, useContext, useState } from "react";
 import type { z } from "zod";
 import { PageHeader } from "../components/page-header";
 import {
@@ -25,7 +27,7 @@ import {
   useOutletContext,
   useSearchParams,
 } from "react-router";
-import { skillList } from "../../shared/skills";
+import { skillList, type agents } from "../../shared/skills";
 import { ago, useResource } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -60,7 +62,9 @@ const sorts = [
 ];
 const owners = ["All", "Created by me", "Shared with me"];
 export function AllSkills() {
-  const { stacks } = useOutletContext<StackContext>();
+  const { stacks, agents: connected } = useOutletContext<
+    StackContext & { agents?: z.infer<typeof agents> }
+  >();
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "",
     stack = params.get("stack") ?? "",
@@ -100,11 +104,37 @@ export function AllSkills() {
       />
     );
   }
-  const [importing, setImporting] = useState(false),
+  const [importing, setImporting] = useState<"github" | "zip" | null>(null),
     [revision, refresh] = useState(0),
     [message, setMessage] = useState("");
   const session = useContext(Account)?.session;
-  const picker = useRef<HTMLInputElement>(null);
+  async function bring() {
+    const recent = [...(connected ?? [])].sort(
+      (a, b) => Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt),
+    );
+    for (const options of [
+      ["Claude Code", "Codex"],
+      ["Cursor", "VS Code"],
+    ] as const) {
+      for (const { name } of recent) {
+        const agent = options.find((a) => matchesAgent(name, a));
+        if (!agent) continue;
+        if (agent === "Claude Code" || agent === "Codex")
+          window.open(promptLink(agent, importPrompt), "_self");
+        else
+          try {
+            await navigator.clipboard.writeText(importPrompt);
+            setMessage("Copied — paste into " + agent);
+          } catch {
+            setMessage(
+              "Couldn't copy. Paste into " + agent + ": " + importPrompt,
+            );
+          }
+        return;
+      }
+    }
+    setImporting("zip");
+  }
   function saved(text: string) {
     setMessage(text);
     refresh((v) => v + 1);
@@ -141,35 +171,37 @@ export function AllSkills() {
     <>
       <PageHeader
         actions={
-          <Menu>
-            <MenuTrigger asChild>
-              <Button variant="primary">New skill</Button>
-            </MenuTrigger>
-            <MenuContent>
-              <MenuItem onSelect={() => setEditing(true)}>
-                Write a skill
-              </MenuItem>
-              <MenuItem onSelect={() => picker.current?.click()}>
-                Upload a file
-              </MenuItem>
-              <MenuItem onSelect={() => setImporting(true)}>
-                Import from a GitHub link
-              </MenuItem>
-              {session?.githubEnabled &&
-                session.workspace?.role === "admin" && (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem asChild>
-                      <Link to="/integrations">Connect a GitHub repo</Link>
-                    </MenuItem>
-                  </>
-                )}
-            </MenuContent>
-          </Menu>
+          !!data?.length && (
+            <Menu>
+              <MenuTrigger asChild>
+                <Button variant="primary">New skill</Button>
+              </MenuTrigger>
+              <MenuContent>
+                <MenuItem onSelect={() => setEditing(true)}>
+                  Write a skill
+                </MenuItem>
+                <MenuItem onSelect={() => setImporting("zip")}>
+                  Upload a file
+                </MenuItem>
+                <MenuItem onSelect={() => setImporting("github")}>
+                  Import from a GitHub link
+                </MenuItem>
+                {session?.githubEnabled &&
+                  session.workspace?.role === "admin" && (
+                    <>
+                      <MenuSeparator />
+                      <MenuItem asChild>
+                        <Link to="/integrations">Connect a GitHub repo</Link>
+                      </MenuItem>
+                    </>
+                  )}
+              </MenuContent>
+            </Menu>
+          )
         }
       >
         <h1 className="text-lead font-medium">Skills</h1>
-        {data && (
+        {!!data?.length && (
           <span className="text-label text-ink-faint">
             {words.length || owner || stack
               ? rows.length + " of " + data.length
@@ -252,8 +284,8 @@ export function AllSkills() {
                   />
                 </div>
               )}
-              <Card className="overflow-x-auto">
-                {data.length ? (
+              {data.length ? (
+                <Card className="overflow-x-auto">
                   <Table className="min-w-250 table-fixed">
                     <colgroup>
                       <col className="w-56 max-lg:w-44" />
@@ -345,38 +377,27 @@ export function AllSkills() {
                       )}
                     </tbody>
                   </Table>
-                ) : (
-                  <div className="grid justify-items-start gap-3 p-4">
-                    <p>No skills yet.</p>
-                    <Button asChild>
-                      <Link to="/welcome">Try a task with your agent</Link>
-                    </Button>
-                  </div>
-                )}
-              </Card>
+                </Card>
+              ) : (
+                <EmptySkills
+                  bring={connected ? bring : undefined}
+                  create={() => setEditing(true)}
+                  github={() => setImporting("github")}
+                />
+              )}
             </>
           ))}
       </div>
-      <Input
-        hidden
-        ref={picker}
-        type="file"
-        aria-label="Upload a file"
-        accept=".zip,.skill"
-        onChange={async (e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (file)
-            try {
-              saved(await uploadSkill(file));
-            } catch (error) {
-              setMessage((error as Error).message);
-            }
-        }}
-      />
-      {importing && (
-        <ImportSkill close={() => setImporting(false)} saved={saved} />
-      )}{" "}
+      {importing === "zip" && (
+        <ZipImport
+          visible={(data ?? []).map((row) => row.name)}
+          close={() => setImporting(null)}
+          saved={saved}
+        />
+      )}
+      {importing === "github" && (
+        <ImportSkill close={() => setImporting(null)} saved={saved} />
+      )}
       {message && <p role="status">{message}</p>}
       {editing && (
         <SkillEditor

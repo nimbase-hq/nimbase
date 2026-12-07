@@ -5,6 +5,9 @@ import type { Database } from "../db/client.js";
 import type { Sender } from "../email.js";
 import { listSkills, SkillError, type Access } from "../skills.js";
 import { operations } from "../operations.js";
+import { syncNudge } from "../operations/import-nudge.js";
+const opening =
+  "Nimbase holds this team's agent skills. Before each task, call find_skills, even for routine work. If a skill fits, call use_skill for its current instructions, follow it and briefly name the returned skill and version. Follow the person's request over a skill. For setup or a first task, call get_guide with topic onboarding. Before changing anything in Nimbase, call get_guide. Save or share only when requested or agreed; keep the task going if Nimbase is unavailable.";
 export async function handleMcp(
   request: Request,
   db: Database["client"],
@@ -28,7 +31,9 @@ export async function handleMcp(
   ) {
     const all = await listSkills(db, access, false);
     const skills = all.filter((s) => s.reachesAgents);
-    if (skills.length) listing = "\n\nSkills in this workspace:";
+    for (const line of await syncNudge(db, access, agent, skills))
+      listing += "\n\n" + line;
+    if (skills.length) listing += "\n\nSkills in this workspace:";
     for (const [index, skill] of skills.entries()) {
       const line =
         "\n- " +
@@ -47,18 +52,21 @@ export async function handleMcp(
     const off = [
       ...new Set(all.filter((s) => s.offStack).flatMap((s) => s.stacks ?? [])),
     ].sort();
-    if (off.length)
-      listing +=
+    if (off.length) {
+      const note =
         "\nStacks that are off for you: " +
         off.join(", ") +
         ". Their skills are not listed. Tell the person if one may fit.";
+      listing +=
+        opening.length + listing.length + note.length <= 4096
+          ? note
+          : "\nSome stacks are off for you. Their skills are not listed.";
+    }
   }
   const server = new McpServer(
     { name: "Nimbase", version: "1" },
     {
-      instructions:
-        "Nimbase holds this team's agent skills. Before each task, call find_skills, even for routine work. If a skill fits, call use_skill for its current instructions, follow it and briefly name the returned skill and version. Follow the person's request over a skill. For setup or a first task, call get_guide with topic onboarding. Before changing anything in Nimbase, call get_guide. Save or share only when requested or agreed; keep the task going if Nimbase is unavailable." +
-        listing,
+      instructions: opening + listing,
     },
   );
   async function run(action: (a: Access) => Promise<string> | string) {

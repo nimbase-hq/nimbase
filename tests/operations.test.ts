@@ -1,3 +1,4 @@
+import { operations } from "../server/operations.js";
 import { expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { app, connector, db, person } from "./app.js";
@@ -22,6 +23,10 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     .values({ workspaceId: ws.id, userId: reader.userId, role: "member" });
   const call = await connector(owner.cookie),
     read = await connector(reader.cookie);
+  const nudge =
+    "This person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.";
+  for (const tool of ["get_workspace", "find_skills"])
+    expect(await read(tool)).toContain(nudge);
   const save = (args = {}) => call("save_stack", { name: "writing", ...args });
   const draft = {
     name: "outline",
@@ -87,6 +92,23 @@ test("build, inspect, switch and delete shared stacks through the connector", as
   expect(await read("get_skill", { name: "outline" })).toBe(
     "outline · v2 · you can use\nDescription: Outline notes\nStacks: writing\nAgents do not get this skill because the writing stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.\n\nRevise\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
+  for (const tool of ["get_workspace", "find_skills"]) {
+    expect(await read(tool)).toContain(nudge);
+    expect(await call(tool)).not.toContain(nudge);
+  }
+  expect(
+    (
+      await reader.request("import", "PUT", {
+        found: 0,
+        total: 0,
+        imported: 0,
+        skipped: 0,
+        folders: [],
+        done: false,
+      })
+    ).status,
+  ).toBe(204);
+  expect(await read("get_workspace")).not.toContain(nudge);
   expect(await read("find_skills")).toBe(
     "Not listed: 1 skill in a stack that is off for you (writing). If it may fit, tell the person which stack it is in. Turn the stack on with set_stack_on only if they agree, or tell them you did.",
   );
@@ -230,4 +252,70 @@ test("first-task guides can be tried without creating skills or recording use", 
     "Nimbase skill: review-notes · v1\n\nCheck the observed result.",
   );
   expect(await db.client.$count(skillUse)).toBe(beforeUses + 1);
+});
+
+test("find_skills tells coding agents when a reachable skill changed since sync", async () => {
+  const owner = await person("Elm", "elm@glade.example");
+  const reader = await person("Ash", "ash@glade.example");
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Glade" })
+  ).json();
+  await db.client
+    .insert(membership)
+    .values({ userId: reader.userId, workspaceId: ws.id, role: "member" });
+  const draft = {
+    name: "outline",
+    description: "Outline notes",
+    instructions: "Draft",
+  };
+  await owner.request("skills", "POST", draft);
+  await owner.request("skills/outline/access", "PUT", {
+    grants: [{ kind: "user", id: reader.userId, level: "use" }],
+  });
+  const read = await connector(reader.cookie);
+  const line =
+    "Skill files on this laptop are behind Nimbase. In one line, offer to update them with npx -y nimbase@latest sync --yes, which never overwrites a local edit, and mention they can turn on automatic updates.";
+  const sync = async () =>
+    expect((await reader.request("sync", "PUT")).status).toBe(204);
+  expect(await read("find_skills")).not.toContain(line);
+  await sync();
+  expect(await read("find_skills")).not.toContain(line);
+  expect(
+    (await owner.request("skills", "POST", { ...draft, name: "private-notes" }))
+      .ok,
+  ).toBe(true);
+  expect(await read("find_skills")).not.toContain(line);
+  await owner.request("skills/outline", "PUT", {
+    description: "Outline notes",
+    instructions: "Revise",
+  });
+  expect(await read("find_skills")).toContain(line);
+  const find = operations.find((op) => op.name === "find_skills")!;
+  for (const agent of [
+    "Claude Code",
+    "Codex",
+    "Cursor",
+    "GitHub Copilot in VS Code",
+    "Claude",
+    "ChatGPT",
+    "Nimbase CLI",
+  ]) {
+    const result = await find.run(
+      {
+        agent,
+        db: db.client,
+        access: { userId: reader.userId, workspaceId: ws.id },
+        origin: "http://localhost:5173",
+        sender: null,
+        secret: "",
+      },
+      {},
+    );
+    expect(result.includes(line)).toBe(
+      !["Claude", "ChatGPT", "Nimbase CLI"].includes(agent),
+    );
+    expect(result).toContain("This person has no skills of their own");
+  }
+  await sync();
+  expect(await read("find_skills")).not.toContain(line);
 });

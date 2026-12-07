@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { errorResponse } from "../../shared/skills";
+export class RequestError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export async function request<T>(
   path: string,
   schema: z.ZodType<T>,
@@ -15,7 +23,8 @@ export async function request<T>(
   });
   const value: unknown = await response.json().catch(() => null);
   if (!response.ok)
-    throw new Error(
+    throw new RequestError(
+      response.status,
       errorResponse.safeParse(value).data?.message ?? "Request failed.",
     );
   return schema.parse(value);

@@ -187,3 +187,16 @@ export const repoDetail = {
     },
   ],
 };
+
+export const discoveredSkills = {
+  found: 24,
+  total: 24,
+  imported: 0,
+  skipped: 0,
+  current: null,
+  folders: ["~/.claude/skills", "~/.agents/skills"] as (
+    "~/.claude/skills" | "~/.agents/skills"
+  )[],
+  done: false,
+  updatedAt: "2026-01-01T00:00:00Z",
+};

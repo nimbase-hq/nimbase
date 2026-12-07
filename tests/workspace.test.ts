@@ -119,6 +119,7 @@ test("workspace tools follow membership and describe the caller's directory", as
         "Your connected agents:",
         "- Claude Code · last used " + date,
         "In the web app only: connecting a GitHub repo, exporting or deleting the workspace, deleting your account, disconnecting an agent. Open http://localhost:5173/settings.",
+        "This person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.",
       ].join("\n"),
     );
   }

@@ -130,7 +130,8 @@ function serve(
     if (path === "/api/onboarding")
       return Response.json({
         connected: connected.length > 0,
-        latestUse: null,
+        import: null,
+        agents: connected.map(({ name }) => name),
       });
     if (path === "/api/skills?created=me") return Response.json(rows);
     if (path === "/api/invites" && options.method === "POST")
@@ -211,9 +212,8 @@ test("creates a workspace and lists its skills", async () => {
 test("creates the first skill, reads markdown and switches files", async () => {
   const fetch = serve(session);
   const user = await open();
-  expect(await screen.findByText("No skills yet.")).toBeTruthy();
+  expect(await screen.findByText("No skills yet")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "New skill" }));
-  await user.click(screen.getByRole("menuitem", { name: "Write a skill" }));
   await user.type(screen.getByLabelText("Name"), "draft");
   await user.type(screen.getByLabelText("Description"), "Prepare notes");
   await user.type(screen.getByLabelText("Instructions"), "# Notes");
@@ -293,6 +293,11 @@ test("connects each agent from the header using the current origin", async () =>
       const url = new URL(href);
       const prompt = url.searchParams.get(name === "Codex" ? "prompt" : "q")!;
       expect(prompt).toContain(address);
+      expect(prompt).toContain("npx -y nimbase@latest import --dry-run");
+      expect(prompt).toContain("Only on a yes");
+      expect(prompt).toContain("check my browser and wait for my approval");
+      expect(prompt).toContain("login --url " + location.origin);
+      if (name === "Claude Code") expect(href.length).toBeLessThan(5000);
       expect(prompt).toContain("preserve all other configuration");
       expect(prompt).toContain("get_guide with topic onboarding");
     } else if (name === "Cursor") {
@@ -528,7 +533,7 @@ test("signs out from the account menu", async () => {
     await screen.findByRole("heading", { name: "Sign in to Nimbase" }),
   ).toBeTruthy();
 });
-test("polls for a connection and keeps first-task guidance separate from skill use", async () => {
+test("polls for a connection and offers admins the invite step", async () => {
   const connected: { name: string; lastUsedAt: string }[] = [];
   serve(session, [], connected);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -540,20 +545,7 @@ test("polls for a connection and keeps first-task guidance separate from skill u
       lastUsedAt: new Date().toISOString(),
     });
     await act(() => vi.advanceTimersByTimeAsync(2000));
-    expect(screen.getByRole("status").textContent).toBe("Agent connected");
-    expect(
-      screen.getByRole("heading", { name: "Try Nimbase on a real task" }),
-    ).toBeTruthy();
-    expect(screen.queryByText("Skill loaded")).toBeNull();
-    await user.click(
-      screen.getByRole("radio", { name: "Use my instructions" }),
-    );
-    await user.click(
-      screen.getByRole("button", { name: "Copy first-task prompt" }),
-    );
-    expect(await navigator.clipboard.readText()).toContain(
-      "show me the proposed skill before saving it privately",
-    );
+    expect(screen.getByText("Claude Code connected")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Invite your team" }));
     await screen.findByRole("heading", { name: "Invite your team" });
   } finally {
@@ -616,7 +608,7 @@ test("agent sign-in resumes before workspace creation", async () => {
 });
 
 test("imports selected skills through the New skill menu", async () => {
-  const fetch = serve(session);
+  const fetch = serve(session, [detail]);
   const user = await open();
   await user.click(await screen.findByRole("button", { name: "New skill" }));
   await user.click(
@@ -661,7 +653,7 @@ test("imports selected skills through the New skill menu", async () => {
 });
 test("uploads one zipped skill folder and reports binary files", async () => {
   const { zipSync, strToU8 } = await import("fflate");
-  const fetch = serve(session);
+  const fetch = serve(session, [detail]);
   const user = await open();
   await user.click(await screen.findByRole("button", { name: "New skill" }));
   await user.click(screen.getByRole("menuitem", { name: "Upload a file" }));
@@ -1057,3 +1049,109 @@ test("links search and filters and keeps sort controls in sync", async () => {
     fetch.mock.calls.filter(([path]) => path === "/api/skills"),
   ).toHaveLength(1);
 });
+
+test.each(["Codex", "Claude Code", "VS Code", "Cursor", "ChatGPT"])(
+  "brings skills through %s",
+  async (name) => {
+    const { importPrompt, promptLink } =
+      await import("../../web/lib/agent-setup");
+    const opener = vi.fn();
+    vi.stubGlobal("open", opener);
+    serve(
+      session,
+      [],
+      [
+        { name, lastUsedAt: "2026-01-02T00:00:00Z" },
+        ...(name === "Codex"
+          ? [{ name: "Claude Code", lastUsedAt: "2026-01-01T00:00:00Z" }]
+          : []),
+      ],
+    );
+    const user = await open();
+    await user.click(
+      await screen.findByRole("button", { name: "Bring my skills" }),
+    );
+    if (name === "Codex" || name === "Claude Code")
+      expect(opener).toHaveBeenCalledWith(
+        promptLink(name, importPrompt),
+        "_self",
+      );
+    else if (name === "ChatGPT")
+      expect(
+        screen.getByRole("dialog", { name: "Import skills" }),
+      ).toBeTruthy();
+    else {
+      expect(await navigator.clipboard.readText()).toBe(importPrompt);
+      expect(screen.getByRole("status").textContent).toContain(name);
+    }
+  },
+);
+test("empty page opens GitHub and an empty search keeps filters", async () => {
+  serve(session);
+  const user = await open();
+  await user.click(
+    await screen.findByRole("link", { name: "Import from GitHub" }),
+  );
+  expect(screen.getByLabelText("Public GitHub link")).toBeTruthy();
+  cleanup();
+  serve(session, [detail]);
+  await open("/?q=missing");
+  expect(await screen.findByText(/match “missing”/)).toBeTruthy();
+  expect(screen.queryByText("No skills yet")).toBeNull();
+});
+test.each([409, 500, 200])(
+  "uploads selected zip skills with response %s",
+  async (status) => {
+    const { zipSync, strToU8 } = await import("fflate");
+    const fetch = serve(session, [detail]);
+    const user = await open();
+    await user.click(await screen.findByRole("button", { name: "New skill" }));
+    await user.click(screen.getByRole("menuitem", { name: "Upload a file" }));
+    const files = Object.fromEntries(
+      ["notes", "draft", "review"].map((name) => [
+        name + "/SKILL.md",
+        strToU8("---\nname: " + name + "\ndescription: Notes\n---\nBody"),
+      ]),
+    );
+    await user.upload(
+      screen.getByLabelText("Upload a file"),
+      new File([new Uint8Array(zipSync(files))], "skills.zip"),
+    );
+    const submit = await screen.findByRole("button", {
+      name: "Import 2 skills",
+    });
+    expect((screen.getByLabelText("draft") as HTMLInputElement).disabled).toBe(
+      true,
+    );
+    await user.click(screen.getByLabelText("review"));
+    expect(screen.getByRole("button", { name: "Import 1 skill" })).toBeTruthy();
+    await user.click(screen.getByLabelText("review"));
+    fetch
+      .mockResolvedValueOnce(
+        status !== 200
+          ? Response.json({ message: "Unavailable" }, { status })
+          : Response.json(detail),
+      )
+      .mockResolvedValueOnce(Response.json(detail));
+    const reads = fetch.mock.calls.filter(([p]) => p === "/api/skills").length;
+    await user.click(submit);
+    await waitFor(() =>
+      expect(
+        fetch.mock.calls.filter(([p]) => p === "/api/skills").length,
+      ).toBeGreaterThan(reads),
+    );
+    if (status !== 200) {
+      expect(screen.getByText("Imported")).toBeTruthy();
+      if (status === 409)
+        expect(screen.getAllByText("Name taken")).toHaveLength(2);
+      else expect(screen.getByLabelText("notes: Unavailable")).toBeTruthy();
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Import 0 skills",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(true);
+    } else expect(screen.queryByRole("dialog")).toBeNull();
+  },
+);

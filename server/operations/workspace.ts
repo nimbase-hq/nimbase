@@ -1,3 +1,4 @@
+import { importNudge } from "./import-nudge.js";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { operation } from "./define.js";
@@ -116,6 +117,7 @@ export const workspaceOperations = [
             origin +
             "/settings.",
         );
+        lines.push(...(await importNudge(tx, access)));
         return lines.join("\n");
       }),
   }),

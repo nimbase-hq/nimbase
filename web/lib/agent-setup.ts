@@ -1,22 +1,5 @@
-export const agentOptions = [
-  {
-    name: "Claude Code",
-    description: "Opens in your terminal",
-    group: "coding",
-  },
-  { name: "Codex", description: "Opens in the Codex app", group: "coding" },
-  { name: "Cursor", description: "Installs in Cursor", group: "coding" },
-  {
-    name: "VS Code",
-    description: "Connect Copilot in VS Code",
-    group: "coding",
-  },
-  { name: "Claude", description: "Web, desktop and mobile", group: "chat" },
-  { name: "ChatGPT", description: "Connect in your browser", group: "chat" },
-  { name: "Other agent", description: "Any MCP client", group: "chat" },
-] as const;
-
-export type Agent = (typeof agentOptions)[number]["name"];
+import type { Agent } from "../../shared/agents.js";
+export { agentOptions, matchesAgent, type Agent } from "../../shared/agents.js";
 
 export function setupPrompt(origin: string, agent?: Agent) {
   const address = origin + "/mcp";
@@ -26,17 +9,27 @@ export function setupPrompt(origin: string, agent?: Agent) {
       : agent === "Codex"
         ? `Use codex mcp add nimbase --url ${address}, then codex mcp login nimbase.`
         : `Add ${address} as a streamable HTTP MCP server named nimbase.`;
-  return `Connect yourself to Nimbase so you can use my skills on a real task.\n\nCheck your existing Nimbase connection first; preserve all other configuration. ${command} Start OAuth sign-in and give me the approval link if needed. Never ask me to paste a token.\n\nAfter connecting, read get_guide with topic onboarding. Call find_skills, ask what I want to work on, and load a relevant skill with use_skill. If no skill fits, help me choose existing instructions or an example. Do not upload project files, save skills, or share anything without my agreement. Tell me which skill you loaded, then help with my task.\n\nSetup and recovery: ${origin}/setup.md`;
+  const preview = "run npx -y nimbase@latest import --dry-run";
+  const checkLaptop =
+    origin === "https://skills.nimbase.ai"
+      ? `${preview}. If told to sign in, run npx -y nimbase@latest login and retry.`
+      : `run npx -y nimbase@latest login --url ${origin} first. Tell me to check my browser and wait for my approval, then ${preview}.`;
+  return `Connect yourself to Nimbase so you can use my skills on a real task.\n\nCheck your existing Nimbase connection first; preserve all other configuration. ${command} Start OAuth sign-in and give me the approval link if needed. Never ask me to paste a token.\n\nAfter connecting, read get_guide with topic onboarding. Finish any task I already gave you first. If you can run commands on my laptop, ${checkLaptop} If it finds skills, give the count in one or two lines and ask once whether to bring them in privately. Only on a yes, replace --dry-run with --yes (add --only <names> for a subset) and report the result. On a no or zero skills, move on. Call find_skills, ask what I want to work on if needed, and load a relevant skill with use_skill. If no skill fits, help me choose existing instructions or an example. Do not upload, save skills, or share anything without my agreement. Tell me which skill you loaded, then help with my task.\n\nSetup and recovery: ${origin}/setup.md`;
+}
+
+export function promptLink(agent: "Claude Code" | "Codex", prompt: string) {
+  return (
+    (agent === "Codex" ? "codex://new?prompt=" : "claude-cli://open?q=") +
+    encodeURIComponent(prompt)
+  );
 }
 
 export function agentLink(agent: Agent, origin: string) {
   const address = origin + "/mcp";
-  const prompt = encodeURIComponent(setupPrompt(origin, agent));
   switch (agent) {
     case "Claude Code":
-      return `claude-cli://open?q=${prompt}`;
     case "Codex":
-      return `codex://new?prompt=${prompt}`;
+      return promptLink(agent, setupPrompt(origin, agent));
     case "Cursor":
       return (
         "cursor://anysphere.cursor-deeplink/mcp/install?name=nimbase&config=" +
@@ -61,11 +54,5 @@ export function agentLink(agent: Agent, origin: string) {
   }
 }
 
-export const firstTaskPrompts = {
-  "Use a team skill":
-    "Read Nimbase's onboarding guide and find skills relevant to what I am working on. Ask me for the task if needed, load the matching skill, and use it to help me. Tell me which skill and version you loaded. If nothing fits, help me choose a starting point.",
-  "Use my instructions":
-    "Help me turn one set of my existing project instructions into a reusable Nimbase skill. Ask which file to use and show me the proposed skill before saving it privately. Do not scan or upload other files. Then load the saved skill and apply it to a real task I choose.",
-  "Try an example":
-    "Read Nimbase's onboarding guide, then get_guide with topic example-pr-description. Help me try these sample instructions on a real change I choose. Do not save anything for this trial. After the useful result, offer to save a private skill for next time; save only if I agree.",
-} as const;
+export const importPrompt =
+  "Bring the skills on this laptop into Nimbase. Read get_guide topic onboarding and follow its import step. Show me what you find and import only what I confirm.";

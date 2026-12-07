@@ -94,6 +94,22 @@ export const workspaceBilling = pgTable("workspace_billing", {
   subscription: text().unique(),
   setupSession: text("setup_session"),
 });
+export const importRun = pgTable(
+  "import_run",
+  {
+    userId: userRef("user_id"),
+    workspaceId: workspaceRef(),
+    found: integer().notNull(),
+    total: integer().notNull(),
+    imported: integer().notNull(),
+    skipped: integer().notNull(),
+    current: text(),
+    folders: text().array().notNull(),
+    finishedAt: time("finished_at"),
+    updatedAt: updated(),
+  },
+  (t) => [primaryKey({ columns: [t.userId, t.workspaceId] })],
+);
 export const invite = pgTable(
   "invite",
   {
@@ -113,6 +129,7 @@ export const membership = pgTable(
     workspaceId: workspaceRef(),
     userId: userRef("user_id"),
     role: role().notNull(),
+    lastSyncedAt: time("last_synced_at"),
     createdAt: created(),
   },
   (t) => [

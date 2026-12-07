@@ -349,7 +349,7 @@ test("confirms before deleting a skill", async () => {
     await screen.findByText("This removes the skill and its history."),
   ).toBeTruthy();
   await user.click(await button("Delete"));
-  expect(await screen.findByText("No skills yet.")).toBeTruthy();
+  expect(await screen.findByText("No skills yet")).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith(
     "/api/skills/review",
     expect.objectContaining({ method: "DELETE" }),
@@ -398,7 +398,7 @@ test("shared list summarizes each audience", async () => {
 });
 test("empty shared list", async () => {
   open("/shared", { skills: [] });
-  expect(await screen.findByText("No skills yet.")).toBeTruthy();
+  expect(await screen.findByText("No skills yet")).toBeTruthy();
 });
 test("compares versions, undoes the live version and restores a selection", async () => {
   const first = {
@@ -751,8 +751,6 @@ test.each([
     ),
   });
   await user.click(await button(dialog));
-  if (dialog === "New skill")
-    await user.click(screen.getByRole("menuitem", { name: "Write a skill" }));
   const input = screen.getByLabelText(field);
   expect(input.getAttribute("aria-required")).toBe("true");
   await user.click(await button(editing ? "Save" : "Create"));

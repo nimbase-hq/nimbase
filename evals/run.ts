@@ -6,15 +6,23 @@ import { join, dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { cases } from "./cases.js";
+import { cliShims } from "./laptop.js";
 import { rpc } from "./connect.js";
 import {
   AgentUnavailable,
+  AgentFailure,
   preflight,
   runAgent,
   type Agent,
   type Trace,
 } from "./agents.js";
-export function gate(entry: (typeof cases)[number], names: string[]) {
+export function gate(
+  entry: (typeof cases)[number],
+  names: string[],
+  agent: Agent,
+) {
+  const reason = entry.blocked?.[agent];
+  if (reason) return { result: "blocked", why: reason };
   const missing = entry.requires.filter((n) =>
     Array.isArray(n)
       ? !n.some((tool) => names.includes(tool))
@@ -34,7 +42,7 @@ async function run(
     dir = join(root, "work");
   const child = fork(
     new URL("./server.ts", import.meta.url),
-    [String(entry.id), agent],
+    [String(entry.id), agent, root],
     {
       execArgv: ["--import", "tsx"],
       env: { PATH: process.env.PATH, NODE_ENV: "test" },
@@ -50,7 +58,7 @@ async function run(
     result = "error",
     why: string;
   try {
-    const [{ url, token, prompt }] = await Promise.race([
+    const [{ url, token, prompt, laptop }] = await Promise.race([
       once(child, "message"),
       unexpected,
     ]);
@@ -58,6 +66,7 @@ async function run(
     const skip = gate(
       entry,
       list.tools.map((t: { name: string }) => t.name),
+      agent,
     );
     if (skip) ({ result, why } = skip);
     else {
@@ -78,6 +87,8 @@ async function run(
         url,
         token,
         prompt,
+        laptop,
+        await cliShims(root, laptop),
       );
       const checked = once(child, "message");
       child.send(trace);
@@ -88,6 +99,7 @@ async function run(
     }
   } catch (e) {
     if (e instanceof AgentUnavailable) throw e;
+    if (e instanceof AgentFailure) trace = e.trace;
     why = e instanceof Error ? e.message : String(e);
   } finally {
     child.kill();

@@ -129,7 +129,7 @@ export function AppShell() {
         };
   const [connecting, setConnecting] = useState(false);
   const [revision, setRevision] = useState(0);
-  const { data } = useResource("agents", agents, revision);
+  const { data, error: agentError } = useResource("agents", agents, revision);
   const [disconnecting, setDisconnecting] = useState<string>();
   const disconnect = useAction();
   const { pathname } = useLocation();
@@ -400,7 +400,11 @@ export function AppShell() {
       <main className="relative min-w-0 flex-1 overflow-auto">
         <ConnectAgent.Provider value={() => setConnecting(true)}>
           <Outlet
-            context={{ refresh: refreshStacks, stacks: stacks.data ?? [] }}
+            context={{
+              agents: data ?? (agentError ? [] : undefined),
+              refresh: refreshStacks,
+              stacks: stacks.data ?? [],
+            }}
           />
         </ConnectAgent.Provider>
       </main>

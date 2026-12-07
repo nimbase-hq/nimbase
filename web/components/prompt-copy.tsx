@@ -7,10 +7,12 @@ export function PromptCopy({
   prompt,
   label = "Copy prompt",
   primary = false,
+  quiet = false,
 }: {
   prompt: string;
   label?: string;
   primary?: boolean;
+  quiet?: boolean;
 }) {
   const [state, setState] = useState<"idle" | "copied" | "error">("idle");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -19,7 +21,7 @@ export function PromptCopy({
   return (
     <div className="grid gap-2">
       <Button
-        variant={primary ? "primary" : "default"}
+        variant={primary ? "primary" : quiet ? "bare" : "default"}
         onClick={async () => {
           clearTimeout(timer.current);
           try {

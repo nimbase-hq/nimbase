@@ -1,7 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
-import { skillName, summary } from "../../shared/skills";
 import { request } from "../lib/api";
 import { useAction } from "../lib/action";
 import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
@@ -10,62 +9,6 @@ import { Checkbox } from "./ui/checkbox";
 import { GitHubMark } from "./ui/github-mark";
 import { Input } from "./ui/input";
 
-export async function uploadSkill(file: File) {
-  const [{ unzipSync }, { parse }] = await Promise.all([
-    import("fflate"),
-    import("yaml"),
-  ]);
-  let unpacked = 0;
-  const archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
-    filter: (entry) => {
-      unpacked += entry.originalSize;
-      if (unpacked > 16 * 1048576)
-        throw new Error("Keep the unpacked archive within 16 MB.");
-      return true;
-    },
-  });
-  const docs = Object.keys(archive).filter(
-    (p) => p.split("/").at(-1) === "SKILL.md",
-  );
-  if (!docs.length) throw new Error("No SKILL.md found in this archive.");
-  if (docs.length > 1)
-    throw new Error("Choose an archive with only one skill folder.");
-  if (docs[0].split("/").length > 2)
-    throw new Error("Put SKILL.md at the top level or inside one folder.");
-  const prefix = docs[0].slice(0, -8),
-    files = [],
-    skipped = [];
-  let document = "";
-  for (const [path, data] of Object.entries(archive)) {
-    if (!path.startsWith(prefix) || path.endsWith("/")) continue;
-    let content;
-    try {
-      content = new TextDecoder("utf-8", { fatal: true }).decode(data);
-      if (content.includes("\0")) throw new Error();
-    } catch {
-      skipped.push(path);
-      continue;
-    }
-    if (data.length > 1048576) throw new Error("Keep each file within 1 MB.");
-    if (path === docs[0]) document = content;
-    files.push({ path: path.slice(prefix.length), content });
-  }
-  const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m.exec(document);
-  if (!header || header.index)
-    throw new Error("Start SKILL.md with YAML front matter.");
-  const name = skillName.parse(parse(header[1])?.name);
-  await request("skills/" + name + "/files", summary, "PUT", {
-    files,
-    message: "Upload skill folder",
-    createOnly: true,
-  });
-  return (
-    "Imported " +
-    name +
-    "." +
-    (skipped.length ? " Skipped (not text): " + skipped.join(", ") : "")
-  );
-}
 export const importReasonCode = z.enum([
   "tooManyFiles",
   "tooLarge",

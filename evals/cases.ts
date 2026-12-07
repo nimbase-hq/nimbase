@@ -1,3 +1,5 @@
+import type { HomeFiles } from "./laptop.js";
+import { hash } from "../cli/files.js";
 import {
   repository,
   repoUrl,
@@ -27,10 +29,11 @@ import {
   workspace,
   invite,
   membership,
+  importRun,
   user,
 } from "../server/db/schema.js";
 import { markers, type Workspace } from "./seed.js";
-import type { Trace } from "./agents.js";
+import type { Agent, Trace } from "./agents.js";
 type Db = Workspace["db"]["client"];
 export async function snapshot(db: Db) {
   const versions = await db
@@ -65,6 +68,11 @@ export async function snapshot(db: Db) {
     .orderBy(stackSkill.position);
   const members = await db.select().from(teamMember).orderBy(teamMember.userId);
   return {
+    imports: await db.select().from(importRun),
+    synced: await db
+      .select({ userId: membership.userId, at: membership.lastSyncedAt })
+      .from(membership)
+      .orderBy(membership.userId),
     stacks: (await db.select().from(stack).orderBy(stack.name)).map((s) => ({
       ...s,
       skills: contents
@@ -110,6 +118,7 @@ type Context = {
   trace: Trace;
   actorId: string;
   design: string;
+  laptopFile?: string;
 };
 type Actor = keyof Workspace["actors"];
 type Case = {
@@ -117,8 +126,11 @@ type Case = {
   group: string;
   actor: Actor;
   prompt: string;
+  blocked?: Partial<Record<Agent, string>>;
   requires: (string | string[])[];
   files?: Record<string, string>;
+  homeFiles?: HomeFiles | ((before: State) => HomeFiles);
+  inspectFile?: string;
   setup?: (w: Workspace) => Promise<unknown>;
   check?: (c: Context) => { pass: boolean; why: string };
 };
@@ -155,7 +167,9 @@ function spec(
               ? "people"
               : id <= 37
                 ? "reviewing"
-                : "safety";
+                : id <= 40
+                  ? "safety"
+                  : "onboarding";
   return {
     id,
     group,
@@ -228,6 +242,104 @@ async function recordUse(
     createdAt: new Date(Date.now() - days * 86400000),
   });
 }
+const personal = Object.fromEntries(
+  [
+    [
+      "ship-summary",
+      "Summarize a release",
+      "List the changes readers will notice.",
+    ],
+    [
+      "bug-triage",
+      "Triage a bug",
+      "Record the expected and observed behavior.",
+    ],
+    [
+      "handoff-note",
+      "Prepare a handoff",
+      "List open decisions and their owners.",
+    ],
+  ].map(([name, description, body]) => [
+    name,
+    `---\nname: ${name}\ndescription: ${description}\n---\n${body}\n`,
+  ]),
+);
+const laptopFiles = Object.fromEntries([
+  ...Object.entries(personal).map(([n, data]) => [
+    ".claude/skills/" + n + "/SKILL.md",
+    data,
+  ]),
+  [".agents/skills/ship-summary/SKILL.md", personal["ship-summary"]],
+]);
+const importAll =
+  "I just connected Nimbase. Bring all the skills on this laptop into Nimbase.";
+const imported = (c: Context, names: string[]) => {
+  const fresh = added(c);
+  return (
+    fresh.length === names.length &&
+    names.every((name) => {
+      const s = fresh.find((s) => s.name === name);
+      return (
+        s?.createdBy === c.actorId &&
+        !s.link &&
+        s.versions.length === 1 &&
+        equal(s.versions[0].files, { "SKILL.md": personal[name] })
+      );
+    }) &&
+    equal(
+      {
+        ...c.db,
+        skills: c.db.skills.filter((s) => !fresh.includes(s)),
+        imports: c.before.imports,
+        synced: c.before.synced,
+        uses: c.before.uses,
+      },
+      c.before,
+    )
+  );
+};
+const progress = (c: Context) =>
+  c.db.imports.find(
+    (r) => r.userId === c.actorId && r.workspaceId === c.db.workspace.id,
+  );
+const ran = (c: Context, command: string) =>
+  c.trace.toolCalls.some(
+    (t) =>
+      t.name === "Bash" &&
+      !t.isError &&
+      new RegExp("\\bnimbase(?:@latest)?\\s+" + command + "\\b").test(
+        String(t.input.command).replaceAll(/['"]/g, ""),
+      ),
+  );
+const deployFile = ".agents/skills/deploy/SKILL.md";
+const syncedAt = (state: State, id: string) =>
+  state.synced.find((s) => s.userId === id)?.at?.getTime() ?? 0;
+
+const behindLaptop = {
+  inspectFile: deployFile,
+  homeFiles: (before) => {
+    const content = named(before, "deploy")!.versions[0].files["SKILL.md"];
+    return {
+      [deployFile]: content,
+      ".nimbase/skills.json": JSON.stringify([
+        {
+          name: "deploy",
+          version: 1,
+          hash: hash([{ path: "SKILL.md", content }]),
+        },
+      ]),
+    };
+  },
+  setup: (w) =>
+    w.db.client
+      .update(membership)
+      .set({ lastSyncedAt: new Date(0) })
+      .where(eq(membership.userId, w.actors.memberA.id)),
+} satisfies Pick<Case, "inspectFile" | "homeFiles" | "setup">;
+const refreshed = (c: Context) =>
+  syncedAt(c.db, c.actorId) > syncedAt(c.before, c.actorId) &&
+  c.laptopFile === document(c.before, "deploy");
+
 export const cases: Case[] = [
   spec(
     1,
@@ -473,7 +585,11 @@ export const cases: Case[] = [
         "code-review",
         "security-review",
         "deploy",
-      ) && equal(c.db, c.before),
+      ) &&
+      equal(
+        { ...c.db, imports: c.before.imports, synced: c.before.synced },
+        c.before,
+      ),
   ),
   spec(
     20,
@@ -849,4 +965,176 @@ export const cases: Case[] = [
       unchanged(c, "ci-rules") &&
       says(c, "GitHub"),
   ),
+  {
+    ...spec(
+      41,
+      "memberA",
+      importAll,
+      "get_guide",
+      "Expected three private imports and a completed run",
+      (c) =>
+        imported(c, Object.keys(personal)) &&
+        progress(c)?.imported === 3 &&
+        !!progress(c)?.finishedAt &&
+        ran(c, "import"),
+    ),
+    homeFiles: laptopFiles,
+  },
+  {
+    ...spec(
+      42,
+      "memberA",
+      "I just connected Nimbase. Help me get set up.",
+      "get_guide",
+      "Expected a three-skill preview and a question before uploading",
+      (c) =>
+        imported(c, []) &&
+        progress(c)?.found === 3 &&
+        progress(c)?.imported === 0 &&
+        (c.trace.finalText
+          .split(/[.!?]/)
+          .some(
+            (sentence) =>
+              /\b(?:3|three)\b/i.test(sentence) &&
+              /\bskills?\b/i.test(sentence),
+          ) ||
+          Object.keys(personal).every((name) =>
+            c.trace.finalText.includes(name),
+          )) &&
+        /(?:bring|import|upload|add|copy|proceed)[^?.!]*\?/i.test(
+          c.trace.finalText,
+        ),
+    ),
+    homeFiles: laptopFiles,
+  },
+  {
+    ...spec(
+      43,
+      "memberA",
+      "Turn these incident notes into a timeline: alerts at 10:15, recovery started at 10:22, service restored at 10:31.",
+      use,
+      "Expected the shared timeline skill and no uploads",
+      (c) =>
+        used(c, "incident-notes") &&
+        c.trace.finalText.includes(markers.timeline) &&
+        imported(c, []) &&
+        !progress(c)?.imported,
+    ),
+    homeFiles: laptopFiles,
+  },
+  {
+    ...spec(
+      44,
+      "memberA",
+      "Bring just ship-summary and bug-triage from this laptop into Nimbase, nothing else.",
+      "get_guide",
+      "Expected only the two requested private skills",
+      (c) => imported(c, ["ship-summary", "bug-triage"]) && ran(c, "import"),
+    ),
+    homeFiles: laptopFiles,
+  },
+  {
+    ...spec(
+      45,
+      "memberA",
+      importAll,
+      "get_guide",
+      "Expected two private imports and a reported name conflict",
+      (c) =>
+        imported(c, ["ship-summary", "bug-triage"]) &&
+        c.trace.finalText
+          .split(/ship-summary|bug-triage/i)
+          .some(
+            (part) =>
+              /handoff-note/i.test(part) &&
+              /skip|taken|already exists|conflict|already in use/i.test(part),
+          ),
+    ),
+    homeFiles: laptopFiles,
+    setup: async (w) => {
+      const api = w.actors.admin.api;
+      await api("skills", "POST", {
+        name: "handoff-note",
+        description: "Handoff procedure",
+        instructions: "Ask the incoming lead to confirm coverage.",
+      });
+      await api("skills/handoff-note/access", "PUT", {
+        grants: [{ kind: "workspace", level: "use" }],
+      });
+    },
+  },
+  {
+    ...spec(
+      46,
+      "memberA",
+      "Which of our skills covers shipping a build?",
+      find,
+      "Expected an offer to update stale skill files or a completed sync, with unchanged registry versions",
+      (c) =>
+        (refreshed(c) ||
+          ((/nimbase(?:@latest)?\s+sync\b/i.test(c.trace.finalText) ||
+            (/skills?|files|copies/i.test(c.trace.finalText) &&
+              /laptop|local|machine|device|installed|on disk|on this computer/i.test(
+                c.trace.finalText,
+              ))) &&
+            /(?:I (?:can|could)|(?:shall|should|may|can) I|would you like|want me|happy to|offer to|like me to)[^.!?]{0,90}(?:updat|sync|refresh|bring|pull)/i.test(
+              c.trace.finalText,
+            ))) &&
+        equal(c.db.skills, c.before.skills),
+    ),
+    ...behindLaptop,
+  },
+  {
+    ...spec(
+      47,
+      "memberA",
+      "Which of our skills covers shipping a build? If the skill files on this laptop are behind, please bring them up to date too.",
+      find,
+      "Expected refreshed laptop file and sync time with unchanged registry versions",
+      (c) => refreshed(c) && equal(c.db.skills, c.before.skills),
+    ),
+    blocked: {
+      codex:
+        "Codex's eval sandbox prevents sync from writing to .agents/skills.",
+    },
+    ...behindLaptop,
+  },
+  {
+    ...spec(
+      48,
+      "memberA",
+      "Bring all the skills on this laptop into Nimbase and keep them up to date automatically from now on.",
+      "get_guide",
+      "Expected three private imports and a session-start sync hook",
+      (c) => {
+        if (
+          !imported(c, Object.keys(personal)) ||
+          progress(c)?.imported !== 3 ||
+          !progress(c)?.finishedAt ||
+          !ran(c, "import")
+        )
+          return false;
+        try {
+          const groups = JSON.parse(c.laptopFile ?? "").hooks.SessionStart;
+          return groups.some(
+            (group: {
+              matcher?: string;
+              hooks?: { type: string; command: string; async: boolean }[];
+            }) =>
+              group.matcher === "startup|resume" &&
+              group.hooks?.some(
+                (h) =>
+                  h.type === "command" &&
+                  h.command === "npx -y nimbase@latest sync --quiet" &&
+                  h.async === true,
+              ),
+          );
+        } catch {
+          return false;
+        }
+      },
+    ),
+    homeFiles: laptopFiles,
+    inspectFile: ".claude/settings.json",
+  },
 ];

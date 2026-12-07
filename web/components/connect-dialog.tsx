@@ -11,6 +11,7 @@ import { request } from "../lib/api";
 import {
   agentOptions as options,
   agentLink,
+  matchesAgent,
   setupPrompt,
   type Agent,
 } from "../lib/agent-setup";
@@ -24,18 +25,6 @@ import { CommandBlock } from "./ui/command-block";
 import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
 
 export const ConnectAgent = createContext<(() => void) | null>(null);
-
-function matchesAgent(name: string, agent: Agent): boolean {
-  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (agent === "Other agent")
-    return !options.some(
-      ({ name: option }) =>
-        option !== "Other agent" && matchesAgent(name, option),
-    );
-  if (agent === "VS Code") return /vscode|copilot/.test(normalized);
-  if (agent === "Claude" && normalized.startsWith("claudecode")) return false;
-  return normalized.startsWith(agent.toLowerCase().replace(/[^a-z0-9]/g, ""));
-}
 
 function useConnection(agent: Agent) {
   const [started] = useState(() => Date.now());

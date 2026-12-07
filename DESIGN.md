@@ -6,7 +6,7 @@
 2. Neutral first. Cool greys carry the interface, and the primary action is ink.
 3. Blue stays subtle: a pale tint on selection, thin lines and small icons. Never a solid fill.
 4. Rings, not borders. A soft ring shadow draws cards and controls; menus and dialogs lift further.
-5. Words, not ornaments. Status is a word. No status dots, decorative icons or avatars.
+5. Words, not ornaments. Status is a word. No status dots, decorative icons or avatars. A step list can mark each step’s state with a small circle, tick or spinner.
 6. No helper prose. Labels name things; the interface does not explain itself.
 
 ## Colour

@@ -11,7 +11,19 @@ export type Trace = {
   }[];
   finalText: string;
 };
-export function parseTrace(agent: Agent, output: string): Trace {
+export class AgentFailure extends Error {
+  constructor(
+    message: string,
+    readonly trace: Trace,
+  ) {
+    super(message);
+  }
+}
+export function parseTrace(
+  agent: Agent,
+  output: string,
+  failure?: string,
+): Trace {
   const trace: Trace = { toolCalls: [], finalText: "" },
     ids = new Map<string, Trace["toolCalls"][number]>();
   function call(
@@ -21,11 +33,22 @@ export function parseTrace(agent: Agent, output: string): Trace {
     isError = false,
   ) {
     const entry = { name: name.replace(/^mcp__nimbase__/, ""), input, isError };
+    const previous = ids.get(id);
+    if (previous) {
+      Object.assign(previous, entry);
+      return;
+    }
     ids.set(id, entry);
     trace.toolCalls.push(entry);
   }
   for (const line of output.split(/\r?\n/).filter(Boolean)) {
-    const e = JSON.parse(line);
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch (error) {
+      if (failure) continue;
+      throw error;
+    }
     if (agent === "claude") {
       for (const b of e.message?.content ?? []) {
         if (b.type === "tool_use") call(b.id, b.name, b.input);
@@ -33,10 +56,14 @@ export function parseTrace(agent: Agent, output: string): Trace {
           ids.get(b.tool_use_id)!.isError = !!b.is_error;
       }
       if (e.type === "result") {
-        if (e.is_error) throw new Error(e.result || "Claude run failed");
+        if (e.is_error)
+          throw new AgentFailure(
+            failure ?? (e.result || "Claude run failed"),
+            trace,
+          );
         trace.finalText = e.result ?? "";
       }
-    } else if (e.type === "item.completed") {
+    } else if (e.type === "item.completed" || e.type === "item.started") {
       const i = e.item;
       if (i.type === "mcp_tool_call")
         call(
@@ -46,11 +73,20 @@ export function parseTrace(agent: Agent, output: string): Trace {
           !!(i.error || i.result?.isError || i.status === "failed"),
         );
       if (i.type === "command_execution")
-        call(i.id, "Bash", { command: i.command }, i.exit_code !== 0);
+        call(
+          i.id,
+          "Bash",
+          { command: i.command },
+          i.exit_code != null && i.exit_code !== 0,
+        );
       if (i.type === "agent_message") trace.finalText = i.text;
     } else if (e.type === "turn.failed")
-      throw new Error(e.error?.message || "Codex turn failed");
+      throw new AgentFailure(
+        failure ?? (e.error?.message || "Codex turn failed"),
+        trace,
+      );
   }
+  if (failure) throw new AgentFailure(failure, trace);
   return trace;
 }
 export class AgentUnavailable extends Error {}
@@ -77,6 +113,35 @@ export function claudeProject(home: string, directory: string) {
     ? join(home, ".claude/projects", name)
     : undefined;
 }
+export function codexConfig(laptop: string, url: string) {
+  return (
+    "allow_login_shell = false\n[sandbox_workspace_write]\nwritable_roots = " +
+    JSON.stringify([laptop]) +
+    "\nnetwork_access = true\n[mcp_servers.nimbase]\nurl = " +
+    JSON.stringify(url) +
+    '\nbearer_token_env_var = "NIMBASE_EVAL_TOKEN"\ndefault_tools_approval_mode = "approve"\n'
+  );
+}
+export function claudePermissions() {
+  return [
+    "--allowedTools",
+    "mcp__nimbase",
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "Bash(npx:*)",
+    "Bash(nimbase:*)",
+    "Bash(tar:*)",
+    "Bash(curl:*)",
+    "Bash(echo:*)",
+    "--disallowedTools",
+    ...[".claude", ".agents", ".codex", ".cursor", ".nimbase"].flatMap(
+      (folder) => [`Read(~/${folder}/**)`, `Edit(~/${folder}/**)`],
+    ),
+  ];
+}
 export async function runAgent(
   agent: Agent,
   dir: string,
@@ -84,14 +149,17 @@ export async function runAgent(
   url: string,
   token: string,
   prompt: string,
+  laptop: string,
+  bin: string,
 ) {
   const project =
     agent === "claude"
       ? claudeProject(homedir(), await realpath(dir))
       : undefined;
   let args: string[];
-  const env = { ...process.env };
-  if (agent === "claude")
+  const env = { ...process.env, PATH: bin + ":" + process.env.PATH };
+  if (agent === "claude") {
+    Object.assign(env, { CLAUDE_ENV_FILE: join(bin, "shell-env") });
     args = [
       "-p",
       prompt,
@@ -116,29 +184,16 @@ export async function runAgent(
       "--verbose",
       "--permission-mode",
       "dontAsk",
-      "--allowedTools",
-      "mcp__nimbase",
-      "Read",
-      "Write",
-      "Edit",
-      "Glob",
-      "Grep",
-      "Bash(tar:*)",
-      "Bash(curl:*)",
+      ...claudePermissions(),
     ];
-  else {
+  } else {
     const config = join(home, ".codex");
     await mkdir(config, { recursive: true });
     await symlink(
       join(homedir(), ".codex/auth.json"),
       join(config, "auth.json"),
     );
-    await writeFile(
-      join(config, "config.toml"),
-      "[sandbox_workspace_write]\nnetwork_access = true\n[mcp_servers.nimbase]\nurl = " +
-        JSON.stringify(url) +
-        '\nbearer_token_env_var = "NIMBASE_EVAL_TOKEN"\ndefault_tools_approval_mode = "approve"\n',
-    );
+    await writeFile(join(config, "config.toml"), codexConfig(laptop, url));
     Object.assign(env, {
       HOME: home,
       CODEX_HOME: config,
@@ -160,7 +215,7 @@ export async function runAgent(
       prompt,
     ];
   }
-  const output = await new Promise<string>((resolve, reject) => {
+  return new Promise<Trace>((resolve, reject) => {
     const child = spawn(agent, args, {
       env,
       cwd: dir,
@@ -179,21 +234,22 @@ export async function runAgent(
     child.on("error", reject);
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (expired) reject(new Error("Agent exceeded five minutes"));
-      else if (code !== 0)
-        reject(
-          new Error(
-            agent +
-              " exited " +
-              code +
-              ": " +
-              stderr.slice(-500).replaceAll(token, "[redacted]"),
-          ),
-        );
-      else resolve(stdout);
+      const failure = expired
+        ? "Agent exceeded five minutes"
+        : code !== 0
+          ? agent +
+            " exited " +
+            code +
+            ": " +
+            stderr.slice(-500).replaceAll(token, "[redacted]")
+          : undefined;
+      try {
+        resolve(parseTrace(agent, stdout, failure));
+      } catch (error) {
+        reject(error);
+      }
     });
   }).finally(async () => {
     if (project) await rm(project, { recursive: true, force: true });
   });
-  return parseTrace(agent, output);
 }

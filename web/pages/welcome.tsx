@@ -1,18 +1,17 @@
-import { useContext, useState } from "react";
-import { useNavigate, Link } from "react-router";
-import { Check, ArrowUpRight } from "lucide-react";
+import { Fragment, useContext, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router";
+import { CircleCheck, LoaderCircle, ArrowUpRight } from "lucide-react";
 import { Account } from "../session";
 import { AccessFrame } from "../components/access-frame";
 import { AgentChooser } from "../components/connect-dialog";
 import { InviteEmails, sendInvites } from "../components/invite";
 import { PromptCopy } from "../components/prompt-copy";
 import { Button } from "../components/ui/button";
-import { ChoiceCard } from "../components/ui/choice-card";
+import { AgentLogo } from "../components/agent-logos";
 import { Card } from "../components/ui/card";
 import { useAction } from "../lib/action";
 import { useOnboarding } from "../lib/onboarding";
-import { ago } from "../lib/api";
-import { firstTaskPrompts } from "../lib/agent-setup";
+import { agentOptions, matchesAgent, importPrompt } from "../lib/agent-setup";
 
 function Team() {
   const navigate = useNavigate();
@@ -58,108 +57,179 @@ function Team() {
     </>
   );
 }
-export function Welcome() {
-  const session = useContext(Account)?.session;
-  const navigate = useNavigate();
-  const { data, error, retry } = useOnboarding();
-  const [inviting, setInviting] = useState(false);
-  const [choosing, setChoosing] = useState(false);
-  const [path, setPath] =
-    useState<keyof typeof firstTaskPrompts>("Use a team skill");
-  const connected = Boolean(data?.connected);
-  const latest = data?.latestUse;
+
+function Step({
+  state,
+  children,
+}: {
+  state: "done" | "active" | "pending";
+  children: ReactNode;
+}) {
   return (
-    <AccessFrame legal={session?.legal} wide>
+    <li className="flex h-18 items-center gap-3 px-4">
+      {state === "done" ? (
+        <CircleCheck
+          aria-hidden="true"
+          className="text-success size-4 shrink-0"
+        />
+      ) : state === "active" ? (
+        <LoaderCircle
+          aria-hidden="true"
+          className="text-ink-faint size-4 shrink-0 motion-safe:animate-spin"
+        />
+      ) : (
+        <span className="border-line size-4 shrink-0 rounded-full border" />
+      )}
+      {children}
+    </li>
+  );
+}
+
+export function WelcomeContent({
+  data,
+  error,
+  retry,
+  admin,
+  legal,
+}: Pick<ReturnType<typeof useOnboarding>, "data" | "error" | "retry"> & {
+  admin: boolean;
+  legal?: React.ComponentProps<typeof AccessFrame>["legal"];
+}) {
+  const navigate = useNavigate();
+  const [inviting, setInviting] = useState(false);
+  const connected = data?.connected;
+  const clients = data?.agents ?? [];
+  const options = clients.map((client) =>
+    agentOptions.find((option) => matchesAgent(client, option.name)),
+  );
+  const coding = options.find((option) => option?.group === "coding");
+  const agent =
+    coding?.name ??
+    (options[0]?.name === "Other agent" ? clients[0] : options[0]?.name);
+  const run = data?.import ?? null;
+  const finished = connected && (!coding || run?.done || run?.found === 0);
+  const importing = run && !finished && (run.current || run.imported > 0);
+  const hint = !connected
+    ? "Use your skills where you already work. Choose your agent to get started."
+    : finished
+      ? null
+      : importing
+        ? `Keep ${agent} open until it finishes.`
+        : run
+          ? `Answer ${agent} to import them.`
+          : agent === "Cursor" || agent === "VS Code"
+            ? `Paste the prompt into ${agent} to start.`
+            : `Answer ${agent} when it asks.`;
+  return (
+    <AccessFrame wide legal={legal}>
       <div className="grid gap-2">
         <h1 className="text-title font-semibold">
           {inviting
             ? "Invite your team"
-            : latest
-              ? "Your agent loaded a skill"
+            : finished
+              ? "You're set up"
               : connected
-                ? "Try Nimbase on a real task"
+                ? "Bring in your skills"
                 : "Connect your agent"}
         </h1>
-        {!inviting && (
-          <p className="text-ink-soft">
-            {latest
-              ? "Keep working in your agent. Your skills are here when you need to review or share them."
-              : connected
-                ? "Choose a starting point and paste the prompt into your agent."
-                : "Use your skills where you already work. Choose your agent to get started."}
-          </p>
-        )}
+        {!inviting && hint && <p className="text-ink-soft">{hint}</p>}
       </div>
       {inviting ? (
         <Team />
       ) : (
         <>
-          {latest && (
-            <Card className="grid gap-2 p-4">
-              <p role="status" className="flex items-center gap-2 font-medium">
-                <Check className="text-success size-4 shrink-0" />
-                Skill loaded
-              </p>
-              <p className="break-words">
-                {latest.agent || "Your agent"} loaded{" "}
-                <Link
-                  className="font-mono underline"
-                  to={"/skills/" + encodeURIComponent(latest.name)}
-                >
-                  {latest.name}
-                </Link>
-                .
-              </p>
-              <p className="text-label text-ink-faint">
-                Latest recorded load · {ago(latest.usedAt)}. Continue in your
-                agent to review the result.
-              </p>
-            </Card>
-          )}
-          {!connected || choosing ? (
-            <>
-              <AgentChooser />
-              {connected && (
-                <Button variant="bare" onClick={() => setChoosing(false)}>
-                  Back to your task
-                </Button>
-              )}
-            </>
+          {!connected ? (
+            <AgentChooser />
           ) : (
-            !latest && (
-              <>
-                <p
-                  role="status"
-                  className="text-label text-success flex items-center gap-2"
-                >
-                  <Check className="size-4" />
-                  Agent connected
-                </p>
-                <ChoiceCard
-                  aria-label="Start with"
-                  value={path}
-                  onValueChange={(value) =>
-                    setPath(value as keyof typeof firstTaskPrompts)
-                  }
-                  options={Object.keys(firstTaskPrompts).map((title) => ({
-                    title,
-                  }))}
-                />
-                <Card className="grid gap-3 p-4">
-                  <p className="text-ink-soft">{firstTaskPrompts[path]}</p>
-                  <PromptCopy
-                    prompt={firstTaskPrompts[path]}
-                    label="Copy first-task prompt"
-                    primary
-                  />
-                </Card>
-                <p className="text-label text-ink-faint">
-                  {path === "Try an example"
-                    ? "Try the example in your agent. This trial does not save a skill or record a skill load."
-                    : "Waiting for your agent to load a skill. You can leave this page and keep working."}
-                </p>
-              </>
-            )
+            <Card>
+              <ol className="divide-line-soft divide-y">
+                <Step state="done">
+                  <span className="flex items-center gap-2 [&>svg]:size-4">
+                    <AgentLogo name={agent ?? ""} />
+                    {agent} connected
+                  </span>
+                </Step>
+                {coding && (
+                  <>
+                    <Step state={run ? "done" : "active"}>
+                      <div>
+                        {!run
+                          ? "Finding your skills"
+                          : run.found === 0
+                            ? "No skills found on this laptop"
+                            : `${run.found} ${run.found === 1 ? "skill" : "skills"} found`}
+                        {run && run.found > 0 && run.folders.length > 0 && (
+                          <p className="text-label text-ink-faint">
+                            In{" "}
+                            {run.folders.map((folder, i) => (
+                              <Fragment key={i}>
+                                {i === 0
+                                  ? ""
+                                  : i === run.folders.length - 1
+                                    ? " and "
+                                    : ", "}
+                                <code className="font-mono">{folder}</code>
+                              </Fragment>
+                            ))}
+                          </p>
+                        )}
+                      </div>
+                    </Step>
+                    <Step
+                      state={
+                        finished ? "done" : importing ? "active" : "pending"
+                      }
+                    >
+                      {finished && run ? (
+                        <div>
+                          {run.imported} imported{" "}
+                          {run.skipped > 0 && (
+                            <span className="text-ink-faint ml-1">
+                              {run.skipped} skipped
+                            </span>
+                          )}
+                        </div>
+                      ) : importing && run ? (
+                        <>
+                          <div className="min-w-0 flex-1">
+                            Importing as private skills
+                            <div className="text-label text-ink-faint flex items-center gap-2">
+                              <div
+                                role="progressbar"
+                                aria-label="Imported skills"
+                                aria-valuemin={0}
+                                aria-valuemax={run.total}
+                                aria-valuenow={run.imported}
+                                className="rounded-track bg-deep h-1 w-60 shrink overflow-hidden"
+                              >
+                                <div
+                                  className="bg-ink h-full"
+                                  style={{
+                                    width: `${(100 * run.imported) / Math.max(run.total, 1)}%`,
+                                  }}
+                                />
+                              </div>
+                              <span className="shrink-0">
+                                {run.imported} of {run.total}
+                              </span>
+                            </div>
+                          </div>
+                          {run.current && (
+                            <code className="text-label text-ink-faint max-w-1/3 truncate font-mono">
+                              {run.current}
+                            </code>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-ink-faint">
+                          Import as private skills
+                        </span>
+                      )}
+                    </Step>
+                  </>
+                )}
+              </ol>
+            </Card>
           )}
           {error && (
             <div className="flex flex-wrap items-center gap-2">
@@ -171,27 +241,43 @@ export function Welcome() {
               </Button>
             </div>
           )}
-          <div className="border-line-soft flex flex-wrap items-center gap-2 border-t pt-4">
+          <div
+            className={
+              "flex flex-wrap items-center gap-2 " +
+              (connected ? "" : "border-line-soft border-t pt-4")
+            }
+          >
             <Button
-              variant={latest ? "primary" : "bare"}
+              variant={finished ? "primary" : "bare"}
               onClick={() => navigate("/", { replace: true })}
             >
-              {latest ? "View your skills" : "Explore Nimbase"}
-              <ArrowUpRight />
+              {finished ? "View your skills" : "Explore Nimbase"}
+              {!connected && <ArrowUpRight />}
             </Button>
-            {connected && !choosing && (
-              <Button variant="bare" onClick={() => setChoosing(true)}>
-                Connect another agent
-              </Button>
-            )}
-            {session?.workspace?.role === "admin" && (
+            {admin && (
               <Button variant="bare" onClick={() => setInviting(true)}>
                 Invite your team
               </Button>
+            )}
+            {coding && !run && (
+              <div className="ml-auto">
+                <PromptCopy prompt={importPrompt} quiet />
+              </div>
             )}
           </div>
         </>
       )}
     </AccessFrame>
+  );
+}
+
+export function Welcome() {
+  const session = useContext(Account)?.session;
+  return (
+    <WelcomeContent
+      {...useOnboarding()}
+      admin={session?.workspace?.role === "admin"}
+      legal={session?.legal}
+    />
   );
 }

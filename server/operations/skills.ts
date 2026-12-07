@@ -1,3 +1,4 @@
+import { importNudge, syncNudge } from "./import-nudge.js";
 import { searchSkills } from "./search.js";
 import { editableStack, saveIntoStack } from "../stacks.js";
 import { skill, stack as stackTable, skillUse } from "../db/schema.js";
@@ -38,7 +39,7 @@ export const skillOperations = [
         ),
     }),
 
-    run: async ({ access: a, db }, { query, stack }) => {
+    run: async ({ access: a, db, agent }, { query, stack }) => {
       let off = false;
       if (stack) {
         const p = await skillPermission(db, a, stack, stackTable).catch((e) => {
@@ -55,7 +56,8 @@ export const skillOperations = [
           .where(eq(stackTable.id, p.id));
         off = !state.on;
       }
-      const all = (await listSkills(db, a, false)).filter((s) =>
+      const skills = await listSkills(db, a, false);
+      const all = skills.filter((s) =>
         stack ? s.stacks?.includes(stack) : s.reachesAgents || s.offStack,
       );
       const matches = query?.trim() ? searchSkills(all, query) : all;
@@ -90,7 +92,15 @@ export const skillOperations = [
             " only if they agree, or tell them you did.",
         );
       }
-      return lines.join("\n") || "No skills found.";
+      return [
+        lines.join("\n") || "No skills found.",
+        ...(await importNudge(
+          db,
+          a,
+          skills.some((s) => s.createdByMe),
+        )),
+        ...(await syncNudge(db, a, agent, skills)),
+      ].join("\n\n");
     },
   }),
   operation({

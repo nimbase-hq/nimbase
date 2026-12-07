@@ -63,11 +63,11 @@ import {
   stackSkill,
   stackGrant,
   stackState,
+  importRun,
   skillGrant,
   skill,
-  skillUse,
 } from "./db/schema.js";
-import { gt, and, inArray, eq, count, sql, desc } from "drizzle-orm";
+import { gt, and, inArray, eq, count, sql } from "drizzle-orm";
 import { setupGuide } from "./setup-guide.js";
 import { z } from "zod";
 import type { Health } from "../shared/health.js";
@@ -204,7 +204,9 @@ export function createApp(
         (c.req.path === "/api/session" ||
           /^\/api\/skills(?:\/[^/]+)?$/.test(c.req.path))) ||
       (c.req.method === "PUT" &&
-        /^\/api\/skills\/[^/]+\/files$/.test(c.req.path));
+        (c.req.path === "/api/import" ||
+          c.req.path === "/api/sync" ||
+          /^\/api\/skills\/[^/]+\/files$/.test(c.req.path)));
     const identity =
       allowed && (await connector(database, auth, c.req.raw.headers));
     if (identity) {
@@ -549,26 +551,69 @@ export function createApp(
   app.get("/api/agents", async (c) => {
     return c.json(await agents(db, c.get("userId")));
   });
+  app.put("/api/sync", async (c) => {
+    const userId = c.get("userId"),
+      ws = await currentWorkspace(userId);
+    if (!ws) throw new SkillError(409, "Create or join a workspace first.");
+    await db
+      .update(membership)
+      .set({ lastSyncedAt: sql`now()` })
+      .where(
+        and(eq(membership.userId, userId), eq(membership.workspaceId, ws.id)),
+      );
+    return c.body(null, 204);
+  });
+  app.put("/api/import", async (c) => {
+    const userId = c.get("userId"),
+      ws = await currentWorkspace(userId);
+    if (!ws) throw new SkillError(409, "Create or join a workspace first.");
+    const { done, current, ...counts } = await body(c, api.importProgress);
+    const now = new Date(),
+      values = {
+        ...counts,
+        current: current ?? null,
+        updatedAt: now,
+        finishedAt: done ? now : null,
+      };
+    await db
+      .insert(importRun)
+      .values({ ...values, userId, workspaceId: ws.id })
+      .onConflictDoUpdate({
+        target: [importRun.userId, importRun.workspaceId],
+        set: values,
+      });
+    return c.body(null, 204);
+  });
   app.get("/api/onboarding", async (c) => {
     const userId = c.get("userId");
     const current = await currentWorkspace(userId);
     c.header("Cache-Control", "no-store");
-    if (!current) return c.json({ connected: false, latestUse: null });
-    const policy = await access(db, { userId, workspaceId: current.id });
-    const [latest] = await db
-      .select({
-        name: skill.name,
-        agent: skillUse.agent,
-        usedAt: skillUse.createdAt,
-      })
-      .from(skillUse)
-      .innerJoin(skill, eq(skill.id, skillUse.skillId))
-      .where(and(eq(skillUse.userId, userId), policy.scope))
-      .orderBy(desc(skillUse.createdAt))
-      .limit(1);
+    if (!current) return c.json({ connected: false, agents: [], import: null });
+    const [run] = await db
+      .select()
+      .from(importRun)
+      .where(
+        and(
+          eq(importRun.userId, userId),
+          eq(importRun.workspaceId, current.id),
+        ),
+      );
+    const names = (await agents(db, userId)).map(({ name }) => name);
     return c.json({
-      connected: (await agents(db, userId)).length > 0,
-      latestUse: latest ?? null,
+      connected: names.length > 0,
+      agents: names,
+      import:
+        (run && {
+          found: run.found,
+          total: run.total,
+          imported: run.imported,
+          skipped: run.skipped,
+          current: run.current,
+          folders: run.folders,
+          done: !!run.finishedAt,
+          updatedAt: run.updatedAt,
+        }) ||
+        null,
     });
   });
 

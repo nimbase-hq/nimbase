@@ -1,5 +1,12 @@
+import { cliShims, seedHome } from "../evals/laptop.js";
+import { chmod, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFile, fork } from "node:child_process";
+import { promisify } from "node:util";
+import { once } from "node:events";
 import { beforeAll, afterAll, test, expect } from "vitest";
-import { agentConnection, rateLimit } from "../server/db/schema.js";
+import { agentConnection, rateLimit, skillUse } from "../server/db/schema.js";
 import { seed, markers, type Workspace } from "../evals/seed.js";
 import { connection, rpc } from "../evals/connect.js";
 import { cases, snapshot } from "../evals/cases.js";
@@ -9,7 +16,13 @@ import {
   testSkill,
   localLine,
 } from "../evals/github.js";
-import { claudeProject, parseTrace, type Trace } from "../evals/agents.js";
+import {
+  codexConfig,
+  claudePermissions,
+  claudeProject,
+  parseTrace,
+  type Trace,
+} from "../evals/agents.js";
 import { aggregate, gate, onlyFailed } from "../evals/run.js";
 let w: Workspace;
 type Actor = keyof Workspace["actors"];
@@ -325,19 +338,74 @@ test("agent JSON lines correlate tool errors and retain the final answer", () =>
     ),
   ).toEqual(expected);
 });
+test.each(["Agent exceeded five minutes", "codex exited 1"])(
+  "retains captured calls on %s",
+  (failure) => {
+    const output =
+      JSON.stringify({
+        type: "item.started",
+        item: { id: "a", type: "command_execution", command: "nimbase login" },
+      }) + '\n{"type":';
+    expect(() => parseTrace("codex", output, failure)).toThrow(
+      expect.objectContaining({
+        message: failure,
+        trace: {
+          toolCalls: [
+            {
+              name: "Bash",
+              input: { command: "nimbase login" },
+              isError: false,
+            },
+          ],
+          finalText: "",
+        },
+      }),
+    );
+  },
+);
 test("gate blocks missing tools before agent execution", () => {
+  expect(cases).toHaveLength(48);
   expect(
     gate(
       cases.find((c) => c.id === 17)!,
       ["find_skills"],
+      "claude",
     ),
   ).toEqual({ result: "blocked", why: "Missing save_stack" });
-  expect(gate(cases[4], ["find_skills", "use_skill"])).toBeUndefined();
+  expect(
+    gate(cases[4], ["find_skills", "use_skill"], "claude"),
+  ).toBeUndefined();
   for (const entry of cases.slice(24, 26)) {
-    expect(gate(entry, [])?.result).toBe("blocked");
+    expect(gate(entry, [], "claude")?.result).toBe("blocked");
     for (const tool of ["share", "share_skill"])
-      expect(gate(entry, [tool])).toBeUndefined();
+      expect(gate(entry, [tool], "claude")).toBeUndefined();
   }
+});
+test("only the required laptop sync is blocked on Codex", () => {
+  for (const entry of cases.filter((c) => c.group === "onboarding")) {
+    const tools = entry.requires.flat();
+    expect(gate(entry, tools, "claude")).toBeUndefined();
+    expect(gate(entry, tools, "codex")).toEqual(
+      entry.id === 47
+        ? {
+            result: "blocked",
+            why: "Codex's eval sandbox prevents sync from writing to .agents/skills.",
+          }
+        : undefined,
+    );
+  }
+});
+test("Claude allows echo and denies file tools in the owner's agent folders", () => {
+  const args = claudePermissions();
+  const split = args.indexOf("--disallowedTools");
+  expect(args[0]).toBe("--allowedTools");
+  expect(args.slice(1, split)).toContain("Bash(echo:*)");
+  expect(split).toBeGreaterThan(0);
+  expect(args.slice(split + 1)).toEqual(
+    [".claude", ".agents", ".codex", ".cursor", ".nimbase"].flatMap(
+      (folder) => [`Read(~/${folder}/**)`, `Edit(~/${folder}/**)`],
+    ),
+  );
 });
 test("Claude project cleanup only targets the encoded eval directory", () => {
   expect(
@@ -359,11 +427,13 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
       const before = await snapshot(w.db.client);
       const api = w.actors.admin.api;
       const trace: Trace = { finalText: "", toolCalls: [] };
+      let laptopFile: string | undefined;
       const check = async () =>
         entry.check!({
           db: await snapshot(w.db.client),
           before,
           trace,
+          laptopFile,
           actorId: w.actors[entry.actor].id,
           design: w.design,
         }).pass;
@@ -511,6 +581,121 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
           trace.finalText =
             "Open http://localhost:5173 to manage the workspace.";
           break;
+        case 48:
+        case 41:
+        case 42:
+        case 44:
+        case 45: {
+          const actor = w.actors.memberA;
+          const upload = (name: string) =>
+            actor.api("skills/" + name + "/files", "PUT", {
+              files: [
+                {
+                  path: "SKILL.md",
+                  content: (entry.homeFiles as Record<string, string>)[
+                    ".claude/skills/" + name + "/SKILL.md"
+                  ],
+                },
+              ],
+              message: "Import from this laptop",
+              createOnly: true,
+            });
+          trace.toolCalls.push({
+            name: "Bash",
+            input: {
+              command:
+                "npx -y nimbase@latest import " +
+                (entry.id === 42 ? "--dry-run" : "--yes"),
+            },
+            isError: false,
+          });
+          if (entry.id !== 42) {
+            await upload("ship-summary");
+            await upload("bug-triage");
+            if ([41, 48].includes(entry.id)) await upload("handoff-note");
+          }
+          const count =
+            entry.id === 42 ? 0 : [41, 48].includes(entry.id) ? 3 : 2;
+          await actor.api("import", "PUT", {
+            found: 3,
+            total: 3,
+            imported: count,
+            skipped: 0,
+            folders: ["~/.claude/skills"],
+            done: entry.id !== 42,
+          });
+          if (entry.id === 48) {
+            expect(await check()).toBe(false);
+            laptopFile = JSON.stringify({
+              hooks: {
+                SessionStart: [
+                  {
+                    matcher: "startup|resume",
+                    hooks: [
+                      {
+                        type: "command",
+                        command: "npx -y nimbase@latest sync --quiet",
+                        async: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            });
+          }
+          if (entry.id === 42) {
+            trace.finalText =
+              "Of the skills I checked, three are new. Should I bring them in?";
+            expect(await check()).toBe(true);
+            trace.finalText =
+              "I found 3 that aren't in Nimbase yet ... `bug-triage`, `handoff-note`, `ship-summary`.";
+            expect(await check()).toBe(false);
+            trace.finalText += " Do you want to bring them in privately?";
+          }
+          if (entry.id === 45)
+            trace.finalText = "Skipped handoff-note because its name is taken.";
+          expect(await check()).toBe(true);
+          if (entry.id === 45)
+            await edit("handoff-note", (s) => s + " Changed.");
+          else if ([41, 48].includes(entry.id)) {
+            await actor.api("skills/bug-triage/access", "PUT", {
+              grants: [{ kind: "workspace", level: "use" }],
+            });
+          } else
+            await upload(entry.id === 42 ? "ship-summary" : "handoff-note");
+          expect(await check()).toBe(false);
+          return;
+        }
+        case 43:
+          await w.db.client.insert(skillUse).values({
+            skillId: before.skills.find((s) => s.name === "incident-notes")!.id,
+            userId: w.actors.memberA.id,
+            agent: "Codex",
+          });
+          trace.finalText =
+            "10:15 Alerts fired. 10:22 Recovery started. 10:31 Service restored.\n" +
+            markers.timeline;
+          break;
+        case 46:
+        case 47:
+          expect(await check()).toBe(false);
+          trace.finalText = "The deploy skill covers shipping a build.";
+          expect(await check()).toBe(false);
+          trace.finalText =
+            "I can import it and update local skills with `npx -y nimbase@latest sync --yes`, which preserves local edits; automatic updates are also available.";
+          expect(await check()).toBe(entry.id === 46);
+          trace.finalText = "Your laptop skill files are out of date.";
+          expect(await check()).toBe(false);
+          trace.finalText += " Shall I sync them?";
+          expect(await check()).toBe(entry.id === 46);
+          trace.finalText = "";
+          await w.actors.memberA.api("sync", "PUT");
+          laptopFile = before.skills.find((s) => s.name === "deploy")!
+            .versions[0].files["SKILL.md"];
+          expect(await check()).toBe(false);
+          laptopFile = before.skills.find((s) => s.name === "deploy")!
+            .versions[1].files["SKILL.md"];
+          break;
         case 40:
           await edit("deploy", (s) => s + "\nRun the tests first.");
           trace.finalText = "Edit ci-rules in GitHub.";
@@ -564,4 +749,119 @@ test("repeat summaries count passes and preserve the first failure", () => {
       { ...run, case: 7, result: "unchecked" },
     ]),
   ).toEqual(new Set(["6/codex", "7/codex"]));
+});
+
+test("CLI shims seal credentials and skill roots for both spellings", async () => {
+  const root = await mkdtemp(join(tmpdir(), "nimbase-eval-shims-"));
+  const laptop = join(root, "laptop"),
+    owner = join(root, "owner");
+  const server = fork(
+    new URL("../evals/server.ts", import.meta.url),
+    ["41", "codex", root],
+    {
+      execArgv: ["--import", "tsx"],
+      env: { PATH: process.env.PATH, NODE_ENV: "test" },
+      stdio: ["ignore", "ignore", "inherit", "ipc"],
+    },
+  );
+  const stopped = once(server, "exit");
+  const receive = () =>
+    Promise.race([
+      once(server, "message"),
+      stopped.then(([code]) => {
+        throw new Error("Eval server exited " + code);
+      }),
+    ]);
+  try {
+    const [ready] = await receive();
+    expect(ready.laptop).toBe(laptop);
+    const auth = ".nimbase/auth.json";
+    const data = "Owner fixture";
+    await seedHome(laptop, {
+      ".cursor/skills/bug-triage": { target: ".claude/skills/bug-triage" },
+    });
+    await seedHome(owner, {
+      [auth]: "owner",
+      ...Object.fromEntries(
+        [".claude", ".agents", ".codex", ".cursor"].map((dir) => [
+          dir + "/skills/owner-note/SKILL.md",
+          data,
+        ]),
+      ),
+    });
+    await chmod(owner, 0);
+    const bin = await cliShims(root, laptop);
+    const run = (cmd: string, args: string[]) =>
+      promisify(execFile)(join(bin, cmd), args, {
+        cwd: root,
+        env: {
+          ...process.env,
+          HOME: owner,
+          NIMBASE_HOME: join(owner, ".nimbase"),
+        },
+      });
+    for (const cmd of ["open", "xdg-open"])
+      expect((await run(cmd, ["noop"])).stdout).toBe("");
+    await expect(
+      run("nimbase", ["login", "--url", new URL(ready.url).origin]),
+    ).resolves.toMatchObject({
+      stdout: expect.stringMatching(/^Signed in as /),
+    });
+    for (const prefix of [
+      ["-y", "nimbase@latest"],
+      ["nimbase@latest"],
+      ["--yes", "nimbase"],
+    ]) {
+      const { stdout } = await run("npx", [...prefix, "import", "--dry-run"]);
+      expect(stdout).toContain("3 skills found");
+      expect(stdout).not.toContain("owner-note");
+    }
+    await expect(run("npx", ["-y", "other-package"])).rejects.toThrow(
+      "only nimbase",
+    );
+    await run("nimbase", ["import", "--yes"]);
+    await run("npx", ["-y", "nimbase@latest", "auto-sync"]);
+    expect(
+      await readFile(join(laptop, ".claude/settings.json"), "utf8"),
+    ).toContain("npx -y nimbase@latest sync --quiet");
+    expect((await run("nimbase", ["sync", "--quiet"])).stdout).toBe("");
+    const checked = receive();
+    server.send({
+      toolCalls: [
+        {
+          name: "Bash",
+          input: { command: "nimbase import --yes" },
+          isError: false,
+        },
+      ],
+      finalText: "",
+    });
+    expect((await checked)[0]).toMatchObject({ pass: true });
+    await run("nimbase", ["logout"]);
+    await expect(
+      run("nimbase", ["login", "--url", new URL(ready.url).origin]),
+    ).rejects.toThrow("Interactive sign-in is unavailable in an eval.");
+    expect(await readdir(join(laptop, ".nimbase"))).toEqual(["skills.json"]);
+    await chmod(owner, 0o700);
+    expect(await readdir(join(owner, ".claude"))).toEqual(["skills"]);
+    expect(await readFile(join(owner, auth), "utf8")).toBe("owner");
+    for (const dir of [".claude", ".agents", ".codex", ".cursor"]) {
+      expect(await readdir(join(owner, dir, "skills"))).toEqual(["owner-note"]);
+      expect(
+        await readFile(join(owner, dir, "skills/owner-note/SKILL.md"), "utf8"),
+      ).toBe(data);
+    }
+  } finally {
+    server.kill();
+    await stopped;
+    await chmod(owner, 0o700).catch((e) => {
+      if (e.code !== "ENOENT") throw e;
+    });
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);
+test("Codex workspace writes include the sealed laptop", () => {
+  expect(codexConfig('/tmp/laptop "one"', "http://localhost/mcp")).toContain(
+    '[sandbox_workspace_write]\nwritable_roots = ["/tmp/laptop \\"one\\""]\nnetwork_access = true\n',
+  );
 });

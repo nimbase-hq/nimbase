@@ -355,7 +355,9 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect((await call("get_guide", { topic: "unknown" })).isError).toBe(true);
   expect((await call("get_guide")).content[0].text).toBe(guides.nimbase);
   expect((await call("get_guide")).content[0].text).toContain("# Nimbase");
-  expect((await call("find_skills")).content[0].text).toBe("No skills found.");
+  expect((await call("find_skills")).content[0].text).toBe(
+    "No skills found.\n\nThis person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.",
+  );
   const input = {
     name: "draft",
     description: "Prepare notes",
@@ -490,15 +492,22 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     },
   ]);
   expect(await (await other.request("agents")).json()).toEqual([]);
-  const initialize = () =>
-    rpc("initialize", {
-      protocolVersion: "2025-03-26",
-      capabilities: {},
-      clientInfo: { name: "Cursor", version: "1" },
-    });
+  const initialize = (bearer = token) =>
+    rpc(
+      "initialize",
+      {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "Cursor", version: "1" },
+      },
+      bearer,
+    );
   expect((await initialize()).instructions).toContain(
     "Skills in this workspace:\n- draft: Prepare notes",
   );
+  const behind = "Skill files on this laptop are behind Nimbase.";
+  expect((await owner.request("sync", "PUT")).status).toBe(204);
+  expect((await initialize()).instructions).not.toContain(behind);
   for (let i = 0; i < 12; i++)
     await owner.request("skills", "POST", {
       name: "notes-" + i,
@@ -506,6 +515,9 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
       instructions: "",
     });
   const { instructions } = await initialize();
+  expect(instructions).toContain(behind);
+  expect(instructions).toContain("turn on automatic updates");
+  expect(instructions.length).toBeLessThanOrEqual(4096);
   expect(instructions.slice(0, 512)).toContain("find_skills");
   expect(instructions.slice(0, 512)).toContain(
     "get_guide with topic onboarding",
@@ -624,7 +636,14 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     expect(result._meta.status).toBe(409);
     expect(result.content[0].text).toContain(refusal);
   }
-  const second = await connection(send, other.cookie);
+  await db.client
+    .update(membership)
+    .set({ lastSyncedAt: new Date(0) })
+    .where(eq(membership.userId, other.userId));
+  const second = await connection(send, other.cookie, "ChatGPT");
+  const chatInstructions = (await initialize(second.token)).instructions;
+  expect(chatInstructions).toContain("- private:");
+  expect(chatInstructions).not.toContain(behind);
   await rpc("tools/list", {}, second.token);
   expect((await owner.request("agents/Claude%20Code", "DELETE")).status).toBe(
     204,
@@ -937,7 +956,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     ).result.instructions;
   expect(await initialize()).not.toContain("- guide:");
   expect((await tool("find_skills", {})).content[0].text).toBe(
-    "No skills found.",
+    "No skills found.\n\nThis person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.",
   );
   for (const [suffix, method] of [
     ["", "GET"],
@@ -1067,7 +1086,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     "guide is in the ordered stack, which is off for this person. Tell them. Turn it on with set_stack_on only if they agree, or tell them you did.",
   );
   expect((await tool("find_skills", {})).content[0].text).toBe(
-    "Not listed: 2 skills in stacks that are off for you (ordered). If one may fit, tell the person which stack it is in. Turn a stack on with set_stack_on only if they agree, or tell them you did.",
+    "Not listed: 2 skills in stacks that are off for you (ordered). If one may fit, tell the person which stack it is in. Turn a stack on with set_stack_on only if they agree, or tell them you did.\n\nThis person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.",
   );
   expect(await (await agentGet("skills")).json()).toEqual([]);
   const hiddenSkill = await agentGet(path);
@@ -1106,6 +1125,8 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
   expect(ranked.split("\n").map((line) => line.split(" · ")[0])).toEqual([
     "guide",
     "extra",
+    "",
+    "This person has no skills of their own here yet. If you can run shell commands, offer once to bring in the skills on their laptop. Follow get_guide topic onboarding.",
   ]);
   expect(await initialize()).toContain("- guide:");
   expect((await agentGet(path)).status).toBe(200);
@@ -1495,6 +1516,7 @@ test("delivers personalized invite messages and retains failed deliveries", asyn
 
 test("limits CLI bearer access and checks folder versions", async () => {
   const owner = await person("Fern", "fern@ridge.example");
+  expect((await owner.request("sync", "PUT")).status).toBe(409);
   await owner.request("workspaces", "POST", { name: "Ridge" });
   const { token } = await connection(
     async (input, init) => app.fetch(new Request(input, init)),
@@ -1511,6 +1533,15 @@ test("limits CLI bearer access and checks folder versions", async () => {
       body: JSON.stringify(body),
     });
   expect((await call("session")).status).toBe(200);
+  expect((await call("sync", "PUT")).status).toBe(204);
+  expect(
+    (
+      await db.client
+        .select()
+        .from(membership)
+        .where(eq(membership.userId, owner.userId))
+    )[0].lastSyncedAt,
+  ).toBeInstanceOf(Date);
   expect((await call("skills")).status).toBe(200);
   expect((await call("health")).status).toBe(200);
   expect(

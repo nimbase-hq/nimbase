@@ -26,8 +26,14 @@ nimbase sync
 | `nimbase login [--url <address>]`     | Sign in. Use `--url` for a server you run.        |
 | `nimbase logout`                      | Sign out on this laptop.                          |
 | `nimbase status`                      | Show what differs between the laptop and the team |
-| `nimbase sync [--yes]`                | Bring the laptop in step. `--yes` skips the wait. |
+| `nimbase sync [--yes] [--quiet]`      | Bring the laptop in step. `--yes` skips the wait. |
+| `nimbase auto-sync [--off]`           | Toggle automatic updates.                         |
+| `nimbase import [--dry-run] [--yes]`  | Import local skill folders.                       |
 | `nimbase publish <name> [-m <text>]`  | Send a local skill up as a new version.           |
+
+Automatic sync adds a session-start hook to installed coding agents and never overwrites a local edit. Turn it off with `nimbase auto-sync --off`.
+
+Import scans the user-level skills folders for Agents, Claude, Codex and Cursor. It creates private skills and adopts identical registry copies in place. Use `--only <name,name>` to select skills. Identical copies in `~/.agents/skills` and `~/.claude/skills` become links to one folder.
 
 `publish` stops if the team's copy changed since your last sync. Add `--force` to send it anyway.
 

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-export async function connection(
+export async function cliAuth(
   send: (request: Request) => Promise<Response> | Response,
   cookie: string,
   clientName: string,
@@ -81,7 +81,17 @@ export async function connection(
     code,
     code_verifier: verifier,
   });
-  return String(tokens.access_token);
+  return {
+    address: origin,
+    clientId: String(client.client_id),
+    tokenEndpoint: String(discovery.token_endpoint),
+    accessToken: String(tokens.access_token),
+    expiry: Date.UTC(2100, 0, 1),
+    refreshToken: "unused",
+  };
+}
+export async function connection(...args: Parameters<typeof cliAuth>) {
+  return (await cliAuth(...args)).accessToken;
 }
 export async function rpc(
   send: (request: Request) => Response | Promise<Response>,
