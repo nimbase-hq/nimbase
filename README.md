@@ -73,7 +73,7 @@ Claude Code, Codex and Cursor can also install the [plugin](plugins/nimbase).
 
 ## Run your own
 
-Needs Docker.
+Start Nimbase and Postgres with Docker Compose. From a fresh clone, generate a sign-in secret with OpenSSL and start the app:
 
 ```bash
 git clone https://github.com/nimbase-hq/nimbase
@@ -82,29 +82,30 @@ echo "BETTER_AUTH_SECRET=$(openssl rand -hex 32)" > .env
 docker compose up
 ```
 
-Open http://localhost:4000. Until email is set up, sign-in links are printed in the app's log. [`.env.example`](.env.example) lists every setting.
+Open [localhost:4000](http://localhost:4000) and enter your email. Until you configure email delivery, the sign-in link appears in the Compose logs. See the [environment settings](.env.example) to configure your instance.
 
-## Develop
+## Contributing
 
-Needs Node 22.
+<details>
+<summary><strong>Set up a development checkout</strong></summary>
+
+With Node.js 22 installed, run these commands from the repository root:
 
 ```bash
 corepack pnpm install
 NIMBASE_AUTH_DISABLED=true corepack pnpm dev
 ```
 
-Open http://localhost:5173. You are signed in as a sample user.
+Open [localhost:5173](http://localhost:5173). The development app signs you in as a sample user.
 
-`corepack pnpm check` runs formatting, lint, types, tests and the builds.
+Before opening a pull request, run the formatter check, linter, type checker, tests and builds:
 
-[DECISIONS.md](DECISIONS.md) says what the product does. [ROADMAP.md](ROADMAP.md) says what comes next. [DESIGN.md](DESIGN.md) holds the design rules.
+```bash
+corepack pnpm check
+```
 
-## Contributing
+</details>
 
-Pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Your first pull request asks you to sign the [contributor agreement](CLA.md).
+Read the [contributing guide](CONTRIBUTING.md) before opening a pull request. On your first one, the bot will ask you to sign the [contributor agreement](CLA.md). To report a vulnerability privately, use the [security policy](SECURITY.md).
 
-Found a security problem? Report it privately, as [SECURITY.md](SECURITY.md) describes.
-
-## Licence
-
-[AGPL-3.0](LICENSE).
+[Product decisions](DECISIONS.md) · [Roadmap](ROADMAP.md) · [Design guidelines](DESIGN.md) · [AGPL-3.0 licence](LICENSE)
