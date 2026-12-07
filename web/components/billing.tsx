@@ -1,4 +1,4 @@
-import { ArrowUpRight, UserRound } from "lucide-react";
+import { ArrowUpRight, Minus, Plus } from "lucide-react";
 import { Invite } from "./invite";
 import { openBilling } from "../lib/billing";
 import { Tag } from "./ui/tag";
@@ -20,6 +20,60 @@ const billing = z.object({
   ready: z.boolean(),
   portal: z.boolean(),
 });
+function TeamEstimate() {
+  const [people, setPeople] = useState(4);
+  return (
+    <div className="bg-sub rounded-control mt-3 p-3">
+      <div className="flex flex-wrap items-end justify-between gap-3 @md:items-center">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-ink-soft w-full @md:w-auto">Estimate for</span>
+          <div
+            role="group"
+            aria-label="Estimated team size"
+            className="bg-surface rounded-control shadow-ring flex items-center"
+          >
+            <Button
+              variant="bare"
+              className="size-10 @md:size-8"
+              aria-label="Fewer people"
+              disabled={people === 1}
+              onClick={() => setPeople((n) => Math.max(1, n - 1))}
+            >
+              <Minus />
+            </Button>
+            <span className="min-w-8 text-center font-semibold tabular-nums">
+              {people}
+            </span>
+            <Button
+              variant="bare"
+              className="size-10 @md:size-8"
+              aria-label="More people"
+              onClick={() => setPeople((n) => n + 1)}
+            >
+              <Plus />
+            </Button>
+          </div>
+          <span className="text-ink-soft">people</span>
+        </div>
+        <output
+          aria-label="Estimated monthly cost"
+          className="whitespace-nowrap tabular-nums"
+        >
+          <strong className="text-lead">
+            US${people > 3 ? people * 10 : 0}
+          </strong>{" "}
+          / month
+        </output>
+      </div>
+      <p className="text-ink-soft mt-2">
+        {people > 3
+          ? "Organization · US$10 per person once a fourth joins"
+          : "Free covers up to 3 people"}{" "}
+        · agents and pending invites are free
+      </p>
+    </div>
+  );
+}
 export function Billing({ workspaceId }: { workspaceId: string }) {
   const [revision, refresh] = useState(0);
   const { data, error } = useResource("billing", billing, revision);
@@ -70,95 +124,49 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
       <h2 className="text-lead font-semibold">Plan</h2>
       {data?.enabled && (
         <Card className="divide-line-soft @container divide-y">
-          <div className="flex items-center justify-between gap-4 px-4 py-5">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="text-lead font-semibold">
-                  {data.organization ? "Organization" : "Free"}
-                </h3>
-                <Tag>Current plan</Tag>
-              </div>
-              <p className="text-ink-soft mt-1">
-                {data.organization
-                  ? "Agents and pending invites are free."
-                  : "Up to 3 people, including you."}
-              </p>
-            </div>
-            <div className="shrink-0 text-right">
-              {data.subscription ? (
-                <strong className="text-lead">
-                  US${data.members * 10} / month
-                </strong>
-              ) : (
-                !data.organization && (
-                  <div
-                    aria-hidden="true"
-                    className="mb-1 flex justify-end gap-1"
-                  >
-                    {[0, 1, 2].map((seat) => (
-                      <span
-                        key={seat}
-                        className={
-                          seat < data.members
-                            ? "bg-accent-tint text-accent grid size-6 place-items-center rounded-full"
-                            : "border-line size-6 rounded-full border border-dashed"
-                        }
-                      >
-                        {seat < data.members && (
-                          <UserRound className="size-3.5" />
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                )
-              )}
-              <p className="text-label text-ink-soft">
-                {data.members}
+          <div className="p-4 @md:p-5">
+            <p>
+              <strong className="font-semibold">
+                {data.organization ? "Organization" : "Free"}
+              </strong>
+              <span className="text-ink-soft">
+                {" "}
+                · {data.members}
                 {data.organization ? " people" : " of 3 people"}
-                {data.subscription && " × US$10"}
+              </span>
+            </p>
+            {data.subscription && (
+              <p className="mt-2">
+                US${data.members * 10} / month · US$10 per person
               </p>
-            </div>
-          </div>
-          {!data.organization && (
-            <div className="grid items-center gap-4 px-4 py-5 @md:grid-cols-[1fr_auto] @md:gap-8">
-              <div>
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                  <h3 className="font-semibold">Organization</h3>
-                  {data.ready ? (
-                    <Tag className="text-success bg-success-wash">Ready</Tag>
-                  ) : (
+            )}
+            {!data.organization && (
+              <>
+                <TeamEstimate />
+                {!session && (
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <Button
+                      variant="primary"
+                      className="h-10 @md:h-8"
+                      disabled={action.busy}
+                      onClick={() =>
+                        data.ready
+                          ? setInviting(true)
+                          : void action.run(() => openBilling("setup"))
+                      }
+                    >
+                      {data.ready ? "Invite people" : "Set up Organization"}
+                    </Button>
                     <span className="text-ink-soft">
-                      US$10 per person / month
+                      {data.ready
+                        ? "Billing starts when the fourth person joins."
+                        : "US$0 today"}
                     </span>
-                  )}
-                </div>
-                <p className="text-ink-soft mt-1 max-w-[52ch]">
-                  {data.ready ? "Payment method saved. " : "Add a card now. "}
-                  Billing starts when a fourth person joins. Four people cost
-                  US$40 a month. Agents and pending invites are free.
-                </p>
-              </div>
-              {!session && (
-                <div className="grid gap-1 text-center @md:justify-items-end">
-                  <Button
-                    variant="primary"
-                    className="h-10 @md:h-8"
-                    disabled={action.busy}
-                    onClick={() =>
-                      data.ready
-                        ? setInviting(true)
-                        : void action.run(() => openBilling("setup"))
-                    }
-                  >
-                    {data.ready ? "Invite people" : "Set up Organization"}
-                  </Button>
-                  {!data.ready && (
-                    <span className="text-label text-ink-soft">US$0 today</span>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
           {data.subscription && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-4">
               <strong className="font-medium">
@@ -180,23 +188,62 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
               )}
             </div>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div>
-              <h3 className="font-medium">Payment method</h3>
-              <p className="text-ink-soft">
-                {data.ready ? "Saved in Stripe" : "None saved"}
-              </p>
+          <div className="flex flex-col gap-1 px-4 py-2 @md:flex-row @md:flex-wrap @md:items-center @md:justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-x-2 @md:justify-start">
+              <span className="text-ink-soft">
+                {data.ready
+                  ? "Payment method saved"
+                  : "No payment method saved"}
+              </span>
+              {data.portal && (
+                <Button
+                  variant="bare"
+                  disabled={action.busy}
+                  onClick={() => void action.run(() => openBilling("portal"))}
+                >
+                  Manage in Stripe <ArrowUpRight aria-hidden="true" />
+                </Button>
+              )}
             </div>
-            {data.portal && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-ink-soft">Enterprise</span>
               <Button
-                variant={data.ready ? "default" : "bare"}
-                disabled={action.busy}
-                onClick={() => void action.run(() => openBilling("portal"))}
+                variant="bare"
+                onClick={() => setSales(!sales)}
+                aria-expanded={sales}
               >
-                Manage in Stripe <ArrowUpRight aria-hidden="true" />
+                Contact sales
               </Button>
-            )}
+            </div>
           </div>
+          {sales && (
+            <div className="grid gap-3 p-4">
+              <label>
+                What does your team need?
+                <Textarea
+                  className="block w-full border p-2"
+                  value={need}
+                  maxLength={3800}
+                  onChange={(e) => setNeed(e.target.value)}
+                />
+              </label>
+              <Button
+                disabled={action.busy || !need.trim()}
+                onClick={() =>
+                  void action.run(async () => {
+                    await request("feedback", z.null(), "POST", {
+                      message: "Enterprise inquiry: " + need,
+                    });
+                    setSales(false);
+                    setNeed("");
+                    setMessage("Enterprise inquiry received.");
+                  })
+                }
+              >
+                Send inquiry
+              </Button>
+            </div>
+          )}
         </Card>
       )}
       {message && <p role="status">{message}</p>}
@@ -215,45 +262,6 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
           refresh={() => refresh((v) => v + 1)}
         />
       )}
-      <Card className="px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-medium">Enterprise</h3>
-            <p className="text-ink-soft">Custom annual agreement</p>
-          </div>
-          {!sales && (
-            <Button onClick={() => setSales(true)}>Contact sales</Button>
-          )}
-        </div>
-        {sales && (
-          <div className="mt-4 grid gap-3">
-            <label>
-              What does your team need?
-              <Textarea
-                className="block w-full border p-2"
-                value={need}
-                maxLength={3800}
-                onChange={(e) => setNeed(e.target.value)}
-              />
-            </label>
-            <Button
-              disabled={action.busy || !need.trim()}
-              onClick={() =>
-                void action.run(async () => {
-                  await request("feedback", z.null(), "POST", {
-                    message: "Enterprise inquiry: " + need,
-                  });
-                  setSales(false);
-                  setNeed("");
-                  setMessage("Enterprise inquiry received.");
-                })
-              }
-            >
-              Send inquiry
-            </Button>
-          </div>
-        )}
-      </Card>
       {action.error && <p role="alert">{action.error}</p>}
     </section>
   );
