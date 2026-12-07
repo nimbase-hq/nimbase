@@ -1,3 +1,4 @@
+import { syncSeats, cancelWorkspaceBilling } from "./billing.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   blob,
@@ -110,8 +111,10 @@ export async function deleteAccount(tx: Db, uid: string) {
     if (!alone && !successor)
       throw new SkillError(409, "Make someone else an admin first");
     const hashes = await workspaceFiles(tx, id, alone ? undefined : uid);
-    if (alone) await tx.delete(workspace).where(eq(workspace.id, id));
-    else if (successor) {
+    if (alone) {
+      await cancelWorkspaceBilling(tx, id);
+      await tx.delete(workspace).where(eq(workspace.id, id));
+    } else if (successor) {
       await tx.execute(
         sql`delete from ${stackSkill} using ${stack},${skill} where ${stackSkill.stackId}=${stack.id} and ${stackSkill.skillId}=${skill.id} and ${stack.workspaceId}=${id} and ${stack.createdBy}=${uid} and not (${stackCreatorCanEdit})`,
       );
@@ -177,4 +180,5 @@ export async function deleteAccount(tx: Db, uid: string) {
     await discardUnused(tx, hashes);
   }
   await tx.delete(user).where(eq(user.id, uid));
+  await syncSeats(tx, current.workspaceId);
 }

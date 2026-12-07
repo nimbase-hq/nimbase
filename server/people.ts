@@ -1,3 +1,10 @@
+import {
+  billingEnabled,
+  manualOrganization,
+  billingRecord,
+  memberCount,
+  syncSeats,
+} from "./billing.js";
 import { and, eq, inArray, sql, max, desc, gt } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -20,6 +27,29 @@ import {
   membership,
   invite,
 } from "./db/schema.js";
+export async function checkWorkspaceCapacity(
+  tx: Db,
+  workspaceId: string,
+  joiningEmail?: string,
+) {
+  if (!billingEnabled() || manualOrganization(workspaceId)) return;
+  if ((await billingRecord(tx, workspaceId))?.method) return;
+  const members = await memberCount(tx, workspaceId);
+  const additional = joiningEmail
+    ? 1
+    : await tx.$count(
+        invite,
+        and(
+          eq(invite.workspaceId, workspaceId),
+          gt(invite.expiresAt, new Date()),
+        ),
+      );
+  if (members + additional > 3)
+    throw new SkillError(
+      409,
+      "Free includes 3 people. An admin can set up Organization for US$10 per joined member per month in Settings.",
+    );
+}
 export async function disconnect(tx: Db, uid: string, name?: string) {
   const clients = await tx
     .delete(agentConnection)
@@ -196,6 +226,7 @@ export async function changeMember(
         ),
       );
     await tx.delete(membership).where(eq(membership.userId, uid));
+    await syncSeats(tx, workspaceId);
   }
 }
 export const email = z.string().trim().toLowerCase().pipe(z.email());
@@ -263,6 +294,7 @@ export async function deliver(
         gt(invite.expiresAt, new Date()),
       ),
     );
+    await checkWorkspaceCapacity(tx, workspaceId);
     if (pending > 100)
       throw new SkillError(400, "Use at most 100 pending invites.");
     const [by] = await tx

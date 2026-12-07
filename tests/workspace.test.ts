@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { app, connection, db, person } from "./app.js";
 import {
@@ -247,4 +247,31 @@ test("usage reflects visible skills and role in each window", async () => {
   expect(await member.call("get_usage", { days: 7 })).toBe(
     "0 uses in 7 days · 0 of 1 skills used\nMost used:\nNone.\nNot used in this window:\noutline\nBy agent:\nNone.",
   );
+});
+
+test("hosted workspace plans reserve invite seats and apply organization capacity", async () => {
+  const owner = await person("Rin", "rin@plans.example");
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Willow" })
+  ).json();
+  const invitePeople = (emails: string[]) =>
+    owner.request("invites", "POST", { emails });
+  const two = ["a", "b"].map((name) => name + "@plans.example");
+  vi.stubEnv("NIMBASE_HOSTED_PLANS", "1");
+  try {
+    expect((await invitePeople(two)).ok).toBe(true);
+    expect((await invitePeople([two[0]])).ok).toBe(true);
+    expect((await invitePeople(["six@plans.example"])).status).toBe(409);
+    vi.stubEnv("NIMBASE_ORGANIZATION_WORKSPACES", ws.id);
+    expect((await invitePeople(["six@plans.example"])).ok).toBe(true);
+    expect(
+      (
+        await invitePeople(
+          ["e", "f", "g", "h", "i"].map((name) => name + "@plans.example"),
+        )
+      ).ok,
+    ).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

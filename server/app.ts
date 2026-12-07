@@ -1,7 +1,20 @@
 import {
+  billingEnabled,
+  manualOrganization,
+  billingRecord,
+  memberCount,
+  startBilling,
+  subscriptionDetails,
+  confirmSetup,
+  billingWebhook,
+  syncSeats,
+  cancelWorkspaceBilling,
+} from "./billing.js";
+import {
   agents,
   disconnect,
   memberContext,
+  checkWorkspaceCapacity,
   directory,
   inviteList,
   inviteInput,
@@ -152,6 +165,14 @@ export function createApp(
     });
   const smallBody = limitBody(64 * 1024);
   const largeBody = limitBody(4 * 1024 * 1024);
+  app.post("/api/stripe/webhook", smallBody, async (c) => {
+    await billingWebhook(
+      db,
+      await c.req.text(),
+      c.req.header("stripe-signature") ?? "",
+    );
+    return c.body(null, 204);
+  });
   app.use("/api/stacks/:name/repos", async (c, next) =>
     env.GITHUB_APP_ID ? next() : c.notFound(),
   );
@@ -466,6 +487,64 @@ export function createApp(
     if (!uid) return c.json({ message: "Sign in first." }, 401);
     c.set("userId", uid);
     await next();
+  });
+  app.get("/api/billing", async (c) =>
+    c.json(
+      await db.transaction(async (tx) => {
+        const { workspaceId: id } = await memberContext(
+          tx,
+          c.get("userId"),
+          true,
+        );
+        const subscription = billingEnabled()
+          ? await subscriptionDetails(tx, id)
+          : null;
+        const row = await billingRecord(tx, id);
+        return {
+          subscription,
+          enabled: billingEnabled(),
+          members: await memberCount(tx, id),
+          organization: manualOrganization(id) || !!row?.subscription,
+          ready: !!row?.method,
+          portal: !!row,
+        };
+      }),
+    ),
+  );
+  for (const mode of ["setup", "portal"] as const)
+    app.post("/api/billing/" + mode, async (c) =>
+      c.json(
+        await db.transaction(async (tx) => {
+          const { workspaceId: id } = await memberContext(
+            tx,
+            c.get("userId"),
+            true,
+          );
+          const url = await startBilling(tx, id, mode === "portal");
+          return {
+            url,
+            session:
+              mode === "setup"
+                ? (await billingRecord(tx, id))?.setupSession
+                : null,
+          };
+        }),
+      ),
+    );
+  app.post("/api/billing/confirm", async (c) => {
+    const { session } = await body(
+      c,
+      z.object({ session: z.string().startsWith("cs_") }),
+    );
+    await db.transaction(async (tx) => {
+      const { workspaceId: id } = await memberContext(
+        tx,
+        c.get("userId"),
+        true,
+      );
+      await confirmSetup(tx, id, session);
+    });
+    return c.body(null, 204);
   });
   app.get("/api/agents", async (c) => {
     return c.json(await agents(db, c.get("userId")));
@@ -997,8 +1076,8 @@ export function createApp(
       await db.transaction(async (tx) => {
         const uid = c.get("userId"),
           token = c.req.param("token");
-        await tx
-          .select({ id: user.id })
+        const [joiningUser] = await tx
+          .select({ email: user.email })
           .from(user)
           .where(eq(user.id, uid))
           .for("update");
@@ -1033,6 +1112,7 @@ export function createApp(
           .where(eq(membership.userId, uid));
         if (member?.workspaceId === dest.id)
           return api.workspace.parse({ ...dest, role: member.role });
+        await checkWorkspaceCapacity(tx, dest.id, joiningUser.email);
         if (member) {
           const [old] = await tx
             .select()
@@ -1059,11 +1139,13 @@ export function createApp(
               "You already belong to " + old.name + ".",
             );
           await disconnect(tx, uid);
+          await cancelWorkspaceBilling(tx, old.id);
           await tx.delete(workspace).where(eq(workspace.id, old.id));
         }
         await tx
           .insert(membership)
           .values({ workspaceId: dest.id, userId: uid, role: "member" });
+        await syncSeats(tx, dest.id);
         return api.workspace.parse({ ...dest, role: "member" });
       }),
     ),
@@ -1122,6 +1204,11 @@ export function createApp(
         const offer = await domainOffer(tx, uid);
         if (!offer || offer.id !== id)
           throw new SkillError(403, "Workspace unavailable.");
+        const [joiningUser] = await tx
+          .select({ email: user.email })
+          .from(user)
+          .where(eq(user.id, uid));
+        await checkWorkspaceCapacity(tx, id, joiningUser.email);
         const [joined] = await tx
           .insert(membership)
           .values({ workspaceId: id, userId: uid, role: "member" })
@@ -1129,6 +1216,7 @@ export function createApp(
           .returning();
         if (!joined)
           throw new SkillError(409, "You already belong to a workspace.");
+        await syncSeats(tx, id);
         return { ...offer, role: joined.role };
       }),
     );
@@ -1170,6 +1258,13 @@ export function createApp(
     const { name } = await body(c, z.object({ name: z.string() }));
     await db.transaction(async (tx) => {
       const m = await memberContext(tx, c.get("userId"), true);
+      const [target] = await tx
+        .select()
+        .from(workspace)
+        .where(eq(workspace.id, m.workspaceId));
+      if (target.name !== name)
+        throw new SkillError(400, "Workspace name does not match.");
+      await cancelWorkspaceBilling(tx, m.workspaceId);
       const hashes = await workspaceFiles(tx, m.workspaceId);
       const removed = await tx
         .delete(workspace)

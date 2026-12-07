@@ -87,6 +87,13 @@ const workspaceRef = () =>
   text("workspace_id")
     .notNull()
     .references(() => workspace.id, { onDelete: "cascade" });
+export const workspaceBilling = pgTable("workspace_billing", {
+  workspaceId: workspaceRef().primaryKey(),
+  customer: text().notNull().unique(),
+  method: text(),
+  subscription: text().unique(),
+  setupSession: text("setup_session"),
+});
 export const invite = pgTable(
   "invite",
   {

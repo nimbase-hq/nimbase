@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { openBilling } from "./billing";
 import { inviteResult } from "../../shared/skills";
 import { request } from "../lib/api";
 import { useAction } from "../lib/action";
@@ -42,6 +43,7 @@ export function Invite({
 }) {
   const [emails, setEmails] = useState("");
   const [sent, setSent] = useState(false);
+  const upgrade = useAction();
   const action = useAction();
   function send() {
     return action.run(async () => {
@@ -60,6 +62,26 @@ export function Invite({
           <p role="alert" className="text-danger">
             {action.error}
           </p>
+        )}
+        {action.error?.includes("Free includes 3 people") && (
+          <div className="grid gap-3">
+            <p>
+              $0 due today. When the fourth person joins, Organization starts at
+              US$40/month for four members. Each additional joined member adds
+              US$10/month.
+            </p>
+            <Button
+              disabled={upgrade.busy}
+              onClick={() =>
+                void upgrade.run(async () => {
+                  await openBilling("setup", emails);
+                })
+              }
+            >
+              Continue to Stripe
+            </Button>
+            {upgrade.error && <p role="alert">{upgrade.error}</p>}
+          </div>
         )}
         <DialogFooter>
           <Button onClick={close}>Cancel</Button>

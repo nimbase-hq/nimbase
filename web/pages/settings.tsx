@@ -1,3 +1,4 @@
+import { Billing } from "../components/billing";
 import { type ReactNode, useContext, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { z } from "zod";
@@ -128,6 +129,7 @@ export function Settings() {
     <>
       <PageHeader>Settings</PageHeader>
       <div className="grid max-w-200 gap-8 p-6">
+        {ws.role === "admin" && <Billing workspaceId={ws.id} />}
         <section className="grid gap-3">
           <h2 className="text-lead font-semibold">Account</h2>
           <Card>
