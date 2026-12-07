@@ -353,6 +353,7 @@ export function Usage() {
         actions={
           <Select
             aria-label="Time window"
+            className="h-8"
             value={days}
             onChange={setDays}
             options={["7", "30", "90"].map((value) => ({

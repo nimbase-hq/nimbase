@@ -6,7 +6,6 @@ import { useState, useEffect } from "react";
 import { z } from "zod";
 import { request, useResource } from "../lib/api";
 import { Button } from "./ui/button";
-import { Textarea } from "./ui/textarea";
 import { Card } from "./ui/card";
 import { useAction } from "../lib/action";
 import { inviteResult } from "../../shared/skills";
@@ -84,8 +83,6 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
     "billing_session",
   );
   const [inviting, setInviting] = useState(false);
-  const [sales, setSales] = useState(false);
-  const [need, setNeed] = useState("");
   useEffect(() => {
     if (!session) return;
     let current = true;
@@ -207,43 +204,11 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-ink-soft">Enterprise</span>
-              <Button
-                variant="bare"
-                onClick={() => setSales(!sales)}
-                aria-expanded={sales}
-              >
-                Contact sales
+              <Button variant="bare" asChild>
+                <a href="mailto:nimbase.ai@gmail.com">Contact sales</a>
               </Button>
             </div>
           </div>
-          {sales && (
-            <div className="grid gap-3 p-4">
-              <label>
-                What does your team need?
-                <Textarea
-                  className="block w-full border p-2"
-                  value={need}
-                  maxLength={3800}
-                  onChange={(e) => setNeed(e.target.value)}
-                />
-              </label>
-              <Button
-                disabled={action.busy || !need.trim()}
-                onClick={() =>
-                  void action.run(async () => {
-                    await request("feedback", z.null(), "POST", {
-                      message: "Enterprise inquiry: " + need,
-                    });
-                    setSales(false);
-                    setNeed("");
-                    setMessage("Enterprise inquiry received.");
-                  })
-                }
-              >
-                Send inquiry
-              </Button>
-            </div>
-          )}
         </Card>
       )}
       {message && <p role="status">{message}</p>}

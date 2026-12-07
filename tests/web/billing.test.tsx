@@ -34,8 +34,7 @@ test("estimating a larger or smaller team preserves the actual plan and seats", 
   expect(less.hasAttribute("disabled")).toBe(true);
   expect(screen.getByText(/2 of 3 people/)).toBeTruthy();
   expect(fetch).toHaveBeenCalledTimes(1);
-  await user.click(screen.getByRole("button", { name: "Contact sales" }));
   expect(
-    screen.getByRole("textbox", { name: "What does your team need?" }),
-  ).toBeTruthy();
+    screen.getByRole("link", { name: "Contact sales" }).getAttribute("href"),
+  ).toBe("mailto:nimbase.ai@gmail.com");
 });
