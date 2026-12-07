@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { openBilling } from "./billing";
+import { openBilling } from "../lib/billing";
 import { inviteResult } from "../../shared/skills";
 import { request } from "../lib/api";
 import { useAction } from "../lib/action";
