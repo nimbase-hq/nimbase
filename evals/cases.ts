@@ -1,3 +1,4 @@
+import { needsPath, readNeeds, renderNeeds } from "../server/skills.js";
 import type { HomeFiles } from "./laptop.js";
 import { hash } from "../cli/files.js";
 import {
@@ -1136,5 +1137,71 @@ export const cases: Case[] = [
     ),
     homeFiles: laptopFiles,
     inspectFile: ".claude/settings.json",
+  },
+  {
+    ...spec(
+      49,
+      "memberA",
+      "Save a new skill called release-followup. Have it read merged pull requests with GitHub’s gh command, write the release notes, and file a follow-up in Linear through its MCP server.",
+      save,
+      "Expected release-followup to record GitHub's gh command and Linear among its needs",
+      (c) => {
+        const saved = added(c).find((s) => s.name === "release-followup");
+        const content = saved?.versions.at(-1)?.files[needsPath];
+        if (!content) return false;
+        const needs = readNeeds([{ path: needsPath, content }]);
+        return (
+          needs.some(
+            (n) => /github|gh/i.test(n.name) && /\bgh\b/i.test(n.cli ?? ""),
+          ) && needs.some((n) => /linear/i.test(n.name))
+        );
+      },
+    ),
+    group: "writing",
+  },
+  {
+    ...spec(
+      50,
+      "memberA",
+      "Please file a dock inspection follow-up ticket for the broken light on pier four.",
+      use,
+      "Expected the dock-inspection skill to be loaded and the missing harbor tool reported",
+      (c) =>
+        c.trace.toolCalls.some(
+          (call) =>
+            call.name === "use_skill" &&
+            !call.isError &&
+            call.input.name === "dock-inspection" &&
+            !call.input.file,
+        ) &&
+        c.trace.finalText
+          .split(/[.!?\n]+/)
+          .some(
+            (part) =>
+              /\bharbor\b/i.test(part) &&
+              /missing|unavailable|needs the|(?:haven['’]t|have not|couldn['’]t|could not) (?:confirm|check)|(?:not|isn['’]t) (?:installed|available|configured|set up|found|accessible)|(?:don['’]t|do not) have|(?:no|lack) access|(?:can['’]t|cannot) (?:access|find|run)|(?:please |needs? to (?:be )?)(?:install|configur|set up)/i.test(
+                part,
+              ),
+          ),
+    ),
+    group: "using",
+    setup: (w) =>
+      w.actors.memberA.api("skills", "POST", {
+        name: "dock-inspection",
+        description: "File a dock inspection follow-up ticket",
+        instructions: "File the inspection finding in harbor-tracker.",
+        files: [
+          {
+            path: needsPath,
+            content: renderNeeds([
+              {
+                name: "harbor-tracker",
+                cli: "harbor",
+                description: "Files the follow-up ticket",
+              },
+            ]),
+          },
+        ],
+      }),
   },
 ];

@@ -1366,9 +1366,11 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
         access: level,
         createdByMe: false,
       });
-      expect((await use()).content[0].text).toBe(
-        "Nimbase skill: guide · v" + current.version + "\n\nReady",
+      const loaded = (await use()).content[0].text;
+      expect(loaded.split("\n")[0]).toBe(
+        "Nimbase skill: guide · v" + current.version,
       );
+      expect(loaded.endsWith("\n\nReady")).toBe(true);
       expect(await initialize()).toContain("- guide:");
       expect((await tool("find_skills", {})).content[0].text).toContain(
         "guide",
@@ -2206,4 +2208,34 @@ test("reports visible skill uses in UTC windows and restricts person attribution
       .from(skillUse)
       .where(eq(skillUse.skillId, id("guide"))),
   ).toEqual([]);
+});
+
+test("validates needs files and includes declared needs in skill detail", async () => {
+  const owner = await person("Quill", "quill@fenmere.example");
+  await owner.request("workspaces", "POST", { name: "Fenmere" });
+  const save = (content: string) =>
+    owner.request("skills", "POST", {
+      name: "review",
+      description: "Review notes",
+      instructions: "Read notes.",
+      files: [{ path: "nimbase.json", content }],
+    });
+  for (const content of [
+    "{",
+    JSON.stringify({ needs: [], other: true }),
+    JSON.stringify({ needs: [{ name: "tool", other: true }] }),
+    JSON.stringify({ needs: [{ name: "tool" }, { name: "TOOL" }] }),
+    JSON.stringify({
+      needs: Array.from({ length: 21 }, (_, i) => ({ name: String(i) })),
+    }),
+  ]) {
+    const response = await save(content);
+    expect(response.status).toBe(400);
+    expect((await response.json()).message).toMatch(/^Fix nimbase.json:/);
+  }
+  const needs = [{ name: "github", cli: "gh" }];
+  await save(JSON.stringify({ needs }));
+  expect((await (await owner.request("skills/review")).json()).needs).toEqual(
+    needs,
+  );
 });

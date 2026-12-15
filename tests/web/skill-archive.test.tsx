@@ -81,3 +81,79 @@ test("bounds archive expansion", async () => {
     archive({ huge: new Uint8Array(16 * 1048576 + 1) }),
   ).rejects.toThrow("16 MB");
 });
+
+test.each(["", "bundle/"])(
+  "imports declared plugin skills and their inherited needs at %s",
+  async (prefix) => {
+    const files = {
+      ".codex-plugin/plugin.json": strToU8(
+        JSON.stringify({ skills: "pack", mcpServers: "./config/tools.json" }),
+      ),
+      ".mcp.json": strToU8("{"),
+      "config/tools.json": strToU8(
+        JSON.stringify({
+          mcpServers: {
+            ledger: {
+              command: "ledger",
+              args: ["serve"],
+              env: { TOKEN: "private" },
+            },
+          },
+        }),
+      ),
+      "pack/notes/SKILL.md": doc("notes"),
+      "pack/notes/own/SKILL.md": doc("own"),
+      "pack/notes/own/nimbase.json": strToU8('{"needs":[]}'),
+      "pack/review/SKILL.md": doc("review"),
+      "pack/review/agents/openai.yaml": strToU8(
+        "dependencies: {tools: [{type: mcp, value: tracker}]}",
+      ),
+      "outside/SKILL.md": doc("outside"),
+    };
+    const rows = await archive(
+      Object.fromEntries(
+        Object.entries(files).map(([path, data]) => [prefix + path, data]),
+      ),
+    );
+    expect(rows.map((r) => [r.name, r.status])).toEqual([
+      ["notes", "New"],
+      ["own", "New"],
+      ["review", "New"],
+    ]);
+    const config = rows.map(
+      (row) => row.files.find((f) => f.path === "nimbase.json")?.content,
+    );
+    expect(JSON.parse(config[0]!)).toEqual({
+      needs: [{ name: "ledger", mcp: "ledger serve" }],
+    });
+    expect(config.slice(1)).toEqual(['{"needs":[]}', undefined]);
+  },
+);
+
+test("marketplace ZIP skills inherit servers from their own plugin", async () => {
+  const files: Record<string, Uint8Array> = {
+    "marketplace.json": strToU8(
+      JSON.stringify({
+        plugins: ["one", "two"].map((name) => ({ name, source: "./" + name })),
+      }),
+    ),
+  };
+  for (const name of ["one", "two", "unlisted"]) {
+    files[name + "/plugin.json"] = strToU8("{}");
+    files[name + "/mcp.json"] = strToU8(
+      JSON.stringify({ mcpServers: { tracker: { command: name } } }),
+    );
+    files[name + "/skills/" + name + "/SKILL.md"] = doc(name);
+  }
+  const rows = await archive(files);
+  expect(
+    rows.map((row) => [
+      row.name,
+      JSON.parse(row.files.find((f) => f.path === "nimbase.json")!.content)
+        .needs,
+    ]),
+  ).toEqual([
+    ["one", [{ name: "tracker", mcp: "one" }]],
+    ["two", [{ name: "tracker", mcp: "two" }]],
+  ]);
+});

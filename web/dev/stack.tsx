@@ -1,4 +1,5 @@
 import { SkillsTable } from "./skills";
+import { Needs } from "../components/needs";
 import { Details } from "./skill";
 import { PreviewShell } from "./preview-shell";
 import { Breadcrumb } from "../components/ui/breadcrumb";
@@ -22,7 +23,28 @@ export default function Stack() {
           <div className="min-w-0 flex-1">
             <SkillsTable stack />
           </div>
-          <Details />
+          <Details>
+            <Needs
+              needs={[
+                {
+                  name: "github",
+                  cli: "gh",
+                  usedBy: [
+                    "code-review",
+                    "pr-description",
+                    "release-checklist",
+                  ],
+                },
+                {
+                  name: "linear",
+                  mcp: "https://mcp.linear.app/mcp",
+                  cli: "linear",
+                  usedBy: ["pr-description", "release-checklist"],
+                },
+                { name: "figma", usedBy: ["onboarding-guide"] },
+              ]}
+            />
+          </Details>
         </div>
       </section>
     </PreviewShell>

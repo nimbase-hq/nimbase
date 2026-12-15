@@ -1,3 +1,4 @@
+import { Needs } from "../components/needs";
 import { type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { PreviewShell } from "./preview-shell";
@@ -7,9 +8,10 @@ import { Button } from "../components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsPanel } from "../components/ui/tabs";
 import { Card } from "../components/ui/card";
 import { ListRow } from "../components/ui/list-row";
-export function Details() {
+export function Details({ children }: { children?: ReactNode }) {
   return (
     <aside className="w-75 space-y-6">
+      {children}
       <section>
         <h2 className="text-caption text-ink-faint font-medium">Shared with</h2>
         {access.map(([name, level]) => (
@@ -126,7 +128,24 @@ export default function Skill() {
             </p>
           </article>
         </Card>
-        <Details />
+        <Details>
+          <Needs
+            needs={[
+              {
+                name: "linear",
+                description: "Reads and updates issues",
+                mcp: "https://mcp.linear.app/mcp",
+                cli: "linear",
+              },
+              {
+                name: "github",
+                description: "Opens the release pull request",
+                cli: "gh",
+              },
+              { name: "figma" },
+            ]}
+          />
+        </Details>
       </div>
     </SkillPage>
   );

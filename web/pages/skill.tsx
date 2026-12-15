@@ -1,3 +1,4 @@
+import { Needs } from "../components/needs";
 import { SkillUsage } from "./usage";
 import { Tag } from "../components/ui/tag";
 import { GitHubMark } from "../components/ui/github-mark";
@@ -143,9 +144,10 @@ function Detail({ name }: { name: string }) {
               <TabsPanel value="Files" className="py-5">
                 <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
                   <Files data={data} />
-                  <aside className="lg:w-72">
+                  <aside className="min-w-0 lg:w-72 [&>section]:mb-6">
+                    <Needs needs={data.needs} />
                     {(data.source || data.origin) && (
-                      <section className="mb-6 grid justify-items-start gap-2">
+                      <section className="grid justify-items-start gap-2">
                         <h2 className="text-caption text-ink-faint">
                           {data.source ? "Lives in" : "Imported from"}
                         </h2>

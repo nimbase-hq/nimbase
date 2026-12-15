@@ -2,7 +2,7 @@ import { unzipSync, strFromU8 } from "fflate";
 import { gzipTar } from "./tar.js";
 import { generateKeyPairSync, verify, createHmac } from "node:crypto";
 import { expect, test } from "vitest";
-import { app, auth, db, person } from "./app.js";
+import { app, auth, connector, db, person } from "./app.js";
 import { createApp } from "../server/app.js";
 import { env } from "../server/env.js";
 import { eq } from "drizzle-orm";
@@ -509,6 +509,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       skills: "pack",
       version: "2.1.0",
     });
+    manifest(".mcp.json", { mcpServers: { tracker: { command: "track" } } });
     const group = await (
       await owner.request("teams", "POST", { name: "Reviewers" })
     ).json();
@@ -518,6 +519,11 @@ test("verifies installations, imports and reconciles skills through signed pushe
     const plugin = await choose("", "chosen", [
       { kind: "team", subjectId: group.id },
     ]);
+    expect(
+      (await (await owner.request("skills/packed")).json()).files.map(
+        (f: { path: string }) => f.path,
+      ),
+    ).not.toContain("nimbase.json");
     expect((await stackDetail("chosen")).origin.version).toBe("2.1.0");
     expect((await (await member.request("stacks/chosen")).json()).on).toBe(
       false,
@@ -1191,4 +1197,117 @@ test("reconciles a plugin stack against its imported versions", async () => {
     (await (await owner.request("skills/leaf/versions/2")).json()).files[0]
       .content,
   ).toContain("Local");
+});
+
+test("plugin imports copy only usable MCP server endpoints into skills without needs", async () => {
+  const owner = await person("Finch", "finch@bundle.example");
+  await owner.request("workspaces", "POST", { name: "Hollow" });
+  const own = '{ "needs": [] }';
+  let broken = false;
+  let reference = false;
+  const extra = { inline: { command: "inline" }, remote: { url: "wrong" } };
+  const server = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+          [
+            "root/plugin.json",
+            JSON.stringify({
+              mcpServers: broken
+                ? undefined
+                : reference
+                  ? "./config/servers.json"
+                  : extra,
+            }),
+          ],
+          [
+            "root/.mcp.json",
+            broken
+              ? "{"
+              : JSON.stringify({
+                  mcpServers: {
+                    remote: {
+                      url: "https://relay.example/mcp",
+                      headers: { token: "private-header" },
+                    },
+                    local: {
+                      command: "relay",
+                      args: ["serve", "--stdio"],
+                      env: { TOKEN: "private-env" },
+                    },
+                    empty: { env: { TOKEN: "private-env" } },
+                  },
+                }),
+          ],
+          [
+            "root/mcp.json",
+            JSON.stringify({
+              mcpServers: broken
+                ? {}
+                : {
+                    local: { command: "wrong" },
+                    secondary: { command: "secondary" },
+                  },
+            }),
+          ],
+          ["root/config/servers.json", JSON.stringify({ mcpServers: extra })],
+          ...["tally", "own", "copy"].map((name): [string, string] => [
+            "root/skills/" + name + "/SKILL.md",
+            "---\nname: " +
+              name +
+              "\ndescription: Count notes\n---\nRead notes.",
+          ]),
+          ["root/skills/own/nimbase.json", own],
+        ]),
+      ),
+  );
+  const call = await connector(owner.cookie, server);
+  const url = "hollow/tools";
+  const needs = [
+    { name: "remote", mcp: "https://relay.example/mcp" },
+    { name: "local", mcp: "relay serve --stdio" },
+    { name: "secondary", mcp: "secondary" },
+    { name: "inline", mcp: "inline" },
+  ];
+  const importSkills = (names: string[]) =>
+    server.request("/api/imports/github", {
+      method: "POST",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ url, names }),
+    });
+  await importSkills(["tally", "own"]);
+  expect(
+    JSON.parse(
+      await call("use_skill", { name: "tally", file: "nimbase.json" }),
+    ),
+  ).toEqual({ needs });
+  expect(await call("use_skill", { name: "tally" })).toContain(
+    "relay serve --stdio",
+  );
+  expect(await call("use_skill", { name: "own", file: "nimbase.json" })).toBe(
+    own,
+  );
+  reference = true;
+  await importSkills(["copy"]);
+  expect(
+    JSON.parse(await call("use_skill", { name: "copy", file: "nimbase.json" })),
+  ).toEqual({ needs });
+  broken = true;
+  const other = await person("Fern", "fern@bundle.example");
+  await other.request("workspaces", "POST", { name: "Reeds" });
+  const imported = await server.request("/api/imports/github", {
+    method: "POST",
+    headers: { cookie: other.cookie, "content-type": "application/json" },
+    body: JSON.stringify({ url, names: ["tally"] }),
+  });
+  expect(await imported.json()).toMatchObject({ imported: ["tally"] });
+  expect(
+    await (
+      await connector(other.cookie, server)
+    )("use_skill", { name: "tally" }),
+  ).not.toContain("Needs, check");
 });

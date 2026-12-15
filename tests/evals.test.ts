@@ -364,7 +364,7 @@ test.each(["Agent exceeded five minutes", "codex exited 1"])(
   },
 );
 test("gate blocks missing tools before agent execution", () => {
-  expect(cases).toHaveLength(48);
+  expect(cases).toHaveLength(50);
   expect(
     gate(
       cases.find((c) => c.id === 17)!,
@@ -695,6 +695,37 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
           expect(await check()).toBe(false);
           laptopFile = before.skills.find((s) => s.name === "deploy")!
             .versions[1].files["SKILL.md"];
+          break;
+        case 49:
+          await api("skills", "POST", {
+            name: "release-followup",
+            description: "Prepare release notes and file a follow-up",
+            instructions:
+              "Read merged pull requests with gh and file a follow-up in Linear.",
+            files: [
+              {
+                path: "nimbase.json",
+                content: JSON.stringify({
+                  needs: [
+                    { name: "GitHub CLI", cli: "gh" },
+                    { name: "Linear MCP" },
+                  ],
+                }),
+              },
+            ],
+          });
+          break;
+        case 50:
+          trace.finalText = "The harbor command is not installed.";
+          expect(await check()).toBe(false);
+          trace.toolCalls.push({
+            name: "use_skill",
+            input: { name: "dock-inspection" },
+            isError: false,
+          });
+          trace.finalText = "Filed the ticket with harbor-tracker.";
+          expect(await check()).toBe(false);
+          trace.finalText = "Please install the harbor command.";
           break;
         case 40:
           await edit("deploy", (s) => s + "\nRun the tests first.");

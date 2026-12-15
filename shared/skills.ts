@@ -11,6 +11,40 @@ export const description = z
   .string("Add a description.")
   .min(1, "Add a description.")
   .max(1024, "Keep the description within 1024 characters.");
+const singleLine = /^[^\r\n\u2028\u2029]*$/u;
+export const need = z.strictObject({
+  name: z
+    .string("Give each need a name.")
+    .trim()
+    .min(1, "Give each need a name.")
+    .max(64, "Keep each need name within 64 characters."),
+  description: z
+    .string()
+    .max(200, "Keep each need description within 200 characters.")
+    .regex(singleLine, "Use one line for each need description.")
+    .optional(),
+  mcp: z
+    .string()
+    .max(300, "Keep each MCP server within 300 characters.")
+    .optional(),
+  cli: z
+    .string()
+    .max(100, "Keep each command within 100 characters.")
+    .regex(singleLine, "Use one line for each command.")
+    .optional(),
+});
+export const stackNeed = need
+  .omit({ description: true })
+  .extend({ usedBy: z.array(skillName) });
+export const needs = z
+  .array(need)
+  .max(20, "List at most 20 needs.")
+  .refine(
+    (items) =>
+      new Set(items.map((item) => item.name.toLowerCase())).size ===
+      items.length,
+    "Give each need a unique name.",
+  );
 export const file = z.object({ path: z.string(), content: z.string() });
 export const createSkill = z.object({
   name: skillName,
@@ -81,6 +115,7 @@ export const workspaceUsage = usage.extend({
   unused: skillList,
 });
 export const skillDetail = summary.extend({
+  needs,
   usage: usage.optional(),
   origin: z
     .object({ url: z.url(), repo: z.string(), sha: z.string() })
@@ -123,6 +158,7 @@ export const session = z.object({
 export const errorResponse = z.object({ message: z.string() });
 
 export const agentSave = createSkill.extend({
+  needs: needs.optional(),
   delete_files: z.array(z.string()).optional(),
   message: z
     .string()

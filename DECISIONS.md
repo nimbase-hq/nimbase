@@ -7,6 +7,10 @@ Where the product and the infrastructure stand.
 - Nimbase is a registry for a team's agent skills.
 - The skill is the unit. A stack is an ordered list of skills.
 - Skills only. No commands, hooks or subagents.
+- A skill can list the tools it needs, each met by an MCP server, a command or either. The list lives in `nimbase.json` beside `SKILL.md`, so it is versioned with the skill.
+- Without that file, a skill's needs are the MCP servers its `agents/openai.yaml` declares.
+- A stack's needs are those of its skills, merged by name.
+- The skill and stack pages show needs. Nimbase does not check or install them.
 - Each skill lives in Nimbase or in a connected GitHub repo.
 - It works with coding agents and AI chat apps: Claude Code, Claude, ChatGPT, Codex, Cursor and any other MCP client.
 - A web app to browse, create, edit, share and see history.
@@ -20,6 +24,7 @@ Where the product and the infrastructure stand.
 - Members can import private, editable skills from public GitHub folders or zip files. A zip can hold many skills, with each chosen before import.
 - Public GitHub imports record the source folder and commit and update only when an editor asks.
 - A plugin link imports only its declared skills. A marketplace link lets you pick one plugin.
+- An imported plugin's MCP servers become the needs of its skills that list none. Their `env` and `headers` are never copied. Connected repos are left as they are.
 - A stack imported from GitHub remembers its source and version.
 - An editor can check for updates. Updating never deletes a skill or replaces one edited in Nimbase unless asked.
 - Workspace admins connect repositories through a GitHub App installation.
@@ -66,6 +71,9 @@ Where the product and the infrastructure stand.
 - The guide has nine topics, loaded one at a time: the core, building a stack, writing skills, sharing, importing, reviewing, local files, onboarding and an example PR description.
 - The connector's opening instructions tell an agent to look for a skill before it starts a task, name the skills the person can use, and name the stacks that are off for them.
 - Results and errors say the next step, because agents often skip the guide.
+- `use_skill` lists a skill's needs before its instructions and tells the agent to check them first.
+- `use_skill` says what changed since that person's agent last used the skill, newest three versions first.
+- `save_skill` takes the needs list. After saving it notes a short description, instructions over 500 lines, MCP tools mentioned without needs, and up to two similar skills the person can see. Notes never block a save.
 - Every call carries the agent's name, so each change shows who made it.
 - One plugin serves Claude Code, Cursor and Codex. It adds the connector and one built-in skill.
 - Claude gets a link that opens its connector form filled in.
@@ -117,7 +125,7 @@ Where the product and the infrastructure stand.
 
 ## Evals
 
-- `pnpm evals` runs 48 use cases against Claude Code on Sonnet 5.5 and Codex on Sol 6.1, headless, on the person's own subscriptions.
+- `pnpm evals` runs 50 use cases against Claude Code on Sonnet 5.5 and Codex on Sol 6.1, headless, on the person's own subscriptions.
 - Each case gets a fresh local server with a seeded, fictional workspace, and one prompt that never names a tool.
 - A case passes on the database state and the agent's tool calls afterwards, plus the sealed laptop file when specified.
 - `--repeat` reruns each case, so one that passes only some of the time shows as flaky.

@@ -8,8 +8,26 @@ import {
   team,
   user,
 } from "../db/schema.js";
-import type { Db } from "../skills.js";
-
+import type { Db, readNeeds } from "../skills.js";
+export function needLines(
+  needs: (ReturnType<typeof readNeeds>[number] & { usedBy?: string[] })[],
+) {
+  return needs.map(({ name, description, mcp, cli, usedBy }) => {
+    const options = [
+      mcp && "MCP server: " + mcp,
+      cli && "the " + cli + " command",
+    ]
+      .filter(Boolean)
+      .join(", or ");
+    return (
+      "- " +
+      name +
+      (options ? ": " + options : "") +
+      (description ? ". " + description : "") +
+      (usedBy ? ". Used by " + usedBy.join(", ") : "")
+    ).replace(/[\r\n\u2028\u2029]+/gu, " ");
+  });
+}
 export async function sharing(
   db: Db,
   resource: typeof skill | typeof stack,

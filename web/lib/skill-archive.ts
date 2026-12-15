@@ -1,3 +1,4 @@
+import { join, repoShape, skillDocument } from "../../shared/repo-shape";
 import { createSkill } from "../../shared/skills";
 
 export type ArchiveSkill = {
@@ -13,9 +14,10 @@ export type ArchiveSkill = {
 export async function readArchive(file: File, visible: readonly string[]) {
   const limit = 16 * 1048576;
   if (file.size > limit) throw new Error("Keep the archive within 16 MB.");
-  const [{ unzipSync }, { parse }] = await Promise.all([
+  const [{ unzipSync }, { parse }, { pluginNeedsFile }] = await Promise.all([
     import("fflate"),
     import("yaml"),
+    import("../../shared/import-needs"),
   ]);
   let unpacked = 0,
     count = 0;
@@ -41,23 +43,55 @@ export async function readArchive(file: File, visible: readonly string[]) {
       return true;
     },
   });
-  const folders = new Set(
-    Object.keys(archive)
-      .filter((p) => p === "SKILL.md" || p.endsWith("/SKILL.md"))
-      .map((p) => p.slice(0, -8)),
-  );
+  const entries = Object.keys(archive).map((path) => ({ path }));
+  let root = "";
+  for (const segment of (entries[0]?.path ?? "").split("/").slice(0, -1)) {
+    const candidate = join(root, segment);
+    if (!entries.every((e) => e.path.startsWith(candidate + "/"))) break;
+    root = candidate;
+  }
+  const shapeAt = (folder: string) =>
+    repoShape(
+      entries.filter((e) => !folder || e.path.startsWith(folder + "/")),
+      folder,
+      (p) => p,
+      (e) => archive[e.path],
+    );
+  const shape = await shapeAt(root);
+  const parts = shape.plugins
+    ? await Promise.all(
+        shape.plugins.filter((p) => p.folder).map((p) => shapeAt(p.folder)),
+      )
+    : [shape];
+  const inheritedByFolder = new Map<string, { name: string; mcp: string }[]>();
+  const folders = new Set<string>();
+  const pluginFolders = new Set<string>();
+  for (const part of parts) {
+    const needs = await part.readPluginNeeds?.();
+    for (const { path } of part.entries) {
+      if (!skillDocument(path)) continue;
+      const folder = path.slice(0, -8);
+      folders.add(folder);
+      if (part.plugin) pluginFolders.add(folder);
+      if (needs?.length) inheritedByFolder.set(folder, needs);
+    }
+  }
   if (!folders.size) throw new Error("No SKILL.md found in this archive.");
   const groups = new Map<string, [string, Uint8Array][]>();
   for (const [path, bytes] of Object.entries(archive)) {
     let prefix = "";
+    let folder: string | undefined;
     for (const part of path.split("/")) {
       if (folders.has(prefix)) {
-        const entries = groups.get(prefix) ?? [];
-        entries.push([path.slice(prefix.length), bytes]);
-        groups.set(prefix, entries);
-        break;
+        folder = prefix;
+        if (!pluginFolders.has(prefix)) break;
       }
       prefix += part + "/";
+    }
+    if (folder !== undefined) {
+      const entries = groups.get(folder) ?? [];
+      entries.push([path.slice(folder.length), bytes]);
+      groups.set(folder, entries);
     }
   }
   return Array.from(groups, ([folder, entries]): ArchiveSkill => {
@@ -89,6 +123,19 @@ export async function readArchive(file: File, visible: readonly string[]) {
           throw new Error("Keep each skill within 4 MB.");
         if (row.files.length >= 200) throw new Error("Use at most 200 files.");
         row.files.push({ path, content });
+      }
+      const inherited = pluginNeedsFile(
+        row.files,
+        inheritedByFolder.get(folder),
+      );
+      if (inherited) {
+        if (row.files.length >= 200) throw new Error("Use at most 200 files.");
+        if (
+          total + new TextEncoder().encode(inherited.content).length >
+          4 * 1048576
+        )
+          throw new Error("Keep each skill within 4 MB.");
+        row.files.push(inherited);
       }
       const document =
         row.files.find((f) => f.path === "SKILL.md")?.content ?? "";

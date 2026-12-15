@@ -1,5 +1,6 @@
 import { RepoTabs, AddRepos } from "./stack-repos";
-import { stackRepos } from "../../shared/skills";
+import { Needs } from "../components/needs";
+import { stackNeed, stackRepos } from "../../shared/skills";
 import { UsageCells, UsesHeader, sortedUses } from "./usage";
 import { GitHubMark } from "../components/ui/github-mark";
 import { Account } from "../session";
@@ -101,6 +102,7 @@ function AgentSwitch({
   );
 }
 const stack = status.extend({
+  needs: z.array(stackNeed),
   name: skillName,
   description,
   level,
@@ -710,9 +712,11 @@ function Detail({ name }: { name: string }) {
   const skills = data && (
     <div
       className={
-        data.connection
-          ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]"
-          : undefined
+        data.needs.length
+          ? "grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
+          : data.connection
+            ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]"
+            : undefined
       }
     >
       <div>
@@ -816,18 +820,24 @@ function Detail({ name }: { name: string }) {
           </p>
         )}
       </div>
-      {data.connection && access.data && (
-        <aside className="grid gap-2">
-          <h2 className="text-label text-ink-faint">Shared with</h2>
-          {access.data.grants.length ? (
-            access.data.grants.map((g) => (
-              <p key={g.kind + g.id} className="flex justify-between gap-2">
-                {grantName(g)} <span className="text-ink-faint">Can use</span>
-              </p>
-            ))
-          ) : (
-            <p>Only the owner</p>
-          )}
+      {(data.needs.length > 0 || (data.connection && access.data)) && (
+        <aside className="grid min-w-0 gap-6">
+          <Needs needs={data.needs} />
+          {data.connection && access.data && (
+            <section className="grid gap-2">
+              <h2 className="text-label text-ink-faint">Shared with</h2>
+              {access.data.grants.length ? (
+                access.data.grants.map((g) => (
+                  <p key={g.kind + g.id} className="flex justify-between gap-2">
+                    {grantName(g)}{" "}
+                    <span className="text-ink-faint">Can use</span>
+                  </p>
+                ))
+              ) : (
+                <p>Only the owner</p>
+              )}
+            </section>
+          )}{" "}
         </aside>
       )}
     </div>

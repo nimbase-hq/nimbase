@@ -1,3 +1,4 @@
+import { pluginNeedsFile } from "../shared/import-needs.js";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { tarEntries, isSkillText } from "./uploads.js";
@@ -107,14 +108,14 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     repo +
     "/tree/" +
     join(ref, path).split("/").map(encodeURIComponent).join("/");
-  const { entries: selected, ...shape } = await repoShape(
-    entries,
-    folder,
-    link,
-    (e) => e.data,
-  );
+  const {
+    entries: selected,
+    readPluginNeeds,
+    ...shape
+  } = await repoShape(entries, folder, link, (e) => e.data);
   if (shape.plugins && !shape.plugins.length)
     throw new SkillError(400, "No plugins with skills found.");
+  const pluginNeeds = await readPluginNeeds?.();
   const skills = Array.from(groupSkills(selected), ([folder, blobs]) => {
     const files: { path: string; content: string }[] = [],
       skipped: string[] = [];
@@ -142,6 +143,8 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
           content: blob.data.toString(),
         });
       }
+      const inherited = pluginNeedsFile(files, pluginNeeds);
+      if (inherited) files.push(inherited);
       ({ name, description } = skillMetadata(files));
       validate(name, files);
     } catch (e) {

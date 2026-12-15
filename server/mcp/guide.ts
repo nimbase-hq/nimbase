@@ -7,7 +7,7 @@ Nimbase holds this team's agent skills. A skill is a set of instructions, someti
 
 Call find_skills once and read the names and descriptions. If one fits the task, call use_skill with its name and follow it. If none fits, carry on as usual.
 
-use_skill returns the skill's current name, version, instructions and the paths of its other files. Briefly say which skill and version you are applying. Read another file only when the instructions point you to it. Load the skill again for a new task rather than assuming an earlier copy is current. A successful load confirms access to the instructions, not that the task is complete.
+use_skill returns the skill's current name, version, instructions and the paths of its other files. If use_skill lists needs, check you have each one before starting. Tell the person what is missing. Briefly say which skill and version you are applying. Read another file only when the instructions point you to it. Load the skill again for a new task rather than assuming an earlier copy is current. A successful load confirms access to the instructions, not that the task is complete.
 
 If find_skills says skills are not listed because a stack is off, and one of them may fit, tell the person which stack it is and offer to turn it on. If they asked for that skill's work outright, you may turn the stack on with set_stack_on, and then you must say that you did.
 
@@ -73,12 +73,16 @@ This is a Nimbase sample, not a saved team skill. Reading or trying it does not 
 If the person wants to reuse this approach, read writing-skills and save a private skill with their agreed adjustments. Saving is optional; never overwrite an existing skill with this example without their instruction.`,
   "writing-skills": `# Writing skills
 
+A save can return notes about the description, instruction length, needs or a similar skill. Fix what applies or tell the person, and never merge or delete another skill without their say-so.
+
 ## Save
 
 Save when the person asks you to save, share or update a skill, or agrees when you offer.
 
 - The skill is a folder on disk and you can run shell commands: call upload_link and run its command once for each folder.
 - Otherwise: call save_skill.
+
+When a new skill relies on a tool a teammate may not have set up, such as a service's MCP server or its command-line tool, list it in needs when saving. Leave out everyday tools like git, npm or make. Name the tool, say why in a few words and give the server URL or command. Never put keys or tokens there. When you update a skill, change its needs only if the person asks or the edit adds or removes such a tool.
 
 Pass stack to either one to put the skill straight into a stack. A skill that lives in a connected GitHub repo is changed in that repo, not here.
 

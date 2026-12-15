@@ -3,8 +3,11 @@ import { expect, test } from "vitest";
 import { eq } from "drizzle-orm";
 import { app, connector, db, person } from "./app.js";
 import {
+  rateLimit,
   membership,
   skillUse,
+  skillVersion,
+  skillVersionFile,
   skill,
   stack,
   githubInstallation,
@@ -47,7 +50,9 @@ test("build, inspect, switch and delete shared stacks through the connector", as
   expect(await save()).toBe("Give a description to create a stack.");
   expect(await save({ description: "Writing notes" })).toBe(saved(0));
   expect(await call("save_skill", { ...draft, stack: "writing" })).toBe(
-    "Saved v1 at " + origin + "/skills/outline and added to writing.",
+    "Saved v1 at " +
+      origin +
+      "/skills/outline and added to writing.\n\nNotes:\n- The description is short. Say what the skill does and when to use it, so agents pick it at the right time.",
   );
   expect(
     await call("save_skill", {
@@ -55,7 +60,11 @@ test("build, inspect, switch and delete shared stacks through the connector", as
       instructions: "Revise",
       stack: "writing",
     }),
-  ).toBe("Saved v2 at " + origin + "/skills/outline");
+  ).toBe(
+    "Saved v2 at " +
+      origin +
+      "/skills/outline\n\nNotes:\n- The description is short. Say what the skill does and when to use it, so agents pick it at the right time.",
+  );
   expect(await call("get_skill", { name: "outline", version: 1 })).toBe(
     "outline · v1 of 2 · you can edit\nDescription: Outline notes\nStacks: writing\nShared with: No one\nPublic link: off\n\nDraft\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
@@ -318,4 +327,225 @@ test("find_skills tells coding agents when a reachable skill changed since sync"
   }
   await sync();
   expect(await read("find_skills")).not.toContain(line);
+});
+
+test("skill needs follow versions and combine in stack order", async () => {
+  const owner = await person("Quill", "quill@fenmere.example");
+  await owner.request("workspaces", "POST", { name: "Fenmere" });
+  const call = await connector(owner.cookie);
+  const draft = {
+    name: "review",
+    description: "Review notes",
+    instructions: "Read notes.",
+    message: "Save notes",
+  };
+  const save = (patch = {}) => call("save_skill", { ...draft, ...patch });
+  const use = () => call("use_skill", { name: draft.name });
+  const needs = [{ name: "github", cli: "gh", description: "Reads changes" }];
+  const file = {
+    path: "nimbase.json",
+    content: JSON.stringify({ needs }, null, 2),
+  };
+  for (const patch of [{ files: [file] }, { delete_files: [file.path] }])
+    expect(await save({ needs, ...patch })).toContain(
+      "Use needs or edit nimbase.json",
+    );
+  await save({ needs });
+  expect(await use()).toBe(
+    "Nimbase skill: review · v1\n\nNeeds, check before you start:\n- github: the gh command. Reads changes\nIf one is missing, tell the person what to add before you begin. A need with two options is met by either.\n\nRead notes.",
+  );
+  expect(await call("get_skill", { name: draft.name })).toContain(
+    "Needs:\n- github: the gh command. Reads changes",
+  );
+  expect(
+    JSON.parse(await call("use_skill", { name: draft.name, file: file.path })),
+  ).toEqual({ needs });
+  await save();
+  expect(await use()).toContain("the gh command");
+  await save({ needs: [] });
+  expect(await use()).not.toContain("Needs, check before you start:");
+  await call("restore_skill", { name: draft.name, version: 1 });
+  expect(await use()).toContain("the gh command");
+  await save({ needs: [{ name: "tracker" }, { ...needs[0], mcp: "" }] });
+  await save({
+    name: "draft",
+    needs: [
+      { name: "GitHub", cli: "other", mcp: "local-server" },
+      { name: "design" },
+    ],
+  });
+  await call("save_stack", {
+    name: "writing",
+    description: "Writing notes",
+    add_skills: ["review", "draft"],
+  });
+  expect((await (await owner.request("stacks/writing")).json()).needs).toEqual([
+    {
+      name: "github",
+      cli: "gh",
+      mcp: "local-server",
+      usedBy: ["review", "draft"],
+    },
+    { name: "design", usedBy: ["draft"] },
+    { name: "tracker", usedBy: ["review"] },
+  ]);
+  expect(
+    (await call("get_stack", { name: "writing" })).split(
+      "Needs across these skills:\n",
+    )[1],
+  ).toBe(
+    "- github: MCP server: local-server, or the gh command. Used by review, draft\n- design. Used by draft\n- tracker. Used by review",
+  );
+});
+
+test("legacy needs files leave skill instructions readable", async () => {
+  await db.client.delete(rateLimit);
+  const owner = await person("Lark", "lark@fenmere.example");
+  await owner.request("workspaces", "POST", { name: "Fenmere" });
+  const call = await connector(owner.cookie);
+  await call("save_skill", {
+    name: "legacy",
+    description: "Legacy notes",
+    instructions: "Read these.",
+    message: "Create",
+    files: [{ path: "legacy.txt", content: "{" }],
+  });
+  await db.client
+    .update(skillVersionFile)
+    .set({ path: "nimbase.json" })
+    .where(eq(skillVersionFile.path, "legacy.txt"));
+  await call("save_stack", {
+    name: "archive",
+    description: "Archive notes",
+    add_skills: ["legacy"],
+  });
+  expect((await (await owner.request("stacks/archive")).json()).needs).toEqual(
+    [],
+  );
+  expect(await call("use_skill", { name: "legacy" })).toBe(
+    "Nimbase skill: legacy · v1\n\nRead these.",
+  );
+  expect(await (await owner.request("skills/legacy")).json()).toMatchObject({
+    instructions: "Read these.",
+    needs: [],
+  });
+  expect(
+    await (
+      await owner.request("skills/legacy", "PUT", {
+        description: "Legacy notes",
+        instructions: "Read these.",
+      })
+    ).json(),
+  ).toMatchObject({ version: 1, needs: [] });
+});
+
+test("loads recent changes for a returning person and agent and keeps private skills out of notes", async () => {
+  await db.client.delete(rateLimit);
+  const owner = await person("Lark", "lark@glade.example"),
+    reader = await person("Quill", "quill@glade.example");
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Fenmere" })
+  ).json();
+  await db.client
+    .insert(membership)
+    .values({ workspaceId: ws.id, userId: reader.userId, role: "member" });
+  const write = await connector(owner.cookie),
+    read = await connector(reader.cookie);
+  const draft = {
+    name: "review",
+    description:
+      "Prepare a review checklist before publishing the weekly bulletin",
+    instructions: "Review.",
+    message: "Create",
+  };
+  await write("save_skill", { ...draft, name: "private-review" });
+  expect(await read("save_skill", draft)).toBe(
+    "Saved v1 at http://localhost:5173/skills/review",
+  );
+  const use = () => read("use_skill", { name: "review" });
+  expect(await use()).toBe("Nimbase skill: review · v1\n\nReview.");
+  const prior = new Date("2020-01-02");
+  await db.client
+    .update(skillVersion)
+    .set({ createdAt: new Date("2020-01-01") })
+    .where(eq(skillVersion.authorUserId, reader.userId));
+  await db.client
+    .update(skillUse)
+    .set({ createdAt: prior })
+    .where(eq(skillUse.userId, reader.userId));
+  for (let i = 2; i <= 6; i++)
+    await write("save_skill", { ...draft, message: "Revise   section " + i });
+  const other = operations.find((op) => op.name === "use_skill")!;
+  expect(
+    await other.run(
+      {
+        db: db.client,
+        agent: "Finch",
+        access: { userId: reader.userId, workspaceId: ws.id },
+        origin: "http://localhost:5173",
+        sender: null,
+        secret: "",
+      },
+      { name: "review" },
+    ),
+  ).toBe("Nimbase skill: review · v6\n\nReview.");
+  expect(await use()).toBe(
+    "Nimbase skill: review · v6\n\nChanged since you last used it:\n- v6 · Revise section 6 · Lark (Claude Code)\n- v5 · Revise section 5 · Lark (Claude Code)\n- v4 · Revise section 4 · Lark (Claude Code)\nAnd 2 earlier changes. See skill_history.\n\nReview.",
+  );
+  expect(await use()).toBe("Nimbase skill: review · v6\n\nReview.");
+});
+
+test("Codex tool dependencies supply needs until explicitly overridden", async () => {
+  const owner = await person("Reed", "reed@fenmere.example");
+  await owner.request("workspaces", "POST", { name: "Fenmere" });
+  const call = await connector(owner.cookie);
+  const name = "outline";
+  const save = (patch: object) =>
+    call("save_skill", {
+      name,
+      description: "Outline notes",
+      instructions: "Read notes.",
+      message: "Update",
+      ...patch,
+    });
+  const path = "agents/openai.yaml";
+  await save({
+    files: [
+      {
+        path,
+        content: JSON.stringify({
+          dependencies: {
+            tools: [
+              {
+                type: "mcp",
+                value: "linear",
+                description: "Read issues",
+                url: "https://tracker.example/mcp",
+              },
+              { type: "cli", value: "unused" },
+            ],
+          },
+        }),
+      },
+    ],
+  });
+  const use = () => call("use_skill", { name });
+  expect(await use()).toContain("Read issues");
+  expect(await use()).not.toContain("unused");
+  await save({ needs: [{ name: "ledger" }] });
+  expect(await use()).toContain("ledger");
+  expect(await use()).not.toContain("linear");
+  await save({ needs: [] });
+  expect(await use()).not.toContain("Needs, check");
+  expect(
+    JSON.parse(await call("use_skill", { name, file: "nimbase.json" })),
+  ).toEqual({ needs: [] });
+  await save({ files: [{ path, content: "tools: [" }], needs: [] });
+  expect(await use()).toContain("Read notes.");
+  expect(await use()).not.toContain("Needs, check");
+  expect(
+    (await (await owner.request("skills/outline")).json()).files.map(
+      (f: { path: string }) => f.path,
+    ),
+  ).not.toContain("nimbase.json");
 });

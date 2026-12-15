@@ -39,6 +39,7 @@ const session = {
   devSignIn: false,
 };
 const detail = {
+  needs: [],
   createdByMe: true,
   name: "review",
   description: "Review changes",
@@ -502,12 +503,34 @@ test("shows an expired public link", async () => {
   ).toBe("/");
 });
 const bundle = {
+  needs: [],
   name: "bundle",
   description: "Group of skills",
   level: "edit",
   skills: [],
   canDelete: true,
 };
+test("shows the skills using a stack need in the rail", async () => {
+  open("/stacks/bundle", {
+    "stacks/bundle": {
+      ...bundle,
+      skills: [detail],
+      needs: [{ name: "github", usedBy: ["review"] }],
+    },
+    "stacks/bundle/access": permission,
+  });
+  const heading = await screen.findByRole("heading", { name: "Needs" });
+  const rail = within(heading.closest("aside")!);
+  expect(rail.getByText("Used by")).toBeTruthy();
+  expect(rail.getByRole("link", { name: "review" }).getAttribute("href")).toBe(
+    "/skills/review",
+  );
+});
+test("omits needs for a skill without any", async () => {
+  open("/skills/review");
+  await screen.findByRole("heading", { name: "Shared with" });
+  expect(screen.queryByRole("heading", { name: "Needs" })).toBeNull();
+});
 test("creates a stack, adds skills, shares it and deletes it", async () => {
   const { user, fetch, routes } = open("/", {
     stacks: [],
@@ -524,7 +547,8 @@ test("creates a stack, adds skills, shares it and deletes it", async () => {
   await user.type(screen.getByLabelText("Description"), bundle.description);
   routes.stacks = [bundle];
   await user.click(await button("Create"));
-  await screen.findByText("No skills in this stack yet.");
+  const empty = await screen.findByText("No skills in this stack yet.");
+  expect(empty.closest("section")!.querySelector("aside")).toBeNull();
   expect(
     screen.getByRole("link", { name: "bundle", current: "page" }),
   ).toBeTruthy();

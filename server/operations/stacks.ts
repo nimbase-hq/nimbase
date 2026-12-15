@@ -18,7 +18,7 @@ import {
   localStack,
   deleteResource,
 } from "../stacks.js";
-import { sharing, skillLine } from "./display.js";
+import { sharing, skillLine, needLines } from "./display.js";
 const name = skillName.describe("The stack's name.");
 const names = z.array(skillName).optional();
 export const stackOperations = [
@@ -83,6 +83,8 @@ export const stackOperations = [
               ]
             : ["No skills yet."]),
         );
+        if (s.needs.length)
+          lines.push("Needs across these skills:", ...needLines(s.needs));
         return lines.join("\n");
       }),
   }),

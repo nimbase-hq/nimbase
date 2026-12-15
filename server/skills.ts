@@ -1,3 +1,5 @@
+import { codexNeeds, needsPath, renderNeeds } from "../shared/import-needs.js";
+export { needsPath, needsPaths, renderNeeds } from "../shared/import-needs.js";
 import { randomBytes, createHash } from "node:crypto";
 import { and, eq, desc, sql, inArray } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
@@ -179,6 +181,31 @@ function document(
   };
 }
 export const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m;
+const needsFile = z.strictObject({ needs: api.needs });
+function skillNeeds(files: File[]) {
+  const file = files.find((f) => f.path === needsPath);
+  if (!file) return codexNeeds(files);
+  let value: unknown;
+  try {
+    value = JSON.parse(file.content);
+  } catch {
+    throw new SkillError(400, "Fix nimbase.json: use valid JSON.");
+  }
+  const parsed = needsFile.safeParse(value);
+  if (!parsed.success)
+    throw new SkillError(
+      400,
+      "Fix nimbase.json: " + parsed.error.issues[0].message,
+    );
+  return parsed.data.needs;
+}
+export function readNeeds(files: File[]) {
+  try {
+    return skillNeeds(files);
+  } catch {
+    return [];
+  }
+}
 export function validate(name: string, files: File[]) {
   if (files.length > 200) throw new SkillError(400, "Use at most 200 files.");
   let total = 0;
@@ -210,6 +237,7 @@ export function validate(name: string, files: File[]) {
       throw new SkillError(400, "Keep each file within 1 MB.");
   }
 
+  skillNeeds(files);
   const fields = skillMetadata(files);
   if (fields.name !== name)
     throw new SkillError(400, "Match the front matter name to the skill name.");
@@ -305,6 +333,10 @@ function latest(db: Db, p: Policy, start?: string, list = false) {
     .leftJoin(user, eq(user.id, version.authorUserId));
 }
 export async function detail(db: Db, p: Policy, name: string, start?: string) {
+  const live = await versionDetail(db, p, name, start);
+  return { ...live, needs: readNeeds(live.files) };
+}
+async function versionDetail(db: Db, p: Policy, name: string, start?: string) {
   const [row] = await latest(db, p, start)
     .where(and(p.scope, eq(skill.name, name)))
     .orderBy(skill.name, desc(version.number));
@@ -447,6 +479,7 @@ type Save =
 export function sameFiles(files: File[], previous: File[]) {
   return (
     files.length === previous.length &&
+    new Set(files.map((file) => file.path)).size === files.length &&
     files.every((f) =>
       previous.some((old) => old.path === f.path && old.content === f.content),
     )
@@ -478,13 +511,43 @@ export async function saveSkill(
     let skillId: string | undefined;
     let number = 1;
     let message = "Create skill";
+    const added = [
+      ...(change.kind === "agent" || change.kind === "create"
+        ? (change.input.files ?? [])
+        : []),
+    ];
+    const deleted = new Set(
+      change.kind === "agent" ? change.input.delete_files : [],
+    );
+    if (change.kind === "agent" && change.input.needs !== undefined) {
+      if (added.some((f) => f.path === needsPath) || deleted.has(needsPath))
+        throw new SkillError(
+          400,
+          "Use needs or edit nimbase.json through files and delete_files, not both.",
+        );
+      if (change.input.needs.length)
+        added.push({
+          path: needsPath,
+          content: renderNeeds(change.input.needs),
+        });
+      else deleted.add(needsPath);
+    }
+    function preserveEmptyNeeds(files: File[]) {
+      if (
+        change.kind === "agent" &&
+        change.input.needs?.length === 0 &&
+        codexNeeds(files).length
+      )
+        files.push({ path: needsPath, content: renderNeeds([]) });
+    }
     if (change.kind === "create" || change.kind === "agent") {
       if (change.kind === "agent") message = change.input.message;
       const input = api.createSkill.parse(change.input);
       files = [
         document(input.name, input.description, input.instructions),
-        ...(input.files ?? []),
+        ...added,
       ];
+      preserveEmptyNeeds(files);
     } else if (change.kind === "files" && change.base === undefined) {
       files = change.files;
       message = change.message.trim();
@@ -494,7 +557,10 @@ export async function saveSkill(
       change.kind === "agent" ||
       (change.kind === "files" && change.base === undefined)
     ) {
-      const fields = validate(name, files);
+      const fields =
+        change.kind === "files"
+          ? { ...skillMetadata(files), name }
+          : validate(name, files);
       const [created] = await tx
         .insert(skill)
         .values({
@@ -508,6 +574,7 @@ export async function saveSkill(
         .onConflictDoNothing()
         .returning();
       skillId = created?.id;
+      if (created && change.kind === "files") validate(name, files);
       if (created && origin) {
         const grants = origin.grants ?? [
           { kind: "workspace" as const, subjectId: a.workspaceId },
@@ -545,7 +612,7 @@ export async function saveSkill(
           .set({ folder: origin.folder, treeSha: origin.treeSha })
           .where(eq(skill.id, existing.id));
       skillId = existing.id;
-      const live = await detail(tx, policy, name);
+      const live = await versionDetail(tx, policy, name);
       if (change.kind === "create")
         throw new SkillError(409, "Choose another skill name.");
       requireEdit(live.access);
@@ -557,17 +624,17 @@ export async function saveSkill(
         throw new SkillError(409, "The team's copy changed.");
       if (change.kind === "update" || change.kind === "agent") {
         const input = api.updateSkill.parse(change.input);
-        const added = change.kind === "agent" ? (change.input.files ?? []) : [];
         const replaced = new Set([
           "SKILL.md",
           ...added.map((file) => file.path),
-          ...(change.kind === "agent" ? (change.input.delete_files ?? []) : []),
+          ...deleted,
         ]);
         files = [
           document(name, input.description, input.instructions),
           ...live.files.filter((file) => !replaced.has(file.path)),
           ...added,
         ];
+        preserveEmptyNeeds(files);
         message = input.message?.trim() || "Update SKILL.md";
       } else if (change.kind === "restore") {
         files = (await historyVersion(tx, skillId, change.version)).files;
@@ -578,12 +645,14 @@ export async function saveSkill(
       } else throw new SkillError(409, "Choose another skill name.");
       if (!message || /[\r\n\u2028\u2029\0]/u.test(message))
         throw new SkillError(400, "Use a one-line version message.");
-      const fields = validate(name, files);
       if (change.kind !== "agent" && sameFiles(files, live.files)) {
         onUnchanged?.();
-        return live;
+        return { ...live, needs: readNeeds(files) };
       }
-      await tx.update(skill).set(fields).where(eq(skill.id, skillId));
+      await tx
+        .update(skill)
+        .set(validate(name, files))
+        .where(eq(skill.id, skillId));
       number = live.version + 1;
     }
     const [saved] = await tx
@@ -633,6 +702,32 @@ function versions(db: Db) {
     .select(historyFields)
     .from(version)
     .leftJoin(user, eq(user.id, version.authorUserId));
+}
+export function changesSinceUse(
+  db: Db,
+  skillId: string,
+  number: number,
+  userId: string,
+  agent: string,
+) {
+  const lastUse = db
+    .select({ time: sql`max(${skillUse.createdAt})` })
+    .from(skillUse)
+    .where(
+      and(
+        eq(skillUse.skillId, skillId),
+        eq(skillUse.userId, userId),
+        eq(skillUse.agent, agent),
+      ),
+    );
+  return versions(db)
+    .where(
+      and(
+        eq(version.skillId, skillId),
+        sql`${version.number} <= ${number} and ${version.createdAt} > (${lastUse})`,
+      ),
+    )
+    .orderBy(desc(version.number));
 }
 export async function history(db: Db, a: Access, name: string, agent = false) {
   return db.transaction(

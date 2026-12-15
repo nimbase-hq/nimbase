@@ -1,9 +1,11 @@
 import { z } from "zod";
-import { eq, and, count, sql } from "drizzle-orm";
+import { eq, and, or, inArray, count, sql } from "drizzle-orm";
 import {
   access,
   skillPermission,
   skillSummaries,
+  needsPaths,
+  readNeeds,
   stackStatus,
   lockWorkspace,
   requireEdit,
@@ -14,13 +16,73 @@ import {
 } from "./skills.js";
 import { githubLink } from "./public-import.js";
 import * as api from "../shared/skills.js";
-import { stack, stackSkill, stackState, skill, user } from "./db/schema.js";
+import {
+  stack,
+  stackSkill,
+  stackState,
+  skillVersion,
+  skillVersionFile,
+  blob,
+  skill,
+  user,
+} from "./db/schema.js";
 export function readSyncReport(value: string | null | undefined) {
   try {
     return api.repoSyncReport.parse(JSON.parse(value ?? "null"));
   } catch {
     return { problems: [], warnings: [] };
   }
+}
+export async function stackNeeds(
+  tx: Db,
+  a: Access,
+  skills: { name: string; version: number }[],
+) {
+  if (!skills.length) return [];
+  const rows = await tx
+    .select({
+      name: skill.name,
+      path: skillVersionFile.path,
+      content: blob.content,
+    })
+    .from(skill)
+    .innerJoin(skillVersion, eq(skillVersion.skillId, skill.id))
+    .innerJoin(
+      skillVersionFile,
+      eq(skillVersionFile.versionId, skillVersion.id),
+    )
+    .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))
+    .where(
+      and(
+        eq(skill.workspaceId, a.workspaceId),
+        inArray(skillVersionFile.path, needsPaths),
+        or(
+          ...skills.map((s) =>
+            and(eq(skill.name, s.name), eq(skillVersion.number, s.version)),
+          ),
+        ),
+      ),
+    );
+  const byName = new Map<string, typeof rows>();
+  for (const row of rows)
+    byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  const combined = new Map<string, z.infer<typeof api.stackNeed>>();
+  for (const member of skills) {
+    for (const need of readNeeds(byName.get(member.name) ?? [])) {
+      const key = need.name.toLowerCase();
+      const item = combined.get(key) ?? {
+        name: need.name,
+        usedBy: [] as string[],
+      };
+      if (!item.mcp && need.mcp) item.mcp = need.mcp;
+      if (!item.cli && need.cli) item.cli = need.cli;
+      item.usedBy.push(member.name);
+      combined.set(key, item);
+    }
+  }
+  return [...combined.values()].sort(
+    (a, b) => b.usedBy.length - a.usedBy.length || a.name.localeCompare(b.name),
+  );
 }
 export async function stackDetail(
   tx: Db,
@@ -44,6 +106,7 @@ export async function stackDetail(
       )
     ).map((s) => [s.name, s]),
   );
+  const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
   return {
     ...status,
     name: row.name,
@@ -66,7 +129,8 @@ export async function stackDetail(
       : undefined,
     level: p.level,
     canDelete: p.canDelete,
-    skills: names.flatMap((s) => summaries.get(s.name) ?? []),
+    skills,
+    needs: await stackNeeds(tx, a, skills),
   };
 }
 export const stackInput = api.createSkill.pick({

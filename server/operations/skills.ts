@@ -3,14 +3,17 @@ import { searchSkills } from "./search.js";
 import { editableStack, saveIntoStack } from "../stacks.js";
 import { skill, stack as stackTable, skillUse } from "../db/schema.js";
 import { eq } from "drizzle-orm";
-import { sharing, skillLine } from "./display.js";
+import { sharing, skillLine, needLines } from "./display.js";
 import { operation } from "./define.js";
 import { uploadToken } from "../uploads.js";
 import { z } from "zod";
 import { agentSave, skillName } from "../../shared/skills.js";
 import {
+  changesSinceUse,
   historyVersion,
   header,
+  needsPath,
+  readNeeds,
   skillMetadata,
   skillPermission,
   stackStatus,
@@ -21,6 +24,13 @@ import {
   saveSkill,
   SkillError,
 } from "../skills.js";
+import { saveNotes } from "./notes.js";
+function historyLine(v: Awaited<ReturnType<typeof history>>[number]) {
+  return `v${v.number} · ${v.message} · ${v.authorName}${v.authorAgent ? " (" + v.authorAgent + ")" : ""}`.replace(
+    /\s+/gu,
+    " ",
+  );
+}
 const name = skillName.describe("The skill's name, as find_skills lists it.");
 export const skillOperations = [
   operation({
@@ -126,11 +136,24 @@ export const skillOperations = [
       if (file !== undefined && !found)
         throw new SkillError(404, "File not found.");
       let timeout: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        db
-          .insert(skillUse)
-          .values({ skillId: skill.skillId, userId: a.userId, agent })
-          .execute(),
+      const changes = await Promise.race([
+        (async () => {
+          const rows = found
+            ? []
+            : await changesSinceUse(
+                db,
+                skill.skillId,
+                skill.version,
+                a.userId,
+                agent,
+              ).catch(() => []);
+          await db
+            .insert(skillUse)
+            .values({ skillId: skill.skillId, userId: a.userId, agent })
+            .execute()
+            .catch(() => undefined);
+          return rows;
+        })(),
         new Promise<void>((resolve) => {
           timeout = setTimeout(resolve, 1000);
         }),
@@ -143,10 +166,32 @@ export const skillOperations = [
           " · v" +
           skill.version +
           "\n\n" +
+          (changes?.length
+            ? [
+                "Changed since you last used it:",
+                ...changes.slice(0, 3).map((v) => "- " + historyLine(v)),
+                ...(changes.length > 3
+                  ? [
+                      `And ${changes.length - 3} earlier change${changes.length === 4 ? "" : "s"}. See skill_history.`,
+                    ]
+                  : []),
+                "",
+                "",
+              ].join("\n")
+            : "") +
+          (skill.needs.length
+            ? [
+                "Needs, check before you start:",
+                ...needLines(skill.needs),
+                "If one is missing, tell the person what to add before you begin. A need with two options is met by either.",
+                "",
+                "",
+              ].join("\n")
+            : "") +
           skill.instructions;
         const others = skill.files
           .map((f) => f.path)
-          .filter((p) => p !== "SKILL.md");
+          .filter((p) => p !== "SKILL.md" && p !== needsPath);
         return others.length
           ? instructions.trimEnd() +
               "\n\nOther files, read with use_skill and file:\n" +
@@ -218,6 +263,8 @@ export const skillOperations = [
                 current.offStack +
                 " stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.",
             );
+          const needs = readNeeds(files);
+          if (needs.length) lines.push("Needs:", ...needLines(needs));
           const others = files.filter((f) => f.path !== "SKILL.md");
           const instructions = files
             .find((f) => f.path === "SKILL.md")!
@@ -254,6 +301,9 @@ export const skillOperations = [
       files: agentSave.shape.files.describe(
         "Extra text files to add or replace. Files not listed are kept.",
       ),
+      needs: agentSave.shape.needs.describe(
+        "Tools this skill relies on, such as an MCP server or a command-line tool. Replaces the current list. Leave out to keep it.",
+      ),
       delete_files: agentSave.shape.delete_files.describe(
         "Paths of extra files to remove.",
       ),
@@ -269,6 +319,10 @@ export const skillOperations = [
         input.stack,
         (tx) => saveSkill(tx, a, input.name, { kind: "agent", input }, agent),
       );
+      const notes = saveNotes(
+        saved,
+        await listSkills(db, a, false).catch(() => []),
+      );
       return (
         "Saved v" +
         saved.version +
@@ -276,7 +330,8 @@ export const skillOperations = [
         origin +
         "/skills/" +
         saved.name +
-        (added ? " and added to " + input.stack + "." : "")
+        (added ? " and added to " + input.stack + "." : "") +
+        (notes.length ? "\n\nNotes:\n- " + notes.join("\n- ") : "")
       );
     },
   }),
@@ -306,12 +361,7 @@ export const skillOperations = [
 
     run: async ({ access: a, db }, { name }) =>
       (await history(db, a, name, true))
-        .map((v) =>
-          `v${v.number} · ${v.message} · ${v.authorName}${v.authorAgent ? " (" + v.authorAgent + ")" : ""} · ${v.createdAt.toISOString()}`.replace(
-            /\s+/gu,
-            " ",
-          ),
-        )
+        .map((v) => historyLine(v) + " · " + v.createdAt.toISOString())
         .join("\n"),
   }),
   operation({

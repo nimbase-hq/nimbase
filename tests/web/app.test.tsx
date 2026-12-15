@@ -98,6 +98,16 @@ const session = {
   devSignIn: false,
 };
 const detail = {
+  needs: [
+    {
+      name: "linear",
+      mcp: "https://mcp.linear.app/" + "long-path/".repeat(12),
+      cli: "linear",
+      description: "Reads issues",
+    },
+    { name: "github", cli: "gh" },
+    { name: "figma" },
+  ],
   name: "draft",
   description: "Prepare notes",
   instructions:
@@ -219,6 +229,23 @@ test("creates the first skill, reads markdown and switches files", async () => {
   await user.type(screen.getByLabelText("Instructions"), "# Notes");
   await user.click(screen.getByRole("button", { name: "Create" }));
   expect(await screen.findByRole("heading", { name: "Notes" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Needs" })).toBeTruthy();
+  const rows = within(
+    screen.getByRole("heading", { name: "Needs" }).parentElement!,
+  ).getAllByRole("listitem");
+  expect(
+    within(rows[0])
+      .getAllByRole("term")
+      .map((el) => el.textContent),
+  ).toEqual(["MCP", "or CLI"]);
+  expect(
+    within(rows[0]).getByTitle(
+      "https://mcp.linear.app/" + "long-path/".repeat(12),
+    ),
+  ).toBeTruthy();
+  expect(within(rows[0]).getByText("Reads issues")).toBeTruthy();
+  expect(rows[1].textContent).toBe("githubCLIgh");
+  expect(rows[2].textContent).toBe("figma");
   expect(screen.getByRole("columnheader", { name: "Step" })).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith(
     "/api/skills",
