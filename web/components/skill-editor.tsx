@@ -42,6 +42,8 @@ export function SkillEditor({
           onSubmit={async (e) => {
             e.preventDefault();
             const fields = Object.fromEntries(new FormData(e.currentTarget));
+            if (!skill)
+              fields.name = String(fields.name).replace(/^-+|-+$/g, "");
             setBusy(true);
             try {
               const input = skill
@@ -79,6 +81,14 @@ export function SkillEditor({
               <Input
                 mono
                 name="name"
+                placeholder="code-review"
+                onChange={(e) => {
+                  e.currentTarget.value = e.currentTarget.value
+                    .toLowerCase()
+                    .replace(/[\s_\p{Pd}./]+/gu, "-")
+                    .replace(/[^a-z0-9-]/g, "")
+                    .replace(/-+/g, "-");
+                }}
                 ref={nameRef}
                 aria-required
                 aria-invalid={nameErrors.includes(error)}

@@ -86,7 +86,7 @@ export async function repoShape<T extends { path: string }>(
     };
   }
   const manifest = await pluginAt(folder);
-  if (manifest) {
+  function pluginShape(manifest: Record<string, unknown>) {
     const included = roots(folder, manifest, "skills");
     const selected = (e: T) => included.some((root) => inside(e.path, root));
     const leftOut: Record<string, number> = {};
@@ -106,6 +106,7 @@ export async function repoShape<T extends { path: string }>(
     if (outside) leftOut.skills = outside;
     return {
       kind: "Plugin" as const,
+      plugins: undefined,
       entries: entries.filter(selected),
       readPluginNeeds: async () => {
         async function servers(path: string) {
@@ -166,44 +167,86 @@ export async function repoShape<T extends { path: string }>(
   const markets = (await manifests(folder, "marketplace.json")).filter((m) =>
     Array.isArray(m.plugins),
   );
+  function pluginRoot(
+    market: Record<string, unknown>,
+    item: Record<string, unknown>,
+  ) {
+    const base = paths(
+      (market.metadata as { pluginRoot?: unknown } | null)?.pluginRoot ?? ".",
+    )[0];
+    const source = item.source;
+    const localSource =
+      source &&
+      typeof source === "object" &&
+      "path" in source &&
+      (("source" in source && source.source === "local") ||
+        (!("source" in source) && !("url" in source) && !("repo" in source)));
+    const path = paths(
+      typeof source === "string"
+        ? source
+        : localSource
+          ? source.path
+          : undefined,
+    )[0];
+    return base !== undefined && path !== undefined
+      ? join(folder, base, path)
+      : undefined;
+  }
+  if (
+    manifest &&
+    !markets.some(
+      (market) =>
+        Array.isArray(market.plugins) &&
+        market.plugins.some(
+          (item) =>
+            item &&
+            typeof item.name === "string" &&
+            pluginRoot(market, item) === folder,
+        ),
+    )
+  ) {
+    const { kind, entries, plugin, readPluginNeeds, leftOut } =
+      pluginShape(manifest);
+    return { kind, entries, plugin, readPluginNeeds, leftOut };
+  }
   if (markets.length) {
     const seen = new Set<string>();
     const plugins = [];
     for (const market of markets) {
-      const base = paths(
-        (market.metadata as { pluginRoot?: unknown } | null)?.pluginRoot ?? ".",
-      )[0];
       for (const item of Array.isArray(market.plugins) ? market.plugins : []) {
         if (!item || typeof item.name !== "string" || seen.has(item.name))
           continue;
         seen.add(item.name);
-        const path = paths(
-          typeof item.source === "string"
-            ? item.source
-            : item.source?.source === "local" ||
-                (item.source?.source === undefined &&
-                  !item.source?.url &&
-                  !item.source?.repo)
-              ? item.source?.path
-              : undefined,
-        )[0];
-        const root = join(folder, base ?? "", path ?? "");
-        const local =
-          base !== undefined && path !== undefined && root !== folder;
-        if (selectedFolders && !selectedFolders.has(root)) continue;
-        const manifest = local ? await pluginAt(root) : undefined;
-        const included = manifest ? roots(root, manifest, "skills") : [root];
+        const root = pluginRoot(market, item);
+        const local = root !== undefined;
+        const sameFolder = local && root === folder;
+        const key = sameFolder ? "./" + item.name : (root ?? "");
+        if (selectedFolders && (!local || !selectedFolders.has(key))) continue;
+        const nested = sameFolder
+          ? manifest
+          : local
+            ? await pluginAt(root)
+            : undefined;
+        const effective = sameFolder
+          ? { ...nested, ...item, skills: item.skills ?? nested?.skills }
+          : nested;
+        const included =
+          local && effective ? roots(root, effective, "skills") : [root ?? ""];
         const skillCount = local
           ? docs.filter((e) => included.some((r) => inside(e.path, r))).length
           : 0;
-        if (local && !skillCount && !selectedFolders?.has(root)) continue;
+        if (local && !skillCount && !selectedFolders?.has(key)) continue;
         plugins.push({
           name: item.name as string,
           description:
-            string(item.description) ?? string(manifest?.description) ?? "",
-          folder: local ? root : "",
+            string(item.description) ?? string(nested?.description) ?? "",
+          folder: local ? key : "",
           skillCount,
-          url: local ? link(root) : "",
+          url: local
+            ? link(root) +
+              (sameFolder ? "#plugin=" + encodeURIComponent(item.name) : "")
+            : "",
+          rootPlugin: sameFolder ? () => pluginShape(effective!) : undefined,
           reason: local ? undefined : "In another repo",
         });
       }

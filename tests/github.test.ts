@@ -1311,3 +1311,39 @@ test("plugin imports copy only usable MCP server endpoints into skills without n
     )("use_skill", { name: "tally" }),
   ).not.toContain("Needs, check");
 });
+
+test("selects each marketplace entry that shares the repository root", async () => {
+  const { publicArchive } = await import("../server/public-import.js");
+  const plugins = [
+    { name: "first", source: "./", skills: ["./packs/one"] },
+    { name: "second", source: ".", skills: ["./packs/two", "./skills/three"] },
+    { name: "default", source: "./" },
+    { name: "remote", source: { source: "github", repo: "hollow/tools" } },
+  ];
+  const fetcher = async () =>
+    new Response(
+      gzipTar([
+        ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+        ["root/.claude-plugin/marketplace.json", JSON.stringify({ plugins })],
+        ...["packs/one", "packs/two", "skills/three"].map(
+          (path): [string, string] => [
+            "root/" + path + "/SKILL.md",
+            "---\nname: " +
+              path.split("/")[1] +
+              "\ndescription: Count entries\n---\n",
+          ],
+        ),
+      ]),
+    );
+  const market = await publicArchive("hollow/bundles", fetcher);
+  expect(market.plugins?.map((p) => p.skillCount)).toEqual([1, 2, 1, 0]);
+  expect(market.plugins?.[3].reason).toBe("In another repo");
+  for (const [index, names] of [
+    ["one"],
+    ["two", "three"],
+    ["three"],
+  ].entries()) {
+    const part = await publicArchive(market.plugins![index].url, fetcher);
+    expect(part.skills.map((s) => s.name)).toEqual(names);
+  }
+});

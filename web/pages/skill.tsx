@@ -211,6 +211,7 @@ function Detail({ name }: { name: string }) {
                         key={g.kind + g.id}
                         className="-mx-2"
                         title={grantName(g)}
+                        meta={g.pending ? g.detail : undefined}
                         trailing={
                           <span className="text-label text-ink-faint">
                             Can {g.level}

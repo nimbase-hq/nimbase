@@ -1,4 +1,5 @@
-import { UserMinus } from "lucide-react";
+import { deliveryError } from "./invite";
+import { Mail, UserMinus } from "lucide-react";
 import { useContext, useState } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
@@ -21,6 +22,15 @@ import {
 type Access = z.infer<typeof skillAccess>;
 type Grant = Access["grants"][number];
 export function grantName(g: Grant) {
+  if (g.pending)
+    return (
+      <>
+        {g.name}{" "}
+        <span className="text-caption text-ink-faint border-line-soft rounded border px-1">
+          Pending
+        </span>
+      </>
+    );
   return g.kind === "workspace" ? "Everyone at " + g.name : g.name;
 }
 export function Share({
@@ -46,6 +56,10 @@ export function Share({
   const url =
     location.origin + (resource === "skills" ? "/s/" : "/k/") + access.link;
   const action = useAction();
+  const base = resource + "/" + name;
+  async function refresh() {
+    update(await request(base + "/access", skillAccess));
+  }
   function save(grants: Grant[]) {
     return action.run(async () => {
       const next = await request(
@@ -53,7 +67,9 @@ export function Share({
         skillAccess.nullable(),
         "PUT",
         {
-          grants: grants.map(({ kind, id, level }) => ({ kind, id, level })),
+          grants: grants
+            .filter((g) => !g.pending)
+            .map(({ kind, id, level }) => ({ kind, id, level })),
         },
       );
       if (!next) {
@@ -63,6 +79,12 @@ export function Share({
       }
       update(next);
       if (!next.canChangeAccess) close();
+    });
+  }
+  function changePending(g: Grant, level: Grant["level"] | null) {
+    return action.run(async () => {
+      await request(base + "/pending/" + g.id, z.null(), "PATCH", { level });
+      await refresh();
     });
   }
   const error = action.error;
@@ -77,6 +99,21 @@ export function Share({
         <SubjectPicker
           grants={access.grants}
           busy={action.busy}
+          invite={
+            workspace.role === "admin" && access.canChangeAccess
+              ? (email) =>
+                  action.run(async () => {
+                    const { unsent } = await request(
+                      base + "/invite-share",
+                      z.object({ unsent: z.array(z.string()) }),
+                      "POST",
+                      { email },
+                    );
+                    await refresh();
+                    if (unsent.length) throw new Error(deliveryError(unsent));
+                  })
+              : undefined
+          }
           includeWorkspace
           add={(g) => save([...access.grants, g])}
         />
@@ -101,11 +138,13 @@ export function Share({
                           key={level}
                           checked={g.level === level}
                           onSelect={() =>
-                            save(
-                              access.grants.map((other) =>
-                                other === g ? { ...g, level } : other,
-                              ),
-                            )
+                            g.pending
+                              ? changePending(g, level)
+                              : save(
+                                  access.grants.map((other) =>
+                                    other === g ? { ...g, level } : other,
+                                  ),
+                                )
                           }
                         >
                           Can {level}
@@ -115,7 +154,9 @@ export function Share({
                       <MenuItem
                         danger
                         onSelect={() =>
-                          save(access.grants.filter((other) => other !== g))
+                          g.pending
+                            ? changePending(g, null)
+                            : save(access.grants.filter((other) => other !== g))
                         }
                       >
                         <UserMinus />
@@ -229,11 +270,13 @@ export function SubjectPicker({
   add,
   busy = false,
   includeWorkspace = false,
+  invite,
 }: {
   grants: Grant[];
   add: (g: Grant) => void;
   busy?: boolean;
   includeWorkspace?: boolean;
+  invite?: (email: string) => void;
 }) {
   const workspace = useContext(Account)!.session.workspace!;
   const members = useResource("people", people);
@@ -259,6 +302,12 @@ export function SubjectPicker({
       detail: "Team",
     })),
   ];
+  const email = query.trim().toLowerCase();
+  const canInvite =
+    invite &&
+    z.email().safeParse(email).success &&
+    !members.data?.some((p) => p.email.toLowerCase() === email) &&
+    !grants.some((g) => g.pending && g.name === email);
   const matches = subjects
     .filter(
       (s) =>
@@ -285,9 +334,30 @@ export function SubjectPicker({
       />
       {query.trim() && (
         <div className="grid">
-          {members.data && groups.data && !matches.length && (
-            <p className="text-ink-faint">No people or teams found.</p>
-          )}
+          {members.data &&
+            groups.data &&
+            !matches.length &&
+            (canInvite ? (
+              <Button
+                variant="bare"
+                className="h-auto justify-start py-2 text-left"
+                disabled={busy}
+                onClick={() => {
+                  invite(email);
+                  search("");
+                }}
+              >
+                <Mail />
+                <span>
+                  Invite {email} and share
+                  <span className="text-label text-ink-faint block font-normal">
+                    Not in {workspace.name} yet. Gets access when they join.
+                  </span>
+                </span>
+              </Button>
+            ) : (
+              <p className="text-ink-faint">No people or teams found.</p>
+            ))}
           {matches.map((s) => (
             <Button
               disabled={busy}

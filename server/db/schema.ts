@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+import { check } from "drizzle-orm/pg-core";
 import {
   pgTable,
   pgEnum,
@@ -581,4 +583,28 @@ export const stackRepoSkill = pgTable(
     resetting: boolean().notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.stackRepoId, t.skillId] })],
+);
+
+export const pendingShare = pgTable(
+  "pending_share",
+  {
+    inviteId: text("invite_id")
+      .notNull()
+      .references(() => invite.id, { onDelete: "cascade" }),
+    skillId: text("skill_id").references(() => skill.id, {
+      onDelete: "cascade",
+    }),
+    stackId: text("stack_id").references(() => stack.id, {
+      onDelete: "cascade",
+    }),
+    level: grantLevel().notNull(),
+    sharedBy: text("shared_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+  },
+  (t) => [
+    unique().on(t.inviteId, t.skillId),
+    unique().on(t.inviteId, t.stackId),
+    check("one_resource", sql`num_nonnulls(${t.skillId}, ${t.stackId}) = 1`),
+  ],
 );

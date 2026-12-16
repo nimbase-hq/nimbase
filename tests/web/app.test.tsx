@@ -224,35 +224,38 @@ test("creates the first skill, reads markdown and switches files", async () => {
   const user = await open();
   expect(await screen.findByText("No skills yet")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "New skill" }));
-  await user.type(screen.getByLabelText("Name"), "draft");
+  const name = screen.getByPlaceholderText("code-review");
+  await user.type(name, "-Code _Review! ");
+  expect((name as HTMLInputElement).value).toBe("-code-review-");
   await user.type(screen.getByLabelText("Description"), "Prepare notes");
   await user.type(screen.getByLabelText("Instructions"), "# Notes");
   await user.click(screen.getByRole("button", { name: "Create" }));
   expect(await screen.findByRole("heading", { name: "Notes" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "Needs" })).toBeTruthy();
-  const rows = within(
-    screen.getByRole("heading", { name: "Needs" }).parentElement!,
-  ).getAllByRole("listitem");
+  const linear = screen.getByRole("button", { name: "linear" });
+  await user.click(linear);
+  expect(linear.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByText("Reads issues")).toBeTruthy();
   expect(
-    within(rows[0])
-      .getAllByRole("term")
-      .map((el) => el.textContent),
-  ).toEqual(["MCP", "or CLI"]);
-  expect(
-    within(rows[0]).getByTitle(
-      "https://mcp.linear.app/" + "long-path/".repeat(12),
-    ),
+    screen.getByTitle("https://mcp.linear.app/" + "long-path/".repeat(12)),
   ).toBeTruthy();
-  expect(within(rows[0]).getByText("Reads issues")).toBeTruthy();
-  expect(rows[1].textContent).toBe("githubCLIgh");
-  expect(rows[2].textContent).toBe("figma");
+  expect(screen.getByTitle("linear")).toBeTruthy();
+  expect(screen.getByText("MCP")).toBeTruthy();
+  expect(screen.getByText("CLI")).toBeTruthy();
+  expect(screen.getByText("Either works.")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "github" }));
+  expect(screen.queryByText("Either works.")).toBeNull();
+  expect(screen.getByTitle("gh")).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByTitle("gh")).toBeNull();
+  expect(screen.getByRole("button", { name: "figma" })).toBeTruthy();
   expect(screen.getByRole("columnheader", { name: "Step" })).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith(
     "/api/skills",
     expect.objectContaining({
       method: "POST",
       body: JSON.stringify({
-        name: "draft",
+        name: "code-review",
         description: "Prepare notes",
         instructions: "# Notes",
         files: [],

@@ -83,7 +83,7 @@ function open(path: string, data: Record<string, unknown> = {}) {
   );
   return { user: userEvent.setup(), fetch, routes };
 }
-const button = (name: string) => screen.findByRole("button", { name });
+const button = (name: string | RegExp) => screen.findByRole("button", { name });
 test("admin changes a role and sees the last admin refusal", async () => {
   const { user, fetch, routes } = open("/people", {
     "PATCH people/b": {},
@@ -256,6 +256,57 @@ test("invalid invite", async () => {
   expect(
     screen.getByRole("link", { name: "Go to Nimbase" }).getAttribute("href"),
   ).toBe("/");
+});
+test("invites an unmatched email and shows its pending share in both access lists", async () => {
+  const email = "reed@vale.example";
+  const existing = {
+    id: colleague.id,
+    kind: "user",
+    name: colleague.name,
+    detail: colleague.email,
+    level: "edit",
+  };
+  const { user, routes } = open("/skills/review", {
+    "skills/review/access": { ...permission, grants: [existing] },
+    "POST skills/review/invite-share": { unsent: [] },
+  });
+  await user.click(await button("Share"));
+  const search = screen.getByLabelText("Add a person or team");
+  await user.type(search, colleague.email.toUpperCase());
+  await screen.findByText("No people or teams found.");
+  await user.clear(search);
+  await user.type(search, email);
+  routes["skills/review/access"] = {
+    ...permission,
+    grants: [
+      existing,
+      {
+        id: "invite",
+        kind: "user",
+        pending: true,
+        name: email,
+        level: "use",
+        detail: "Invite sent. Gets access when they join.",
+      },
+    ],
+  };
+  await user.click(await button(/Invite reed@vale.example and share/));
+  await within(screen.getByRole("dialog")).findByText("Pending");
+  await user.click(await button("Done"));
+  await screen.findByText("Pending");
+  await screen.findByText("Invite sent. Gets access when they join.");
+});
+test("workspace members who can share cannot invite from the picker", async () => {
+  const { user } = open("/skills/review", {
+    session: { ...session, workspace: { ...workspace, role: "member" } },
+  });
+  await user.click(await button("Share"));
+  await user.type(
+    screen.getByLabelText("Add a person or team"),
+    "reed@vale.example",
+  );
+  await screen.findByText("No people or teams found.");
+  expect(screen.queryByText(/Invite .* and share/)).toBeNull();
 });
 test("shares with each subject, changes a level and removes access", async () => {
   const { user, fetch, routes } = open("/skills/review");
@@ -521,6 +572,9 @@ test("shows the skills using a stack need in the rail", async () => {
   });
   const heading = await screen.findByRole("heading", { name: "Needs" });
   const rail = within(heading.closest("aside")!);
+  const chip = rail.getByRole("button", { name: "github, used by 1 skill" });
+  expect(within(chip).getByText("1")).toBeTruthy();
+  await userEvent.click(chip);
   expect(rail.getByText("Used by")).toBeTruthy();
   expect(rail.getByRole("link", { name: "review" }).getAttribute("href")).toBe(
     "/skills/review",

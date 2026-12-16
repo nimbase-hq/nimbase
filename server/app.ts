@@ -18,6 +18,7 @@ import {
   directory,
   inviteList,
   inviteInput,
+  email,
   deliver,
   changeMember,
   cancelInvite,
@@ -62,6 +63,7 @@ import {
   stack,
   stackSkill,
   stackGrant,
+  pendingShare,
   stackState,
   importRun,
   skillGrant,
@@ -1142,6 +1144,10 @@ export function createApp(
           ]),
         ].sort())
           await lockWorkspace(tx, id);
+        const shares = await tx
+          .select()
+          .from(pendingShare)
+          .where(eq(pendingShare.inviteId, initial.id));
         const [used] = await tx
           .delete(invite)
           .where(and(eq(invite.token, token), gt(invite.expiresAt, new Date())))
@@ -1155,6 +1161,27 @@ export function createApp(
           .select()
           .from(membership)
           .where(eq(membership.userId, uid));
+        for (const share of shares) {
+          const values = {
+            kind: "user" as const,
+            subjectId: uid,
+            level: share.level,
+          };
+          if (share.skillId)
+            await tx
+              .insert(skillGrant)
+              .values({ ...values, skillId: share.skillId })
+              .onConflictDoNothing();
+          if (share.stackId)
+            await tx
+              .insert(stackGrant)
+              .values({
+                ...values,
+                stackId: share.stackId,
+                sharedBy: share.sharedBy,
+              })
+              .onConflictDoNothing();
+        }
         if (member?.workspaceId === dest.id)
           return api.workspace.parse({ ...dest, role: member.role });
         await checkWorkspaceCapacity(tx, dest.id, joiningUser.email);
@@ -1560,6 +1587,70 @@ export function createApp(
   for (const resource of [skill, stack]) {
     const grant = resource === skill ? skillGrant : stackGrant;
     const key = grant === skillGrant ? skillGrant.skillId : stackGrant.stackId;
+    const base = resource === skill ? "/api/skills/:name" : "/api/stacks/:name";
+    const pendingKey =
+      resource === skill ? pendingShare.skillId : pendingShare.stackId;
+    app.post(base + "/invite-share", async (c) => {
+      const a = c.get("access");
+      const input = await body(c, z.object({ email }));
+      const result = await deliver(
+        db,
+        sender,
+        a.userId,
+        async () => ({ emails: [input.email] }),
+        undefined,
+        async (tx, inviteId, workspaceId) => {
+          const { id, level } = await skillPermission(
+            tx,
+            { userId: a.userId, workspaceId },
+            c.req.param("name")!,
+            resource,
+          );
+          requireEdit(level);
+          await tx
+            .insert(pendingShare)
+            .values({
+              inviteId,
+              ...(resource === skill ? { skillId: id } : { stackId: id }),
+              level: "use",
+              sharedBy: a.userId,
+            })
+            .onConflictDoNothing();
+        },
+      );
+      return c.json({ unsent: result.unsent });
+    });
+    app.patch(base + "/pending/:inviteId", async (c) => {
+      const a = c.get("access");
+      return c.json(
+        await db.transaction(async (tx) => {
+          await lockWorkspace(tx, a.workspaceId);
+          const { id, level } = await skillPermission(
+            tx,
+            a,
+            c.req.param("name")!,
+            resource,
+          );
+          requireEdit(level);
+          const input = await body(
+            c,
+            z.object({ level: api.level.nullable() }),
+          );
+          const target = and(
+            eq(pendingKey, id),
+            eq(pendingShare.inviteId, c.req.param("inviteId")!),
+          );
+          await checkGrantLevels(tx, resource, id, input.level === "edit");
+          if (input.level)
+            await tx
+              .update(pendingShare)
+              .set({ level: input.level })
+              .where(target);
+          else await tx.delete(pendingShare).where(target);
+          return null;
+        }),
+      );
+    });
     app.on(
       ["GET", "PUT"],
       resource === skill
@@ -1658,6 +1749,15 @@ export function createApp(
               )!,
               level: g.level,
             }));
+            const pending = await tx
+              .select({
+                id: invite.id,
+                name: invite.email,
+                level: pendingShare.level,
+              })
+              .from(pendingShare)
+              .innerJoin(invite, eq(invite.id, pendingShare.inviteId))
+              .where(and(eq(pendingKey, id), gt(invite.expiresAt, new Date())));
             const permission =
               c.req.method === "PUT"
                 ? await skillPermission(
@@ -1675,7 +1775,15 @@ export function createApp(
               ? api.skillAccess.parse({
                   ...permission,
                   publicLinks: ws.publicLinks,
-                  grants,
+                  grants: [
+                    ...grants,
+                    ...pending.map((p) => ({
+                      ...p,
+                      kind: "user",
+                      pending: true,
+                      detail: "Invite sent. Gets access when they join.",
+                    })),
+                  ],
                   ...(ws.publicLinks
                     ? (
                         await tx

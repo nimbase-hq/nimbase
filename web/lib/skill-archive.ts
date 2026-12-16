@@ -60,7 +60,9 @@ export async function readArchive(file: File, visible: readonly string[]) {
   const shape = await shapeAt(root);
   const parts = shape.plugins
     ? await Promise.all(
-        shape.plugins.filter((p) => p.folder).map((p) => shapeAt(p.folder)),
+        shape.plugins
+          .filter((p) => p.folder)
+          .map((p) => p.rootPlugin?.() ?? shapeAt(p.folder)),
       )
     : [shape];
   const inheritedByFolder = new Map<string, { name: string; mcp: string }[]>();

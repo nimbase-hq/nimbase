@@ -10,7 +10,7 @@ import { Card } from "../components/ui/card";
 import { ListRow } from "../components/ui/list-row";
 export function Details({ children }: { children?: ReactNode }) {
   return (
-    <aside className="w-75 space-y-6">
+    <aside className="w-75 max-w-full space-y-6">
       {children}
       <section>
         <h2 className="text-caption text-ink-faint font-medium">Shared with</h2>
@@ -82,7 +82,7 @@ export function SkillPage({
 export default function Skill() {
   return (
     <SkillPage>
-      <div className="flex items-start gap-6">
+      <div className="flex flex-col items-start gap-6 lg:flex-row">
         <nav
           aria-label="Files"
           className="text-label w-46 space-y-0.5 font-mono"
@@ -135,14 +135,14 @@ export default function Skill() {
                 name: "linear",
                 description: "Reads and updates issues",
                 mcp: "https://mcp.linear.app/mcp",
-                cli: "linear",
               },
               {
                 name: "github",
                 description: "Opens the release pull request",
+                mcp: "https://code.example/mcp",
                 cli: "gh",
               },
-              { name: "figma" },
+              { name: "deploy-cli", cli: "deployctl" },
             ]}
           />
         </Details>

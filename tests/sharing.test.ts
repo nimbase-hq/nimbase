@@ -279,3 +279,69 @@ test("preview imports and follow their sources", async () => {
   ).toContain("remove · old");
   expect(await update({ dry_run: true })).toBe("Already up to date.");
 });
+
+test("pending shares reuse the invite and become grants on acceptance", async () => {
+  const admin = await person("Wren", "wren@hollow.example");
+  const editor = await person("Lark", "lark@hollow.example");
+  const email = "reed@hollow.example";
+  const guest = await person("Reed", email);
+  const ws = await (
+    await admin.request("workspaces", "POST", { name: "Hollow" })
+  ).json();
+  await db.client
+    .insert(membership)
+    .values({ workspaceId: ws.id, userId: editor.userId, role: "member" });
+  for (const name of ["keep", "remove"]) {
+    await admin.request("skills", "POST", {
+      name,
+      description: "Notes",
+      instructions: "Draft",
+    });
+    const base = "skills/" + name;
+    await admin.request(base + "/access", "PUT", {
+      grants: [{ kind: "user", id: editor.userId, level: "edit" }],
+    });
+    expect(
+      (await editor.request(base + "/invite-share", "POST", { email })).status,
+    ).toBe(403);
+    expect(
+      (await admin.request(base + "/invite-share", "POST", { email })).status,
+    ).toBe(200);
+  }
+  const original = (await (await admin.request("invites")).json()).invites[0];
+  await admin.request("stacks", "POST", { name: "kit", description: "Notes" });
+  expect(
+    (await admin.request("stacks/kit/invite-share", "POST", { email })).status,
+  ).toBe(200);
+  expect(
+    (
+      await admin.request("stacks/kit/pending/" + original.id, "PATCH", {
+        level: "edit",
+      })
+    ).status,
+  ).toBe(200);
+  const { invites } = await (await admin.request("invites")).json();
+  expect(invites).toHaveLength(1);
+  const pending = invites[0];
+  expect(pending.token).toBe(original.token);
+  expect(
+    (
+      await admin.request("skills/remove/pending/" + pending.id, "PATCH", {
+        level: null,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await guest.request("invites/" + pending.token + "/accept", "POST"))
+      .status,
+  ).toBe(200);
+  expect(
+    (await (await guest.request("skills/keep/access")).json()).grants,
+  ).toContainEqual(
+    expect.objectContaining({ kind: "user", id: guest.userId, level: "use" }),
+  );
+  expect((await (await guest.request("stacks/kit/access")).json()).level).toBe(
+    "edit",
+  );
+  expect((await guest.request("skills/remove")).status).toBe(404);
+});

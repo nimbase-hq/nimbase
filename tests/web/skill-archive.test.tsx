@@ -157,3 +157,21 @@ test("marketplace ZIP skills inherit servers from their own plugin", async () =>
     ["two", [{ name: "tracker", mcp: "two" }]],
   ]);
 });
+
+test("imports only skills declared by root marketplace entries in a ZIP", async () => {
+  const rows = await archive({
+    "marketplace.json": strToU8(
+      JSON.stringify({
+        plugins: ["one", "two"].map((name) => ({
+          name,
+          source: "./",
+          skills: ["./packs/" + name],
+        })),
+      }),
+    ),
+    "packs/one/SKILL.md": doc("one"),
+    "packs/two/SKILL.md": doc("two"),
+    "packs/extra/SKILL.md": doc("extra"),
+  });
+  expect(rows.map((row) => row.name)).toEqual(["one", "two"]);
+});

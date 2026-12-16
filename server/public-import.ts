@@ -8,7 +8,7 @@ import { groupSkills, repoShape, join } from "./repo-shape.js";
 export function githubLink(input: string) {
   const match =
     /^(?:((?:https:\/\/)?github\.com\/))?([a-zA-Z0-9-]+\/[\w.-]+)(?:\/(tree|blob)\/([^/?#]+)(?:\/([^?#]*))?)?\/?$/.exec(
-      input.trim(),
+      input.trim().replace(/#plugin=[^#]*$/, ""),
     );
   const invalid = () =>
     new SkillError(400, "Paste a link to a GitHub repo or folder.");
@@ -108,11 +108,17 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     repo +
     "/tree/" +
     join(ref, path).split("/").map(encodeURIComponent).join("/");
+  const catalog = await repoShape(entries, folder, link, (e) => e.data);
+  const selector = /#plugin=([^#]*)$/.exec(url.trim());
+  const plugin = catalog.plugins?.find(
+    (p) => selector && p.rootPlugin && p.url.endsWith(selector[0]),
+  );
+  if (selector && !plugin) throw new SkillError(400, "Plugin not found.");
   const {
     entries: selected,
     readPluginNeeds,
     ...shape
-  } = await repoShape(entries, folder, link, (e) => e.data);
+  } = plugin?.rootPlugin?.() ?? catalog;
   if (shape.plugins && !shape.plugins.length)
     throw new SkillError(400, "No plugins with skills found.");
   const pluginNeeds = await readPluginNeeds?.();
@@ -168,5 +174,13 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       url: link(folder),
     };
   });
-  return { url: link(folder), repo, ref, sha, skills, folder, ...shape };
+  return {
+    url: plugin?.url ?? link(folder),
+    repo,
+    ref,
+    sha,
+    skills,
+    folder,
+    ...shape,
+  };
 }

@@ -5,7 +5,7 @@ import {
   memberCount,
   syncSeats,
 } from "./billing.js";
-import { and, eq, inArray, sql, max, desc, gt } from "drizzle-orm";
+import { and, eq, inArray, sql, max, desc, gt, lte } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { inviteMessage, type Sender } from "./email.js";
@@ -26,6 +26,7 @@ import {
   workspace,
   membership,
   invite,
+  pendingShare,
 } from "./db/schema.js";
 export async function checkWorkspaceCapacity(
   tx: Db,
@@ -239,10 +240,26 @@ export async function deliver(
   uid: string,
   input: () => Promise<{ emails: string[] }>,
   id?: string,
+  share?: (tx: Db, inviteId: string, workspaceId: string) => Promise<void>,
 ) {
   const { list, messages } = await db.transaction(async (tx) => {
     const { workspaceId } = await memberContext(tx, uid, true);
-    const expiresAt = new Date(Date.now() + 7 * 86400000);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 7 * 86400000);
+    await tx.delete(pendingShare).where(
+      inArray(
+        pendingShare.inviteId,
+        tx
+          .select({ id: invite.id })
+          .from(invite)
+          .where(
+            and(
+              eq(invite.workspaceId, workspaceId),
+              lte(invite.expiresAt, now),
+            ),
+          ),
+      ),
+    );
     let recipients;
     if (id) {
       recipients = await tx
@@ -271,6 +288,22 @@ export async function deliver(
         );
       recipients = [];
       for (const email of emails) {
+        if (share) {
+          const [existing] = await tx
+            .select()
+            .from(invite)
+            .where(
+              and(
+                eq(invite.workspaceId, workspaceId),
+                eq(invite.email, email),
+                gt(invite.expiresAt, now),
+              ),
+            );
+          if (existing) {
+            await share(tx, existing.id, workspaceId);
+            continue;
+          }
+        }
         const values = {
           expiresAt,
           invitedBy: uid,
@@ -284,15 +317,13 @@ export async function deliver(
             set: values,
           })
           .returning();
+        if (share) await share(tx, row.id, workspaceId);
         recipients.push(row);
       }
     }
     const pending = await tx.$count(
       invite,
-      and(
-        eq(invite.workspaceId, workspaceId),
-        gt(invite.expiresAt, new Date()),
-      ),
+      and(eq(invite.workspaceId, workspaceId), gt(invite.expiresAt, now)),
     );
     await checkWorkspaceCapacity(tx, workspaceId);
     if (pending > 100)

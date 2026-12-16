@@ -239,6 +239,7 @@ export const skillAccess = z.object({
       id: z.string(),
       name: z.string(),
       detail: z.string(),
+      pending: z.literal(true).optional(),
       level,
     }),
   ),

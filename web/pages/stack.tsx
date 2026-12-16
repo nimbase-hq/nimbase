@@ -5,7 +5,7 @@ import { UsageCells, UsesHeader, sortedUses } from "./usage";
 import { GitHubMark } from "../components/ui/github-mark";
 import { Account } from "../session";
 import { ago } from "../lib/api";
-import { useContext, useEffect, useState } from "react";
+import { useId, useContext, useEffect, useState } from "react";
 import {
   Link,
   useLocation,
@@ -68,19 +68,31 @@ export type StackContext = {
   stacks: z.infer<typeof stackList>;
 };
 function AgentSwitch({
+  labeled = false,
   name,
   on,
   changed,
 }: {
+  labeled?: boolean;
   name: string;
   on: boolean;
   changed: (on: boolean) => void;
 }) {
   const action = useAction();
+  const id = useId();
   return (
     <>
+      {labeled && (
+        <span
+          id={id}
+          className="text-label text-ink-faint border-line-soft border-l pl-2"
+        >
+          Used by my agents
+        </span>
+      )}
       <Segmented
-        aria-label="Used by my agents"
+        aria-label={labeled ? undefined : "Used by my agents"}
+        aria-labelledby={labeled ? id : undefined}
         className="text-caption [&>button:first-child[data-state=on]]:bg-ink [&>button:first-child[data-state=on]]:text-paper h-6"
         options={["On", "Off"]}
         value={on ? "On" : "Off"}
@@ -709,12 +721,14 @@ function Detail({ name }: { name: string }) {
   async function saveSkills(skills: string[]) {
     detail.setData(await request(path, stack, "PUT", { skills }));
   }
+  const showSharing =
+    access.data && (data?.connection || access.data.grants.length > 0);
   const skills = data && (
     <div
       className={
         data.needs.length
           ? "grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
-          : data.connection
+          : showSharing
             ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]"
             : undefined
       }
@@ -820,17 +834,24 @@ function Detail({ name }: { name: string }) {
           </p>
         )}
       </div>
-      {(data.needs.length > 0 || (data.connection && access.data)) && (
+      {(data.needs.length > 0 || showSharing) && (
         <aside className="grid min-w-0 gap-6">
           <Needs needs={data.needs} />
-          {data.connection && access.data && (
+          {showSharing && access.data && (
             <section className="grid gap-2">
               <h2 className="text-label text-ink-faint">Shared with</h2>
               {access.data.grants.length ? (
                 access.data.grants.map((g) => (
                   <p key={g.kind + g.id} className="flex justify-between gap-2">
-                    {grantName(g)}{" "}
-                    <span className="text-ink-faint">Can use</span>
+                    <span>
+                      {grantName(g)}
+                      {g.pending && (
+                        <span className="text-label text-ink-faint block">
+                          {g.detail}
+                        </span>
+                      )}
+                    </span>{" "}
+                    <span className="text-ink-faint">Can {g.level}</span>
                   </p>
                 ))
               ) : (
@@ -868,6 +889,7 @@ function Detail({ name }: { name: string }) {
               <div className="flex items-center gap-2">
                 <h1 className="text-title font-mono font-semibold">{name}</h1>
                 <AgentSwitch
+                  labeled
                   {...data}
                   changed={(on) => {
                     detail.setData({ ...data, on, isNew: false });

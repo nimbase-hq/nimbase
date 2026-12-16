@@ -54,14 +54,17 @@ async function detect(
         },
       ]
     ).map(async (p) => {
-      const part = p.folder
-        ? await repoShape(
-            entries.filter((e) => e.path.startsWith(p.folder + "/")),
-            p.folder,
-            (q) => q,
-            read,
-          )
-        : shape;
+      const part =
+        "rootPlugin" in p && p.rootPlugin
+          ? p.rootPlugin()
+          : p.folder
+            ? await repoShape(
+                entries.filter((e) => e.path.startsWith(p.folder + "/")),
+                p.folder,
+                (q) => q,
+                read,
+              )
+            : shape;
       return {
         ...p,
         version: part.plugin?.version,

@@ -183,7 +183,7 @@ export function GitHubPicker({
               type="submit"
               disabled={!url || action.busy}
             >
-              Find skills
+              {action.busy ? "Finding…" : "Find skills"}
             </Button>
           </div>
         </form>
