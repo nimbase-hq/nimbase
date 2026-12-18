@@ -973,6 +973,77 @@ test.each(["admin", "member", "sparse", "empty"])(
     expect(Boolean(screen.queryByText("By person"))).toBe(role === "admin");
   },
 );
+test("paginates usage and resets pages when the report changes", async () => {
+  const { Usage } = await import("../../web/pages/usage");
+  const lastUsed = new Date().toISOString();
+  const data = {
+    total: 231,
+    lastUsed,
+    skillsUsed: 21,
+    visibleSkills: 42,
+    byAgent: [],
+    days: [{ day: "2026-12-02", uses: 231 }],
+    topSkills: Array.from({ length: 21 }, (_, i) => ({
+      ...detail,
+      name: `used-${i + 1}`,
+      uses: 21 - i,
+      lastUsed,
+    })),
+    unused: Array.from({ length: 21 }, (_, i) => ({
+      ...detail,
+      name: `unused-${i + 1}`,
+      uses: 0,
+      lastUsed: null,
+    })),
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(data)),
+  );
+  const user = userEvent.setup();
+  render(
+    <MemoryRouter>
+      <Usage />
+    </MemoryRouter>,
+  );
+  await screen.findByRole("button", { name: "All 42 skills" });
+  expect(screen.getAllByRole("link")).toHaveLength(8);
+  expect(
+    screen.queryByRole("navigation", { name: "Skills pagination" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("button", { name: "All 42 skills" }));
+  expect(screen.getAllByRole("link")).toHaveLength(20);
+  expect(screen.getByRole("status").textContent).toBe("1–20 of 42");
+  expect(
+    (screen.getByRole("button", { name: "Previous page" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(screen.getByRole("status").textContent).toBe("21–40 of 42");
+  expect(screen.getAllByRole("link")[0].textContent).toBe("used-21");
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(screen.getByRole("status").textContent).toBe("41–42 of 42");
+  expect(screen.getAllByRole("link")).toHaveLength(2);
+  expect(
+    (screen.getByRole("button", { name: "Next page" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Previous page" }));
+  expect(screen.getByRole("status").textContent).toBe("21–40 of 42");
+  await user.click(screen.getByRole("button", { name: "Uses ↓" }));
+  expect(screen.getByRole("status").textContent).toBe("1–20 of 42");
+  expect(screen.getAllByRole("link")[0].textContent).toBe("unused-1");
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  await user.click(screen.getByRole("button", { name: "21 unused" }));
+  expect(screen.getByRole("status").textContent).toBe("1–20 of 21");
+  await user.click(screen.getByRole("button", { name: "Next page" }));
+  expect(screen.getByRole("status").textContent).toBe("21–21 of 21");
+  await user.click(screen.getByRole("button", { name: "Time window" }));
+  await user.click(
+    screen.getByRole("menuitemcheckbox", { name: "Last 7 days" }),
+  );
+  expect(await screen.findByText("1–20 of 21")).toBeTruthy();
+});
 test("sorts the skills table by uses", async () => {
   serve(session, [
     { ...detail, name: "elm", uses: 1 },

@@ -1,6 +1,7 @@
 import { Button } from "../components/ui/button";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { z } from "zod";
 import { usage, workspaceUsage, skillList } from "../../shared/skills";
 import { ago, useResource } from "../lib/api";
@@ -14,6 +15,7 @@ import {
 import { PageHeader } from "../components/page-header";
 import { Select } from "../components/ui/select";
 import { Card } from "../components/ui/card";
+import { IconButton } from "../components/ui/icon-button";
 
 type Row = z.infer<typeof skillList>[number];
 export function sortedUses<T extends Pick<Row, "uses">>(
@@ -184,6 +186,7 @@ export function SkillUsage({ data }: { data: z.infer<typeof usage> }) {
 }
 type View = "Top skills" | "All skills" | "Unused";
 type Report = z.infer<typeof workspaceUsage>;
+const pageSize = 20;
 const caption = "text-label text-ink-faint mb-2";
 const linkStyle =
   "text-accent text-label h-auto rounded-none px-0 font-normal hover:bg-transparent hover:underline";
@@ -281,12 +284,17 @@ function UsageTable({
   change: (view: View) => void;
 }) {
   const [direction, sort] = useState(-1);
+  const [page, setPage] = useState(0);
   const rows =
     view === "Unused"
       ? data.unused
       : view === "Top skills"
         ? data.topSkills.slice(0, 8)
         : [...data.topSkills, ...data.unused];
+  const lastPage = Math.max(0, Math.ceil(rows.length / pageSize) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const start = currentPage * pageSize;
+  const end = Math.min(start + pageSize, rows.length);
   return (
     <section>
       <h2 className={caption}>{view}</h2>
@@ -302,27 +310,65 @@ function UsageTable({
             <TableHeaderRow>
               <TableHead>Skill</TableHead>
               <TableHead />
-              <UsesHeader direction={direction} change={sort} label="Uses" />
+              <UsesHeader
+                direction={direction}
+                change={(value) => {
+                  sort(value);
+                  setPage(0);
+                }}
+                label="Uses"
+              />
               <TableHead>Last used</TableHead>
             </TableHeaderRow>
           </thead>
           <tbody>
-            {sortedUses(rows, direction).map((r) => (
-              <TableRow key={r.name}>
-                <TableCell className="truncate font-mono">
-                  <Link to={"/skills/" + r.name}>{r.name}</Link>
-                </TableCell>
-                <TableCell>
-                  <Meter
-                    small
-                    share={(r.uses ?? 0) / (data.topSkills[0]?.uses || 1)}
-                  />
-                </TableCell>
-                <UsageCells row={r.uses ? r : { ...r, lastUsed: null }} />
-              </TableRow>
-            ))}
+            {sortedUses(rows, direction)
+              .slice(start, end)
+              .map((r) => (
+                <TableRow key={r.name}>
+                  <TableCell className="truncate font-mono">
+                    <Link to={"/skills/" + r.name}>{r.name}</Link>
+                  </TableCell>
+                  <TableCell>
+                    <Meter
+                      small
+                      share={(r.uses ?? 0) / (data.topSkills[0]?.uses || 1)}
+                    />
+                  </TableCell>
+                  <UsageCells row={r.uses ? r : { ...r, lastUsed: null }} />
+                </TableRow>
+              ))}
           </tbody>
         </Table>
+        {rows.length > pageSize && (
+          <nav
+            aria-label="Skills pagination"
+            className="border-line-soft flex items-center justify-between border-t px-3 py-2"
+          >
+            <span
+              className="text-caption text-ink-faint tabular-nums"
+              role="status"
+            >
+              {start + 1}–{end} of {rows.length}
+            </span>
+            <div className="flex gap-1">
+              <IconButton
+                aria-label="Previous page"
+                disabled={currentPage === 0}
+                onClick={() => setPage(currentPage - 1)}
+              >
+                <ChevronLeft />
+              </IconButton>
+              <IconButton
+                aria-label="Next page"
+                disabled={currentPage === lastPage}
+                onClick={() => setPage(currentPage + 1)}
+              >
+                <ChevronRight />
+              </IconButton>
+            </div>
+          </nav>
+        )}
       </Card>
       <Button
         variant="bare"
@@ -432,7 +478,7 @@ export function Usage() {
                   <div className="grid min-w-0 content-start gap-6">
                     <DailyChart days={data.days} />
                     <UsageTable
-                      key={view}
+                      key={view + days}
                       data={data}
                       view={view}
                       change={setView}

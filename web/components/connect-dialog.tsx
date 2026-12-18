@@ -104,11 +104,6 @@ function AgentPicker({ onSelect }: { onSelect: (agent: Agent) => void }) {
         prompt={setupPrompt(window.location.origin)}
         label="Copy prompt for another agent"
       />
-      <Button variant="bare" asChild>
-        <a href="/setup.md" target="_blank" rel="noopener noreferrer">
-          Step-by-step setup for every client <ArrowUpRight />
-        </a>
-      </Button>
     </div>
   );
 }
