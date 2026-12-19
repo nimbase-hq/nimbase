@@ -1,5 +1,4 @@
 import { Needs } from "../components/needs";
-import { SkillUsage } from "./usage";
 import { Tag } from "../components/ui/tag";
 import { GitHubMark } from "../components/ui/github-mark";
 import { History } from "./history";
@@ -70,6 +69,11 @@ function Detail({ name }: { name: string }) {
                     {name}
                   </h1>
                   {data.source && <Tag>Read-only</Tag>}
+                  {data.offStack && (
+                    <Tag title={data.offStack + " is off"}>
+                      Off for your agents
+                    </Tag>
+                  )}
                 </div>
                 <p>{data.description}</p>
                 {message && <p role="status">{message}</p>}
@@ -82,6 +86,17 @@ function Detail({ name }: { name: string }) {
                     ? `${data.authorName.trim().split(/\s+/)[0]}'s agent`
                     : data.authorName}{" "}
                   · {ago(data.createdAt)}
+                  {data.usage && (
+                    <>
+                      {" "}
+                      ·{" "}
+                      {data.usage.total > 0
+                        ? `${data.usage.total} ${data.usage.total === 1 ? "use" : "uses"} in 30 days`
+                        : data.usage.lastUsed
+                          ? "No uses in 30 days"
+                          : "No uses yet"}
+                    </>
+                  )}
                 </p>
               </div>
               {data.source ? (
@@ -146,91 +161,106 @@ function Detail({ name }: { name: string }) {
                   <Files data={data} />
                   <aside className="min-w-0 lg:w-72 [&>section]:mb-6">
                     <Needs needs={data.needs} />
+                    <section>
+                      <h2 className="text-caption text-ink-faint font-medium">
+                        Shared with
+                      </h2>
+                      {access.error && (
+                        <p className="text-danger">{access.error}</p>
+                      )}
+                      {access.data?.grants.length === 0 &&
+                        !access.data.link && (
+                          <ListRow
+                            className="-mx-2"
+                            title={data.createdByMe ? "Only you" : "Not shared"}
+                          />
+                        )}
+                      {access.data?.grants.map((g) => (
+                        <ListRow
+                          key={g.kind + g.id}
+                          className="-mx-2"
+                          title={grantName(g)}
+                          meta={g.pending ? g.detail : undefined}
+                          trailing={
+                            <span className="text-label text-ink-faint">
+                              Can {g.level}
+                            </span>
+                          }
+                        />
+                      ))}
+                      {access.data?.link && (
+                        <ListRow
+                          className="-mx-2"
+                          title="Anyone with the link"
+                          trailing={
+                            <span className="text-label text-ink-faint">
+                              Can view
+                            </span>
+                          }
+                        />
+                      )}
+                    </section>
                     {(data.source || data.origin) && (
-                      <section className="grid justify-items-start gap-2">
-                        <h2 className="text-caption text-ink-faint">
+                      <section>
+                        <h2 className="text-caption text-ink-faint font-medium">
                           {data.source ? "Lives in" : "Imported from"}
                         </h2>
-                        <a
-                          href={data.source?.url ?? data.origin?.url}
-                          className="flex w-full items-center justify-between gap-2"
-                        >
-                          <span className="min-w-0 break-words">
-                            {data.source?.fullName ?? data.origin?.repo}
-                            <span className="text-ink-faint block">
-                              {data.source
-                                ? (data.source.folder || ".") +
-                                  " on " +
-                                  data.source.branch
-                                : data.origin &&
-                                  (decodeURIComponent(
-                                    new URL(data.origin.url).pathname
-                                      .split("/")
-                                      .slice(5)
-                                      .join("/"),
-                                  ) || ".") +
-                                    " at " +
-                                    data.origin.sha.slice(0, 7)}
-                            </span>
-                          </span>
-                          <GitHubMark className="text-ink-faint" />
-                        </a>
-                        {data.origin && data.access === "edit" && (
-                          <Button
-                            disabled={action.busy}
-                            onClick={() =>
-                              action.run(async () => {
-                                const result = await request(
-                                  "skills/" + name + "/update-from-origin",
-                                  z.object({ message: z.string() }),
-                                  "POST",
-                                );
-                                setMessage(result.message);
-                                setData(
-                                  await request("skills/" + name, skillDetail),
-                                );
-                              })
-                            }
-                          >
-                            Update from GitHub
-                          </Button>
-                        )}
+                        <ListRow
+                          className="-mx-2"
+                          leading={<GitHubMark className="text-ink-faint" />}
+                          title={
+                            <a
+                              href={data.source?.url ?? data.origin?.url}
+                              className="text-label font-mono break-words hover:underline"
+                            >
+                              {data.source?.fullName ?? data.origin?.repo}
+                            </a>
+                          }
+                          meta={
+                            data.source
+                              ? (data.source.folder || ".") +
+                                " on " +
+                                data.source.branch
+                              : data.origin &&
+                                (decodeURIComponent(
+                                  new URL(data.origin.url).pathname
+                                    .split("/")
+                                    .slice(5)
+                                    .join("/"),
+                                ) || ".") +
+                                  " at " +
+                                  data.origin.sha.slice(0, 7)
+                          }
+                          trailing={
+                            data.origin &&
+                            data.access === "edit" && (
+                              <Button
+                                aria-label="Update from GitHub"
+                                disabled={action.busy}
+                                onClick={() =>
+                                  action.run(async () => {
+                                    const result = await request(
+                                      "skills/" + name + "/update-from-origin",
+                                      z.object({ message: z.string() }),
+                                      "POST",
+                                    );
+                                    setMessage(result.message);
+                                    setData(
+                                      await request(
+                                        "skills/" + name,
+                                        skillDetail,
+                                      ),
+                                    );
+                                  })
+                                }
+                              >
+                                Update
+                              </Button>
+                            )
+                          }
+                        />
                       </section>
                     )}
-                    <h2 className="text-caption text-ink-faint font-medium">
-                      Shared with
-                    </h2>
-                    {access.error && (
-                      <p className="text-danger">{access.error}</p>
-                    )}
-                    {access.data?.grants.length === 0 && !access.data.link && (
-                      <p>{data.createdByMe ? "Only you" : "Not shared"}</p>
-                    )}
-                    {access.data?.grants.map((g) => (
-                      <ListRow
-                        key={g.kind + g.id}
-                        className="-mx-2"
-                        title={grantName(g)}
-                        meta={g.pending ? g.detail : undefined}
-                        trailing={
-                          <span className="text-label text-ink-faint">
-                            Can {g.level}
-                          </span>
-                        }
-                      />
-                    ))}
-                    {access.data?.link && (
-                      <ListRow
-                        className="-mx-2"
-                        title="Anyone with the link"
-                        trailing={
-                          <span className="text-label text-ink-faint">
-                            Can view
-                          </span>
-                        }
-                      />
-                    )}
-                    {data.usage && <SkillUsage data={data.usage} />}
                   </aside>
                 </div>
               </TabsPanel>

@@ -2,6 +2,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { cn } from "../../lib/cn";
 
 export function ListRow({
+  leading,
   title,
   meta,
   trailing,
@@ -9,6 +10,7 @@ export function ListRow({
   className,
   ...props
 }: Omit<ComponentProps<"div">, "title"> & {
+  leading?: ReactNode;
   title: ReactNode;
   meta?: ReactNode;
   trailing?: ReactNode;
@@ -23,6 +25,7 @@ export function ListRow({
       )}
       {...props}
     >
+      {leading}
       <div className="min-w-0 flex-1">
         <div>{title}</div>
         {meta && <div className="text-label text-ink-faint">{meta}</div>}

@@ -721,6 +721,33 @@ test("opens a use-only stack from the sidebar", async () => {
 });
 
 test.each([
+  [null, 0, null, "No uses yet"],
+  ["Review", 0, "2026-01-01", "No uses in 30 days"],
+  [null, 1, "2026-01-01", "1 use in 30 days"],
+] as const)(
+  "shows skill metadata for stack %s and %s uses",
+  async (offStack, total, lastUsed, label) => {
+    open("/skills/review", {
+      "skills/review": {
+        ...detail,
+        offStack,
+        usage: { total, lastUsed, byAgent: [] },
+      },
+      "skills/review/access": permission,
+    });
+    const header = within(
+      (await screen.findByRole("heading", { name: "review" })).closest(
+        "header",
+      )!,
+    );
+    expect(header.getByText(label, { exact: false })).toBeTruthy();
+    const tag = header.queryByText("Off for your agents");
+    if (offStack) expect(tag?.title).toBe(offStack + " is off");
+    else expect(tag).toBeNull();
+  },
+);
+
+test.each([
   [true, null, false, "Only you"],
   [false, null, false, "Not shared"],
   [false, true, false, "Anyone with the link"],
@@ -750,6 +777,7 @@ test.each([
       (await screen.findByText("Shared with")).closest("aside")!,
     );
     expect(await panel.findByText(label)).toBeTruthy();
+    if (!link) expect(panel.queryByText("Can view")).toBeNull();
     if (link) {
       expect(panel.getByText("Can view")).toBeTruthy();
       expect(panel.queryByText("Only you")).toBeNull();
@@ -939,10 +967,11 @@ test("a repository skill links to its source and hides local editing", async () 
   };
   open("/skills/review", { "skills/review": { ...detail, source } });
   expect(
-    (
-      await screen.findByRole("link", { name: /vale\/skills.*notes on main/ })
-    ).getAttribute("href"),
+    (await screen.findByRole("link", { name: source.fullName })).getAttribute(
+      "href",
+    ),
   ).toBe(source.url);
+  expect(screen.getByText("notes on main")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Edit on GitHub" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 });

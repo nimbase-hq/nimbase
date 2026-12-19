@@ -841,7 +841,7 @@ test("domain and public link controls save independently", async () => {
 test.each(["admin", "member", "sparse", "empty"])(
   "renders workspace usage for %s",
   async (role) => {
-    const { Usage, SkillUsage } = await import("../../web/pages/usage");
+    const { Usage } = await import("../../web/pages/usage");
     const sparse = role === "sparse";
     const admin = role === "admin" || sparse;
     const total = sparse ? 2 : 60;
@@ -889,28 +889,6 @@ test.each(["admin", "member", "sparse", "empty"])(
       expect(
         screen.getByText("Copies used from files on a laptop are not counted."),
       ).toBeTruthy();
-      cleanup();
-      const card = render(
-        <SkillUsage
-          data={{ total: 0, lastUsed: null, byAgent: [], byPerson: [] }}
-        />,
-      );
-      expect(screen.getByText("No uses in the last 30 days")).toBeTruthy();
-      expect(screen.getByText("Never used")).toBeTruthy();
-      expect(screen.queryByRole("separator")).toBeNull();
-      expect(screen.queryByText("By agent")).toBeNull();
-      expect(screen.queryByText("By person")).toBeNull();
-      const olderUse = new Date(Date.now() - 31 * 86400000).toISOString();
-      card.rerender(
-        <SkillUsage data={{ total: 0, lastUsed: olderUse, byAgent: [] }} />,
-      );
-      expect(screen.getByText("Last used 31d ago")).toBeTruthy();
-      card.rerender(
-        <SkillUsage
-          data={{ total: 1, lastUsed, byAgent: [{ name: "Finch", uses: 1 }] }}
-        />,
-      );
-      expect(screen.getByText("1 use in the last 30 days")).toBeTruthy();
       return;
     }
     expect(await screen.findByText("Nov 3")).toBeTruthy();
@@ -967,10 +945,9 @@ test.each(["admin", "member", "sparse", "empty"])(
         : fallback(path, options),
     );
     await open("/skills/draft");
-    expect(await screen.findByText("60 uses in the last 30 days")).toBeTruthy();
-    expect(screen.getByText("Last used Just now")).toBeTruthy();
-    expect(Boolean(screen.queryByText("Admins only"))).toBe(role === "admin");
-    expect(Boolean(screen.queryByText("By person"))).toBe(role === "admin");
+    expect(await screen.findByText(/ · 60 uses in 30 days$/)).toBeTruthy();
+    for (const label of ["By person", "By agent", "Admins only"])
+      expect(screen.queryByText(label)).toBeNull();
   },
 );
 test("paginates usage and resets pages when the report changes", async () => {

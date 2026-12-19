@@ -131,59 +131,6 @@ function Stat({ value, label }: { value: string | number; label: string }) {
     </div>
   );
 }
-export function SkillUsage({ data }: { data: z.infer<typeof usage> }) {
-  const people = data.byPerson ?? [];
-  const max = Math.max(1, ...people.map((person) => person.uses));
-  return (
-    <Card className="text-ink mt-6 grid gap-4 p-4">
-      <div>
-        <p>
-          {data.total || "No"} {data.total === 1 ? "use" : "uses"} in the last
-          30 days
-        </p>
-        <p className="text-caption text-ink-faint mt-1">
-          {data.lastUsed ? "Last used " + ago(data.lastUsed) : "Never used"}
-        </p>
-      </div>
-      {data.total > 0 && (
-        <section>
-          <h3 className="text-caption text-ink-faint mb-1">By agent</h3>
-          <div className="flex flex-wrap gap-x-4 gap-y-1">
-            {data.byAgent.map((agent) => (
-              <span key={agent.name} className="inline-flex gap-1">
-                {agent.name}
-                <span className="text-ink-faint tabular-nums">
-                  {agent.uses}
-                </span>
-              </span>
-            ))}
-          </div>
-        </section>
-      )}
-      {data.total > 0 && people.length > 0 && (
-        <section className="border-line-soft border-t pt-3">
-          <div className="text-caption text-ink-faint mb-1 flex justify-between">
-            <h3>By person</h3>
-            <span>Admins only</span>
-          </div>
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2">
-            {people.map((person, index) => (
-              <div
-                key={index}
-                className="col-span-full grid grid-cols-subgrid items-center"
-              >
-                <span className="break-words">{person.name}</span>
-                <Meter small share={person.uses / max} />
-                <span className="text-right tabular-nums">{person.uses}</span>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-      {note}
-    </Card>
-  );
-}
 type View = "Top skills" | "All skills" | "Unused";
 type Report = z.infer<typeof workspaceUsage>;
 const pageSize = 20;
