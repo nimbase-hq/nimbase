@@ -7,17 +7,20 @@ export const Menu = R.Root;
 export function MenuTrigger({
   children,
   asChild,
+  variant = "box",
   className,
   ...props
-}: ComponentProps<typeof R.Trigger>) {
+}: ComponentProps<typeof R.Trigger> & { variant?: "box" | "bare" }) {
   return (
     <R.Trigger
       asChild={asChild}
       className={cn(
         !asChild &&
           cn(
-            "rounded-control bg-surface text-label shadow-ring",
-            "inline-flex h-7 items-center gap-2 px-2",
+            variant === "box"
+              ? "rounded-control bg-surface shadow-ring"
+              : "rounded-row text-ink-soft hover:bg-sub hover:text-ink",
+            "text-label inline-flex h-7 items-center gap-2 px-2",
           ),
         className,
       )}

@@ -1,5 +1,13 @@
 import { deliveryError } from "./invite";
-import { Mail, UserMinus } from "lucide-react";
+import {
+  Building2,
+  Globe,
+  Link,
+  Lock,
+  Mail,
+  Users,
+  UserMinus,
+} from "lucide-react";
 import { useContext, useState } from "react";
 import { useNavigate } from "react-router";
 import { z } from "zod";
@@ -9,7 +17,8 @@ import { useResource, request } from "../lib/api";
 import { useAction } from "../lib/action";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
-import { ListRow } from "./ui/list-row";
+import { Avatar } from "./ui/avatar";
+import type { ReactNode } from "react";
 import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
 import {
   Menu,
@@ -33,6 +42,103 @@ export function grantName(g: Grant) {
     );
   return g.kind === "workspace" ? "Everyone at " + g.name : g.name;
 }
+function subjectAvatar(s: Pick<Grant, "kind" | "name" | "pending">) {
+  if (s.pending) return <Avatar icon={Mail} />;
+  if (s.kind === "workspace") return <Avatar icon={Building2} />;
+  if (s.kind === "team") return <Avatar icon={Users} />;
+  const words = s.name.trim().split(/\s+/);
+  return (
+    <Avatar
+      initials={(
+        (words[0][0] ?? "") + (words.length > 1 ? words.at(-1)![0] : "")
+      ).toUpperCase()}
+    />
+  );
+}
+
+export const shareRow =
+  "rounded-control hover:bg-sub flex min-h-12 items-center gap-3 px-2 py-1.5 text-left";
+export function ShareRowContent({
+  avatar,
+  title,
+  meta,
+  trailing,
+}: {
+  avatar: ReactNode;
+  title: ReactNode;
+  meta: string;
+  trailing?: ReactNode;
+}) {
+  return (
+    <>
+      {avatar}
+      <span className="min-w-0 flex-1">
+        <span className="text-body text-ink block truncate font-medium">
+          {title}
+        </span>
+        <span className="text-label text-ink-faint block truncate font-normal">
+          {meta}
+        </span>
+      </span>
+      {trailing}
+    </>
+  );
+}
+
+export function GeneralAccess({
+  enabled,
+  stack,
+  busy,
+  onChange,
+}: {
+  enabled: boolean;
+  stack?: boolean;
+  busy?: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <section>
+      <h3 className="text-caption text-ink-faint mb-1 font-medium">
+        General access
+      </h3>
+      <div className={shareRow + " -mx-2"}>
+        <ShareRowContent
+          avatar={<Avatar icon={enabled ? Globe : Lock} />}
+          meta={
+            !enabled
+              ? "Only people with access can open it"
+              : stack
+                ? "Can view, download and add it to their Nimbase"
+                : "Anyone can open and view it"
+          }
+          title={
+            <Menu>
+              <MenuTrigger
+                variant="bare"
+                className="text-body text-ink h-auto pl-0 font-medium"
+                disabled={busy}
+              >
+                {enabled ? "Anyone with the link" : "Restricted"}
+              </MenuTrigger>
+              <MenuContent align="end">
+                {[false, true].map((choice) => (
+                  <MenuCheckboxItem
+                    key={String(choice)}
+                    checked={enabled === choice}
+                    onSelect={() => onChange(choice)}
+                  >
+                    {choice ? "Anyone with the link" : "Restricted"}
+                  </MenuCheckboxItem>
+                ))}
+              </MenuContent>
+            </Menu>
+          }
+        />
+      </div>
+    </section>
+  );
+}
+
 export function Share({
   useOnly = false,
   resource = "skills",
@@ -52,9 +158,21 @@ export function Share({
 }) {
   const [copied, setCopied] = useState(false);
   const navigate = useNavigate();
-  const workspace = useContext(Account)!.session.workspace!;
+  const { session } = useContext(Account)!;
+  const workspace = session.workspace!;
+  const user = session.user!;
+  const own = access.grants.find((g) => g.kind === "user" && g.id === user.id);
+  const rank = (g: Grant) =>
+    g.pending ? 3 : { workspace: 0, team: 1, user: 2 }[g.kind];
+  const ordered = access.grants
+    .filter((g) => g !== own)
+    .sort((a, b) => rank(a) - rank(b));
+  if (own) ordered.unshift(own);
   const url =
-    location.origin + (resource === "skills" ? "/s/" : "/k/") + access.link;
+    location.origin +
+    (typeof access.link === "string"
+      ? (resource === "skills" ? "/s/" : "/k/") + access.link
+      : "/" + resource + "/" + name);
   const action = useAction();
   const base = resource + "/" + name;
   async function refresh() {
@@ -117,146 +235,121 @@ export function Share({
           includeWorkspace
           add={(g) => save([...access.grants, g])}
         />
-        {access.grants.length > 0 && (
+        <section>
+          <h3 className="text-caption text-ink-faint mb-1 font-medium">
+            People with access
+          </h3>
           <div className="-mx-2 max-h-64 overflow-auto">
-            {access.grants.map((g) => (
-              <ListRow
-                key={g.kind + g.id}
-                title={grantName(g)}
-                meta={g.detail}
-                trailing={
-                  <Menu>
-                    <MenuTrigger disabled={action.busy}>
-                      Can {g.level}
-                    </MenuTrigger>
-                    <MenuContent align="end">
-                      {(useOnly
-                        ? (["use"] as const)
-                        : (["use", "edit"] as const)
-                      ).map((level) => (
-                        <MenuCheckboxItem
-                          key={level}
-                          checked={g.level === level}
+            {!own && (
+              <div className={shareRow}>
+                <ShareRowContent
+                  avatar={subjectAvatar({ kind: "user", name: user.name })}
+                  title={user.name + " (you)"}
+                  meta={user.email}
+                  trailing={
+                    <span className="text-label text-ink-faint pr-7">
+                      Can {access.level}
+                    </span>
+                  }
+                />
+              </div>
+            )}
+            {ordered.map((g) => (
+              <div key={g.kind + g.id} className={shareRow}>
+                <ShareRowContent
+                  avatar={subjectAvatar(g)}
+                  title={
+                    (g.kind === "workspace" ? "Everyone at " : "") +
+                    g.name +
+                    (g === own ? " (you)" : "")
+                  }
+                  meta={g.pending ? "Invited, hasn't joined yet" : g.detail}
+                  trailing={
+                    <Menu>
+                      <MenuTrigger variant="bare" disabled={action.busy}>
+                        Can {g.level}
+                      </MenuTrigger>
+                      <MenuContent align="end">
+                        {(useOnly
+                          ? (["use"] as const)
+                          : (["use", "edit"] as const)
+                        ).map((level) => (
+                          <MenuCheckboxItem
+                            key={level}
+                            checked={g.level === level}
+                            onSelect={() =>
+                              g.pending
+                                ? changePending(g, level)
+                                : save(
+                                    access.grants.map((other) =>
+                                      other === g ? { ...g, level } : other,
+                                    ),
+                                  )
+                            }
+                          >
+                            Can {level}
+                          </MenuCheckboxItem>
+                        ))}
+                        <MenuSeparator />
+                        <MenuItem
+                          danger
                           onSelect={() =>
                             g.pending
-                              ? changePending(g, level)
+                              ? changePending(g, null)
                               : save(
-                                  access.grants.map((other) =>
-                                    other === g ? { ...g, level } : other,
-                                  ),
+                                  access.grants.filter((other) => other !== g),
                                 )
                           }
                         >
-                          Can {level}
-                        </MenuCheckboxItem>
-                      ))}
-                      <MenuSeparator />
-                      <MenuItem
-                        danger
-                        onSelect={() =>
-                          g.pending
-                            ? changePending(g, null)
-                            : save(access.grants.filter((other) => other !== g))
-                        }
-                      >
-                        <UserMinus />
-                        Remove access
-                      </MenuItem>
-                    </MenuContent>
-                  </Menu>
-                }
-              />
+                          <UserMinus />
+                          Remove access
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
+                  }
+                />
+              </div>
             ))}
           </div>
-        )}
+        </section>
         {(access.publicLinks ?? workspace.publicLinks) !== false && (
-          <div
-            className={
-              access.grants.length
-                ? "border-line-soft border-t pt-2"
-                : undefined
+          <GeneralAccess
+            enabled={Boolean(access.link)}
+            stack={resource === "stacks"}
+            busy={action.busy}
+            onChange={(enabled) =>
+              action.run(async () => {
+                const { token } = await request(
+                  resource + "/" + name + "/link",
+                  z.object({ token: z.string().nullable() }),
+                  "PUT",
+                  { enabled },
+                );
+                setCopied(false);
+                update({ ...access, link: token });
+              })
             }
-          >
-            <ListRow
-              title="Anyone with the link"
-              meta={
-                resource === "stacks" && access.link
-                  ? "Can view, download and add it to their Nimbase"
-                  : undefined
-              }
-              trailing={
-                <Menu>
-                  <MenuTrigger disabled={action.busy}>
-                    {access.link ? "Can view" : "Off"}
-                  </MenuTrigger>
-                  <MenuContent align="end">
-                    {[false, true].map((enabled) => (
-                      <MenuCheckboxItem
-                        key={String(enabled)}
-                        checked={Boolean(access.link) === enabled}
-                        onSelect={() =>
-                          action.run(async () => {
-                            const { token } = await request(
-                              resource + "/" + name + "/link",
-                              z.object({ token: z.string().nullable() }),
-                              "PUT",
-                              { enabled },
-                            );
-                            setCopied(false);
-                            update({ ...access, link: token });
-                          })
-                        }
-                      >
-                        {enabled ? "Can view" : "Off"}
-                      </MenuCheckboxItem>
-                    ))}
-                  </MenuContent>
-                </Menu>
-              }
-            />
-            {resource === "stacks" && typeof access.link === "string" && (
-              <div className="bg-code text-code-ink rounded-control flex items-center justify-between gap-2 px-3 py-1">
-                <code className="truncate">{url}</code>
-                <Button
-                  variant="bare"
-                  onClick={() =>
-                    action.run(async () => {
-                      await navigator.clipboard.writeText(url);
-                      setCopied(true);
-                    })
-                  }
-                >
-                  {copied ? "Copied" : "Copy"}
-                </Button>
-              </div>
-            )}
-          </div>
+          />
         )}
         {error && (
           <p role="alert" className="text-danger">
             {error}
           </p>
         )}
-        <DialogFooter className="justify-end">
-          {resource === "skills" &&
-            (access.publicLinks ?? workspace.publicLinks) !== false &&
-            typeof access.link === "string" && (
-              <Button
-                className="mr-auto"
-                onClick={() =>
-                  action.run(async () => {
-                    await navigator.clipboard.writeText(
-                      location.origin + "/s/" + access.link,
-                    );
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 1600);
-                  })
-                }
-              >
-                {copied ? "Copied" : "Copy link"}
-              </Button>
-            )}
-          <Button disabled={action.busy} onClick={close}>
+        <DialogFooter>
+          <Button
+            icon={<Link />}
+            onClick={() =>
+              action.run(async () => {
+                await navigator.clipboard.writeText(url);
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              })
+            }
+          >
+            {copied ? "Copied" : "Copy link"}
+          </Button>
+          <Button variant="primary" disabled={action.busy} onClick={close}>
             Done
           </Button>
         </DialogFooter>
@@ -324,60 +417,74 @@ export function SubjectPicker({
     )
     .slice(0, 6);
   return (
-    <>
-      {" "}
+    <div className="relative">
       <Input
-        placeholder="Add a person or team"
-        aria-label="Add a person or team"
+        className="w-full"
+        placeholder={
+          invite ? "Add people, teams or emails" : "Add people or teams"
+        }
+        aria-label={
+          invite ? "Add people, teams or emails" : "Add people or teams"
+        }
         value={query}
         onChange={(e) => search(e.target.value)}
       />
       {query.trim() && (
-        <div className="grid">
+        <div className="rounded-card bg-surface shadow-pop absolute inset-x-0 top-full z-20 mt-1.5 grid p-1">
           {members.data &&
             groups.data &&
             !matches.length &&
             (canInvite ? (
               <Button
                 variant="bare"
-                className="h-auto justify-start py-2 text-left"
+                type="button"
+                className={shareRow + " font-normal"}
                 disabled={busy}
                 onClick={() => {
                   invite(email);
                   search("");
                 }}
               >
-                <Mail />
-                <span>
-                  Invite {email} and share
-                  <span className="text-label text-ink-faint block font-normal">
-                    Not in {workspace.name} yet. Gets access when they join.
-                  </span>
-                </span>
+                <ShareRowContent
+                  avatar={<Avatar icon={Mail} />}
+                  title={"Invite " + email}
+                  meta={"Not in " + workspace.name + " yet"}
+                />
               </Button>
             ) : (
-              <p className="text-ink-faint">No people or teams found.</p>
+              <p className="text-ink-faint px-2 py-1.5">
+                No people or teams found.
+              </p>
             ))}
           {matches.map((s) => (
             <Button
-              disabled={busy}
               variant="bare"
-              className="justify-start"
+              type="button"
+              disabled={busy}
+              className={shareRow}
+              aria-label={
+                s.kind === "workspace" ? "Everyone at " + s.name : s.name
+              }
               key={s.kind + s.id}
               onClick={() => {
                 add({ ...s, level: "use" });
                 search("");
               }}
             >
-              {s.kind === "workspace" ? "Everyone at " : ""}
-              {s.name}
+              <ShareRowContent
+                avatar={subjectAvatar(s)}
+                title={(s.kind === "workspace" ? "Everyone at " : "") + s.name}
+                meta={s.detail}
+              />
             </Button>
           ))}
         </div>
       )}
       {(members.error || groups.error) && (
-        <p role="alert">{members.error || groups.error}</p>
+        <p role="alert" className="text-danger">
+          {members.error || groups.error}
+        </p>
       )}
-    </>
+    </div>
   );
 }

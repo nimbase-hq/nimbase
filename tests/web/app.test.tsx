@@ -592,7 +592,8 @@ test.each([false, true])(
     await user.click(
       await screen.findByRole("button", { name: "Invite your team" }),
     );
-    await user.type(screen.getByLabelText("Emails"), emails.join(", "));
+    await user.click(screen.getByRole("textbox", { name: "Emails" }));
+    await user.paste(emails.join(", "));
     await user.click(screen.getByRole("button", { name: "Send invites" }));
     expect(fetch).toHaveBeenCalledWith(
       "/api/invites",

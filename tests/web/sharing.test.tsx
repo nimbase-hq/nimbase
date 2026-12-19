@@ -140,14 +140,14 @@ test("sends invites and manages pending links", async () => {
   await user.click(await button("Invite"));
   await user.type(await screen.findByLabelText("Emails"), email);
   routes.invites = list;
-  await user.click(await button("Send invites"));
+  await user.click(await button("Send invite"));
   expect(
     await screen.findByText(
       "Couldn't email " + email + ". Copy their link from the list.",
     ),
   ).toBeTruthy();
   routes["POST invites"] = { ...list, unsent: [] };
-  await user.click(await button("Send invites"));
+  await user.click(await button("Send invite"));
   expect(await button("Sent")).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), {
     timeout: 3000,
@@ -271,7 +271,7 @@ test("invites an unmatched email and shows its pending share in both access list
     "POST skills/review/invite-share": { unsent: [] },
   });
   await user.click(await button("Share"));
-  const search = screen.getByLabelText("Add a person or team");
+  const search = screen.getByLabelText("Add people, teams or emails");
   await user.type(search, colleague.email.toUpperCase());
   await screen.findByText("No people or teams found.");
   await user.clear(search);
@@ -290,8 +290,11 @@ test("invites an unmatched email and shows its pending share in both access list
       },
     ],
   };
-  await user.click(await button(/Invite reed@vale.example and share/));
-  await within(screen.getByRole("dialog")).findByText("Pending");
+  await screen.findByText("Not in Vale yet");
+  await user.click(await button(/Invite reed@vale.example/));
+  await within(screen.getByRole("dialog")).findByText(
+    "Invited, hasn't joined yet",
+  );
   await user.click(await button("Done"));
   await screen.findByText("Pending");
   await screen.findByText("Invite sent. Gets access when they join.");
@@ -302,20 +305,40 @@ test("workspace members who can share cannot invite from the picker", async () =
   });
   await user.click(await button("Share"));
   await user.type(
-    screen.getByLabelText("Add a person or team"),
+    screen.getByLabelText("Add people or teams"),
     "reed@vale.example",
   );
   await screen.findByText("No people or teams found.");
-  expect(screen.queryByText(/Invite .* and share/)).toBeNull();
+  expect(screen.queryByText(/^Invite reed/)).toBeNull();
+});
+test("places your explicit grant first with its permission picker", async () => {
+  const grants = [colleague, person].map(({ id, name, email }) => ({
+    kind: "user",
+    id,
+    name,
+    detail: email,
+    level: "use",
+  }));
+  const { user } = open("/skills/review", {
+    "skills/review/access": { ...permission, grants },
+  });
+  await user.click(await button("Share"));
+  const dialog = within(await screen.findByRole("dialog"));
+  const own = dialog.getByText("Fern Vale (you)");
+  expect(
+    own.compareDocumentPosition(dialog.getByText(colleague.name)) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await user.click(dialog.getAllByRole("button", { name: "Can use" })[0]);
+  expect(
+    await screen.findByRole("menuitem", { name: "Remove access" }),
+  ).toBeTruthy();
 });
 test("shares with each subject, changes a level and removes access", async () => {
   const { user, fetch, routes } = open("/skills/review");
   await user.click(await button("Share"));
-  const search = screen.getByLabelText("Add a person or team");
-  const linkRow = within(screen.getByRole("dialog")).getByText(
-    "Anyone with the link",
-  );
-  expect(linkRow.closest(".border-t")).toBeNull();
+  const search = screen.getByLabelText("Add people, teams or emails");
+  expect(screen.getByText("Fern Vale (you)")).toBeTruthy();
   await user.type(search, "unmatched");
   await screen.findByText("No people or teams found.");
   await user.clear(search);
@@ -331,7 +354,10 @@ test("shares with each subject, changes a level and removes access", async () =>
     ["t", "team", "Design", "Design"],
     ["w", "workspace", "Vale", "Everyone at Vale"],
   ]) {
-    await user.type(screen.getByLabelText("Add a person or team"), label);
+    await user.type(
+      screen.getByLabelText("Add people, teams or emails"),
+      label,
+    );
     grants.push({ id, kind, name, detail: kind, level: "use" });
     routes["PUT skills/review/access"] = { ...permission, grants };
     await user.click(await button(label));
@@ -344,8 +370,7 @@ test("shares with each subject, changes a level and removes access", async () =>
       }),
     );
   }
-  expect(linkRow.closest(".border-t")).toBeTruthy();
-  await user.click(screen.getAllByRole("button", { name: "Can use" })[0]);
+  await user.click(screen.getAllByRole("button", { name: "Can use" })[2]);
   grants[0].level = "edit";
   await user.click(
     await screen.findByRole("menuitemcheckbox", { name: "Can edit" }),
@@ -505,9 +530,11 @@ test("enables, copies and disables the public link", async () => {
     "PUT skills/review/link": { token: "sample" },
   });
   await user.click(await button("Share"));
-  await user.click(await button("Off"));
+  await user.click(await button("Restricted"));
   await user.click(
-    await screen.findByRole("menuitemcheckbox", { name: "Can view" }),
+    await screen.findByRole("menuitemcheckbox", {
+      name: "Anyone with the link",
+    }),
   );
   await user.click(await button("Copy link"));
   await button("Copied");
@@ -515,12 +542,15 @@ test("enables, copies and disables the public link", async () => {
     location.origin + "/s/sample",
   );
   routes["PUT skills/review/link"] = { token: null };
-  await user.click(await button("Can view"));
+  await user.click(await button("Anyone with the link"));
   await user.click(
-    await screen.findByRole("menuitemcheckbox", { name: "Off" }),
+    await screen.findByRole("menuitemcheckbox", { name: "Restricted" }),
   );
-  await button("Off");
-  expect(screen.queryByText("Copy link")).toBeNull();
+  await button("Restricted");
+  await user.click(await button("Copy link"));
+  expect(await navigator.clipboard.readText()).toBe(
+    location.origin + "/skills/review",
+  );
 });
 test("opens public files and the public download without a session", async () => {
   const { user, fetch } = open("/s/sample", {
@@ -620,11 +650,13 @@ test("creates a stack, adds skills, shares it and deletes it", async () => {
   await user.click(await button("Share"));
   await screen.findByRole("dialog", { name: "Share bundle" });
   routes["PUT stacks/bundle/link"] = { token: "sample" };
-  await user.click(await button("Off"));
+  await user.click(await button("Restricted"));
   await user.click(
-    await screen.findByRole("menuitemcheckbox", { name: "Can view" }),
+    await screen.findByRole("menuitemcheckbox", {
+      name: "Anyone with the link",
+    }),
   );
-  await user.click(await button("Copy"));
+  await user.click(await button("Copy link"));
   expect(await navigator.clipboard.readText()).toBe(
     location.origin + "/k/sample",
   );
@@ -1076,7 +1108,7 @@ test("share dialog omits public links when the workspace disables them", async (
   await user.click(await button("Share"));
   await screen.findByRole("dialog");
   expect(screen.queryByText("Anyone with the link")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
 });
 
 test("chooses a marketplace plugin and prefills its stack", async () => {
@@ -1313,7 +1345,7 @@ test.each(["Plugin", "Folder of skills", "Marketplace"])(
         screen.getByRole("menuitemcheckbox", { name: "Specific people" }),
       );
       await user.type(
-        dialog.getByRole("textbox", { name: "Add a person or team" }),
+        dialog.getByRole("textbox", { name: "Add people or teams" }),
         "Ash",
       );
       await user.click(await dialog.findByRole("button", { name: "Ash Vale" }));

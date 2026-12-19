@@ -4,7 +4,11 @@ import { CircleCheck, LoaderCircle, ArrowUpRight } from "lucide-react";
 import { Account } from "../session";
 import { AccessFrame } from "../components/access-frame";
 import { AgentChooser } from "../components/connect-dialog";
-import { InviteEmails, sendInvites } from "../components/invite";
+import {
+  InviteEmails,
+  sendInvites,
+  useInviteEmails,
+} from "../components/invite";
 import { PromptCopy } from "../components/prompt-copy";
 import { Button } from "../components/ui/button";
 import { AgentLogo } from "../components/agent-logos";
@@ -15,12 +19,12 @@ import { agentOptions, matchesAgent, importPrompt } from "../lib/agent-setup";
 
 function Team() {
   const navigate = useNavigate();
-  const [emails, setEmails] = useState("");
+  const { field, recipients, canSend } = useInviteEmails();
   const [partial, setPartial] = useState(false);
   const action = useAction();
   return (
     <>
-      <InviteEmails emails={emails} setEmails={setEmails} />
+      <InviteEmails {...field} />
       {action.error && (
         <p role="alert" className="text-danger">
           {action.error}
@@ -35,10 +39,10 @@ function Team() {
         </Button>
         <Button
           variant="primary"
-          disabled={action.busy || !emails.trim()}
+          disabled={action.busy || !canSend}
           onClick={() =>
             action.run(async () => {
-              const { unsent } = await sendInvites(emails);
+              const { unsent } = await sendInvites(recipients);
               if (unsent.length) {
                 setPartial(true);
                 throw new Error(
