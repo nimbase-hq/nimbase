@@ -84,7 +84,7 @@ Save when the person asks you to save, share or update a skill, or agrees when y
 
 When a new skill relies on a tool a teammate may not have set up, such as a service's MCP server or its command-line tool, list it in needs when saving. Leave out everyday tools like git, npm or make. Name the tool, say why in a few words and give the server URL or command. Never put keys or tokens there. When you update a skill, change its needs only if the person asks or the edit adds or removes such a tool.
 
-Pass stack to either one to put the skill straight into a stack. A skill that lives in a connected GitHub repo is changed in that repo, not here.
+Pass stack to either one to put the skill straight into a stack. For connected skills, check whether two-way sync is on before editing here.
 
 ## What makes a skill good
 
@@ -211,7 +211,7 @@ Keep imported names. A renamed skill no longer matches its source.
 
 ## Connected repos
 
-A skill or stack that lives in a connected GitHub repo is changed in that repo, and updates arrive when the repo is pushed. An admin connects a repo in the web app.
+When an admin turns on two-way sync for a connected repo, its skills can be edited here. Edits go to the repo as one pull request. Otherwise change the skills in the repo. Change stack contents and descriptions in the repo.
 
 ## Sending a stack to repos
 

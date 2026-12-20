@@ -22,6 +22,7 @@ import {
   stack,
   stackSkill,
   stackState,
+  githubRepo,
   marketplace,
   stackGrant,
   skillVersion,
@@ -239,7 +240,16 @@ export async function deleteResource(
   resource: typeof stack | typeof skill,
   p: Awaited<ReturnType<typeof skillPermission>>,
 ) {
-  if (resource === skill) await requireLocal(tx, p.id);
+  if (resource === skill) {
+    const [row] = await tx.select().from(skill).where(eq(skill.id, p.id));
+    if (row?.repoId && row.treeSha === "" && row.repoConflict) {
+      await requireLocal(tx, p.id);
+      await tx
+        .update(githubRepo)
+        .set({ dirty: true })
+        .where(eq(githubRepo.id, row.repoId));
+    } else await requireLocal(tx, p.id, true);
+  }
   if (!p.canDelete)
     throw new SkillError(
       403,

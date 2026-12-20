@@ -684,7 +684,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     .set({ repoId: repo.id, folder: "folder" })
     .where(and(eq(skill.workspaceId, ws.id), eq(skill.name, "folder")));
   const refusal =
-    "This skill lives in GitHub. Change it in brackenmoor/skills.";
+    "This skill lives in GitHub. Change it in brackenmoor/skills. An admin can enable two-way sync for this repo.";
   const blocked = await post(entries);
   expect(blocked.status).toBe(409);
   expect(await blocked.text()).toBe(refusal);

@@ -275,7 +275,11 @@ export const skillOperations = [
           const source = summaryRow.source;
           if (source)
             lines.push(
-              "Source: GitHub repo " + source.fullName + ", edited in GitHub",
+              "Source: GitHub repo " +
+                source.fullName +
+                (source.writeBack
+                  ? ", edits here go to GitHub by pull request"
+                  : ", edited in GitHub"),
             );
           else if (current.origin)
             lines.push(
@@ -283,6 +287,10 @@ export const skillOperations = [
                 current.origin.url +
                 " at " +
                 current.origin.sha,
+            );
+          if (source?.needsReview)
+            lines.push(
+              "Needs review" + (source.prUrl ? ": " + source.prUrl : ""),
             );
           if (current.offStack)
             lines.push(

@@ -64,10 +64,19 @@ export const stackOperations = [
         ];
         if (s.connection) {
           const [repo] = await tx
-            .select({ name: githubRepo.fullName })
+            .select({
+              name: githubRepo.fullName,
+              writeBack: githubRepo.writeBack,
+            })
             .from(githubRepo)
             .where(eq(githubRepo.id, s.connection.id));
-          lines.push("Source: GitHub repo " + repo.name + ", edited in GitHub");
+          lines.push(
+            "Source: GitHub repo " +
+              repo.name +
+              (repo.writeBack
+                ? ", stack edited in GitHub; skill edits here go to GitHub by pull request"
+                : ", edited in GitHub"),
+          );
         } else if (s.origin)
           lines.push(
             "Source: Imported from " +

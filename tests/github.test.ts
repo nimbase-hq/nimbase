@@ -8,6 +8,9 @@ import { env } from "../server/env.js";
 import { eq } from "drizzle-orm";
 import { githubRepo, membership } from "../server/db/schema.js";
 
+test("repository integration tests inherit the suite timeout", ({ task }) => {
+  expect(task.timeout).toBe(30000);
+});
 test("GitHub endpoints are unavailable without an app", async () => {
   for (const [path, method] of [
     ["install", "GET"],

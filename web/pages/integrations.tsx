@@ -21,7 +21,17 @@ import {
 import { ago, request, useResource } from "../lib/api";
 import { useAction } from "../lib/action";
 import { Link } from "react-router";
-import { Layers } from "lucide-react";
+import { PullRequest } from "./stack-repos";
+import { IconButton } from "../components/ui/icon-button";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuSeparator,
+  MenuTrigger,
+  MenuContent,
+  MenuItem,
+} from "../components/ui/menu";
+import { Layers, Ellipsis } from "lucide-react";
 import { Tag } from "../components/ui/tag";
 import { Select } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
@@ -42,6 +52,18 @@ const installations = z.array(
         id: z.string().nullable(),
         repoId: z.string(),
         fullName: z.string(),
+        writeBack: z.boolean().default(false),
+        unsent: z.number().default(0),
+        prUrl: z.string().nullish(),
+        lastError: z.string().nullish(),
+        status: z
+          .enum([
+            "up to date",
+            "needs review",
+            "edits not sent",
+            "pull request open",
+          ])
+          .default("up to date"),
         skillCount: z.number(),
         syncedAt: z.string().nullable(),
         problems: repoProblems,
@@ -101,6 +123,12 @@ function GitHubAccounts() {
     name: string;
     count: number;
   }>();
+  const [toggle, setToggle] = useState<{
+    id: string;
+    name: string;
+    on: boolean;
+    unsent: number;
+  }>();
   const [message] = useState(() => {
     const flag = new URLSearchParams(window.location.search).get("github");
     return !flag
@@ -122,6 +150,7 @@ function GitHubAccounts() {
     void action.run(async () => {
       await request("github/repos" + path, z.unknown(), method, body);
       select(undefined);
+      setToggle(undefined);
       refresh((v) => v + 1);
     });
   }
@@ -178,18 +207,31 @@ function GitHubAccounts() {
                       <TableCell
                         className={r.problems.length ? "" : "text-ink-faint"}
                       >
-                        {market.data?.fullName === r.fullName
-                          ? "Marketplace"
-                          : !r.id
-                            ? "Not connected"
-                            : r.problems.length
-                              ? r.problems.length +
-                                (r.problems.length === 1
-                                  ? " folder skipped"
-                                  : " folders skipped")
-                              : r.syncedAt
-                                ? "Synced " + ago(r.syncedAt)
-                                : "–"}
+                        {r.writeBack ? (
+                          <span
+                            className={
+                              r.status === "needs review" ||
+                              r.status === "edits not sent"
+                                ? "text-ink font-medium"
+                                : undefined
+                            }
+                          >
+                            {r.status[0].toUpperCase() + r.status.slice(1)}
+                          </span>
+                        ) : market.data?.fullName === r.fullName ? (
+                          "Marketplace"
+                        ) : !r.id ? (
+                          "Not connected"
+                        ) : r.problems.length ? (
+                          r.problems.length +
+                          (r.problems.length === 1
+                            ? " folder skipped"
+                            : " folders skipped")
+                        ) : r.syncedAt ? (
+                          "Synced " + ago(r.syncedAt)
+                        ) : (
+                          "–"
+                        )}
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         {r.id ? (
@@ -209,6 +251,7 @@ function GitHubAccounts() {
                                 Make stacks
                               </Button>
                             )}
+                            {r.prUrl && <PullRequest pr={r.prUrl} />}
                             <Button
                               variant="bare"
                               disabled={action.busy}
@@ -218,19 +261,50 @@ function GitHubAccounts() {
                             >
                               Sync now
                             </Button>
-                            <Button
-                              variant="bare"
-                              disabled={action.busy}
-                              onClick={() =>
-                                select({
-                                  id: r.id!,
-                                  name: r.fullName,
-                                  count: r.skillCount,
-                                })
-                              }
-                            >
-                              Disconnect
-                            </Button>
+                            <Menu>
+                              <MenuTrigger asChild>
+                                <IconButton
+                                  className="inline-grid align-middle"
+                                  aria-label="More"
+                                  disabled={action.busy}
+                                >
+                                  <Ellipsis />
+                                </IconButton>
+                              </MenuTrigger>
+                              <MenuContent align="end">
+                                <MenuCheckboxItem
+                                  checked={r.writeBack}
+                                  onSelect={() => {
+                                    if (r.writeBack && !r.unsent)
+                                      change("/" + r.id, "PATCH", {
+                                        writeBack: false,
+                                      });
+                                    else
+                                      setToggle({
+                                        id: r.id!,
+                                        name: r.fullName,
+                                        on: !r.writeBack,
+                                        unsent: r.unsent,
+                                      });
+                                  }}
+                                >
+                                  Two-way sync
+                                </MenuCheckboxItem>
+                                <MenuSeparator />
+                                <MenuItem
+                                  danger
+                                  onSelect={() =>
+                                    select({
+                                      id: r.id!,
+                                      name: r.fullName,
+                                      count: r.skillCount,
+                                    })
+                                  }
+                                >
+                                  Disconnect
+                                </MenuItem>
+                              </MenuContent>
+                            </Menu>
                           </>
                         ) : market.data?.fullName === r.fullName ? null : (
                           <Button
@@ -248,6 +322,14 @@ function GitHubAccounts() {
                         )}
                       </TableCell>
                     </TableRow>
+                    {r.writeBack && r.status === "edits not sent" && (
+                      <TableRow>
+                        <TableCell colSpan={4} className="text-ink-faint">
+                          {r.lastError ||
+                            "GitHub did not respond. Nimbase will try again."}
+                        </TableCell>
+                      </TableRow>
+                    )}
                     {r.stacks.map((s) => (
                       <TableRow key={s.name} className="bg-sub text-ink-soft">
                         <TableCell>
@@ -317,6 +399,37 @@ function GitHubAccounts() {
             refresh((v) => v + 1);
           }}
         />
+      )}
+      {toggle && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setToggle(undefined);
+          }}
+        >
+          <DialogContent
+            title={`Turn ${toggle.on ? "on" : "off"} two-way sync for ${toggle.name}?`}
+          >
+            <p>
+              {toggle.on
+                ? "Edits made in Nimbase go to the repo as one pull request. Pushes to the repo keep coming in."
+                : `${toggle.unsent} ${toggle.unsent === 1 ? "skill has" : "skills have"} edits not yet in the repo. They go back to the repo's version. Their edits stay in History.`}
+            </p>
+            {action.error && <p role="alert">{action.error}</p>}
+            <DialogFooter className="justify-end gap-2">
+              <Button onClick={() => setToggle(undefined)}>Cancel</Button>
+              <Button
+                disabled={action.busy}
+                variant={toggle.on ? "primary" : "danger"}
+                onClick={() =>
+                  change("/" + toggle.id, "PATCH", { writeBack: toggle.on })
+                }
+              >
+                Turn {toggle.on ? "on" : "off"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       )}
       <Dialog
         open={!!selected}

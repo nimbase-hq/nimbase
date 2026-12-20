@@ -58,9 +58,24 @@ export function PullRequest({
   pr,
   bare,
 }: {
-  pr: NonNullable<Detail["pr"]>;
+  pr: NonNullable<Detail["pr"]> | string;
   bare?: boolean;
 }) {
+  if (typeof pr === "string") {
+    const number = pr.split("/").at(-1);
+    return (
+      <Button variant="bare" asChild>
+        <a
+          href={pr}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={"Pull request #" + number}
+        >
+          #{number} ↗
+        </a>
+      </Button>
+    );
+  }
   return (
     <Button asChild variant={bare ? "bare" : "default"}>
       <a href={pr.url} target="_blank" rel="noreferrer">

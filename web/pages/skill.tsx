@@ -1,3 +1,4 @@
+import { PullRequest } from "./stack-repos";
 import { Needs } from "../components/needs";
 import { Tag } from "../components/ui/tag";
 import { GitHubMark } from "../components/ui/github-mark";
@@ -69,7 +70,10 @@ function Detail({ name }: { name: string }) {
                   <h1 className="text-title font-mono font-semibold break-all">
                     {name}
                   </h1>
-                  {data.source && <Tag>Read-only</Tag>}
+                  {data.source?.needsReview && <Tag>Needs review</Tag>}
+                  {data.source && !data.source.writeBack && (
+                    <Tag>Read-only</Tag>
+                  )}
                   {data.offStack && (
                     <Tag title={data.offStack + " is off"}>
                       Off for your agents
@@ -100,7 +104,7 @@ function Detail({ name }: { name: string }) {
                   )}
                 </p>
               </div>
-              {data.source ? (
+              {data.source && !data.source.writeBack ? (
                 <Button asChild>
                   <a href={data.source.url}>Edit on GitHub</a>
                 </Button>
@@ -151,7 +155,7 @@ function Detail({ name }: { name: string }) {
                   name={name}
                   branch={data.source?.branch}
                   edit={
-                    !data.source &&
+                    (!data.source || data.source.writeBack === true) &&
                     (access.data?.level ?? data.access) === "edit"
                   }
                   restored={(saved) => setData({ ...saved, usage: data.usage })}
@@ -218,45 +222,53 @@ function Detail({ name }: { name: string }) {
                             </a>
                           }
                           meta={
-                            data.source
-                              ? (data.source.folder || ".") +
-                                " on " +
-                                data.source.branch
-                              : data.origin &&
-                                (decodeURIComponent(
-                                  new URL(data.origin.url).pathname
-                                    .split("/")
-                                    .slice(5)
-                                    .join("/"),
-                                ) || ".") +
-                                  " at " +
-                                  data.origin.sha.slice(0, 7)
+                            data.source?.writeBack
+                              ? "Edits go to the repo by pull request"
+                              : data.source
+                                ? (data.source.folder || ".") +
+                                  " on " +
+                                  data.source.branch
+                                : data.origin &&
+                                  (decodeURIComponent(
+                                    new URL(data.origin.url).pathname
+                                      .split("/")
+                                      .slice(5)
+                                      .join("/"),
+                                  ) || ".") +
+                                    " at " +
+                                    data.origin.sha.slice(0, 7)
                           }
                           trailing={
-                            data.origin &&
-                            data.access === "edit" && (
-                              <Button
-                                aria-label="Update from GitHub"
-                                disabled={action.busy}
-                                onClick={() =>
-                                  action.run(async () => {
-                                    const result = await request(
-                                      "skills/" + name + "/update-from-origin",
-                                      z.object({ message: z.string() }),
-                                      "POST",
-                                    );
-                                    setMessage(result.message);
-                                    setData(
-                                      await request(
-                                        "skills/" + name,
-                                        skillDetail,
-                                      ),
-                                    );
-                                  })
-                                }
-                              >
-                                Update
-                              </Button>
+                            data.source?.needsReview && data.source.prUrl ? (
+                              <PullRequest pr={data.source.prUrl} />
+                            ) : (
+                              data.origin &&
+                              data.access === "edit" && (
+                                <Button
+                                  aria-label="Update from GitHub"
+                                  disabled={action.busy}
+                                  onClick={() =>
+                                    action.run(async () => {
+                                      const result = await request(
+                                        "skills/" +
+                                          name +
+                                          "/update-from-origin",
+                                        z.object({ message: z.string() }),
+                                        "POST",
+                                      );
+                                      setMessage(result.message);
+                                      setData(
+                                        await request(
+                                          "skills/" + name,
+                                          skillDetail,
+                                        ),
+                                      );
+                                    })
+                                  }
+                                >
+                                  Update
+                                </Button>
+                              )
                             )
                           }
                         />

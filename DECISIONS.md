@@ -37,7 +37,7 @@ Where the product and the infrastructure stand.
 - Workspace admins connect repositories through a GitHub App installation.
 - A plugin or folder becomes one stack. A marketplace gives each picked plugin its own stack. A single skill stays loose.
 - The admin chooses who can use each stack or loose skill. Stack members reach people through the stack.
-- Connected stacks and skills are edited in GitHub. Stack sharing stays editable in Nimbase.
+- Connected stacks are edited in GitHub. Connected skills are edited in GitHub by default. An admin can enable two-way sync per repo to send skill edits from Nimbase in one pull request. Stack sharing stays editable in Nimbase.
 - Older connections keep sharing loose skills until an admin converts them. Converted stacks start on.
 - Pushes and manual syncs follow the default branch, adding new members, versioning changed skills and removing missing folders. Skipped folders record a reason on their stack.
 - A failed or partial scan changes nothing. A broken `SKILL.md` skips that folder.

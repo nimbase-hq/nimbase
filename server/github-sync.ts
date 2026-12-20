@@ -10,12 +10,22 @@ import {
 } from "./blob-store.js";
 import { fileText, limitMessage, megabyte } from "../shared/file-limits.js";
 import { folderOrder } from "../shared/repo-shape.js";
-import { and, eq, sql } from "drizzle-orm";
+import { versionCopy, pullState } from "./stack-repos.js";
+import { planItem } from "../shared/sync/plan.js";
+import { sameCopy, type Copy } from "../shared/sync/merge.js";
+import { and, eq, sql, desc, isNull } from "drizzle-orm";
 
 import { groupSkills, skillDocument, repoShape } from "./repo-shape.js";
 import { connectionChoice, connectionPreview } from "../shared/skills.js";
 import type { z } from "zod";
-import { githubRepo, skill, stack, stackSkill } from "./db/schema.js";
+import {
+  githubRepo,
+  skill,
+  skillVersion,
+  stack,
+  stackSkill,
+  stackRepo,
+} from "./db/schema.js";
 import { github } from "./github.js";
 import {
   type Db,
@@ -30,8 +40,10 @@ export async function readTree(
   client: Client,
   full: string,
   installationId: string,
+  providedToken?: string,
 ) {
-  const token = await client.token(installationId);
+  const token = providedToken ?? (await client.token(installationId));
+
   const { default_branch: branch } = await client.repo(full, token);
   const head = await client.commit(full, branch, "", token);
   const tree = await client.tree(full, head.commit.tree.sha, token);
@@ -106,10 +118,33 @@ export async function previewRepo(
 ) {
   return detect(client, full, await readTree(client, full, installationId));
 }
+export async function closeRepoEdits(
+  client: Client,
+  repo: typeof githubRepo.$inferSelect,
+) {
+  if (!repo.prUrl && !repo.branchHead) return;
+  const token = await client.token(repo.installationId);
+  if (repo.prNumber && repo.prUrl)
+    await client.closePull(repo.fullName, token, repo.prNumber);
+  if (repo.branchHead && repo.defaultBranch !== "nimbase/skill-edits")
+    await client.deleteBranchAt(
+      repo.fullName,
+      token,
+      "nimbase/skill-edits",
+      repo.branchHead,
+    );
+}
 export async function disconnectRepo(tx: Db, id: string) {
   await tx
     .update(skill)
-    .set({ repoId: null, folder: null, treeSha: null })
+    .set({
+      repoId: null,
+      folder: null,
+      treeSha: null,
+      repoBase: null,
+      repoPending: null,
+      repoConflict: false,
+    })
     .where(eq(skill.repoId, id));
   await tx
     .update(stack)
@@ -125,12 +160,100 @@ export async function disconnectRepo(tx: Db, id: string) {
     .where(eq(stack.repoId, id));
   await tx.delete(githubRepo).where(eq(githubRepo.id, id));
 }
+export async function readFolder(
+  client: Client,
+  full: string,
+  token: string,
+  folder: string,
+  candidates: Awaited<ReturnType<typeof readTree>>["tree"]["tree"],
+  strict: boolean,
+  warn?: (message: string) => void,
+) {
+  const prefix = folder ? folder + "/" : "";
+  if (candidates.length > storageLimits.files * 2)
+    throw new SkillError(
+      400,
+      "Use at most " + storageLimits.files * 2 + " candidate files.",
+    );
+  const blobs = candidates.filter((e) => {
+    if ((e.size ?? 0) <= storageLimits.attachment) return true;
+    const warning =
+      e.path + " exceeds " + storageLimits.attachment / megabyte + " MB.";
+    if (strict) throw new SkillError(400, warning);
+    warn?.(warning);
+    return false;
+  });
+  const files: { path: string; content: string }[] = [];
+  const attachments: ReturnType<typeof rawAttachment>[] = [];
+  let total = 0;
+  for (let i = 0; i < blobs.length; i += 4) {
+    const batch = blobs.slice(i, i + 4);
+    const chunks = await Promise.all(
+      batch.map((e) => client.blob(full, e.sha, token)),
+    );
+    for (const [j, data] of chunks.entries()) {
+      const path = batch[j].path;
+      total += data.length;
+      if (total > storageLimits.total)
+        throw new SkillError(413, limitMessage("total", storageLimits));
+      const content = fileText(data);
+      const relative = path.slice(prefix.length);
+      if (content === undefined)
+        attachments.push(rawAttachment(relative, data));
+      else files.push({ path: relative, content });
+    }
+  }
+  if (files.length + attachments.length > storageLimits.files)
+    throw new SkillError(400, limitMessage("files", storageLimits));
+  const { name, notes: repairs } = importedMetadata(
+    files,
+    folder.split("/").pop() ?? "",
+    full.split("/")[1],
+  );
+  return { files, attachments, name, repairs };
+}
+export async function latestRepoVersion(db: Db, id: string) {
+  const [row] = await db
+    .select({ number: skillVersion.number })
+    .from(skillVersion)
+    .where(eq(skillVersion.skillId, id))
+    .orderBy(desc(skillVersion.number))
+    .limit(1);
+  return row.number;
+}
+export async function planRepoSkill(
+  db: Db,
+  row: typeof skill.$inferSelect,
+  latest: number,
+  remote: Copy | undefined,
+  full: string,
+  remoteName?: string,
+) {
+  const local = await versionCopy(db, row.id, latest);
+  const base =
+    row.repoBase === latest
+      ? local
+      : row.repoBase === null
+        ? undefined
+        : await versionCopy(db, row.id, row.repoBase);
+  if (
+    remoteName !== undefined &&
+    remoteName !== row.name &&
+    (!base || !sameCopy(local, base))
+  )
+    return { kind: "conflict", files: local } as const;
+  return planItem(base, local, remote, "write", {
+    remote: full,
+    nimbase: "Nimbase",
+  });
+}
 export async function syncRepo(
   db: Db,
   client: ReturnType<typeof github>,
   id: string,
   workspaceId: string,
   expectedSha?: string,
+  enabling = false,
 ) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const [repo] = await db
@@ -140,6 +263,8 @@ export async function syncRepo(
         and(eq(githubRepo.id, id), eq(githubRepo.workspaceId, workspaceId)),
       );
     if (!repo) throw new SkillError(404, "Repository not found.");
+    if (enabling && repo.writeBack)
+      return { imported: [], skipped: [], notes: [] };
     const imported: string[] = [],
       skipped: string[] = [],
       notes: { name: string; notes: string[] }[] = [],
@@ -161,12 +286,24 @@ export async function syncRepo(
           name: skill.name,
           folder: skill.folder,
           treeSha: skill.treeSha,
+          repoPending: skill.repoPending,
         })
         .from(skill)
         .where(eq(skill.repoId, id));
       const full = repo.fullName;
-      const scan = await readTree(client, full, repo.installationId);
-      const { token, branch, head, tree } = scan;
+      const token = await client.token(repo.installationId);
+      const originalPr = repo.prNumber;
+      const state =
+        repo.writeBack && repo.prUrl
+          ? await pullState(
+              client,
+              repo,
+              { token, branch: repo.defaultBranch },
+              "nimbase/skill-edits",
+            )
+          : "none";
+      const scan = await readTree(client, full, repo.installationId, token);
+      const { branch, head, tree } = scan;
       if (expectedSha && expectedSha !== head.sha)
         throw new SkillError(409, "The repo changed. Open the dialog again.");
       const config: {
@@ -186,7 +323,16 @@ export async function syncRepo(
         config?.kind === "Skill" &&
         shape?.kind === "Folder of skills" &&
         shape.groups.some((group) => group.folders.includes(""));
-      if (config && config.kind !== shape?.kind && !mixedRoot)
+      const removedSkills =
+        repo.writeBack &&
+        (config?.kind === "Skill" || config?.kind === "Folder of skills") &&
+        (shape?.kind === "Skill" || shape?.kind === "Folder of skills") &&
+        shape.groups.every((group) =>
+          group.folders.every((folder) =>
+            existing.some((row) => row.folder === folder),
+          ),
+        );
+      if (config && config.kind !== shape?.kind && !mixedRoot && !removedSkills)
         throw new SkillError(409, "The repository shape changed.");
       const groups = shape?.groups ?? [];
       const included = new Set(groups.flatMap((g) => g.folders));
@@ -197,13 +343,13 @@ export async function syncRepo(
       const names = new Set<string>();
       const copies = new Map<string, string>();
       for (const folder of folders.sort(folderOrder)) {
-        const prefix = folder ? folder + "/" : "";
         const treeSha = folder
           ? tree.tree.find((e) => e.path === folder && e.type === "tree")!.sha
           : tree.sha;
         const old = existing.find((s) => s.folder === folder);
         try {
           if (
+            !(state === "merged" && old?.repoPending != null) &&
             !expectedSha &&
             old?.treeSha === treeSha &&
             !names.has(old.name)
@@ -211,50 +357,18 @@ export async function syncRepo(
             names.add(old.name);
             continue;
           }
-          const candidates = grouped.get(folder)!;
-          if (candidates.length > storageLimits.files * 2)
-            throw new SkillError(
-              400,
-              "Use at most " + storageLimits.files * 2 + " candidate files.",
-            );
-          const blobs = candidates.filter((e) => {
-            if ((e.size ?? 0) <= storageLimits.attachment) return true;
-            const warning =
-              e.path +
-              " exceeds " +
-              storageLimits.attachment / megabyte +
-              " MB.";
-            if (config) throw new SkillError(400, warning);
-            warnings.push(warning);
-            skipped.push(warning);
-            return false;
-          });
-          const files: { path: string; content: string }[] = [];
-          const attachments: ReturnType<typeof rawAttachment>[] = [];
-          let total = 0;
-          for (let i = 0; i < blobs.length; i += 4) {
-            const batch = blobs.slice(i, i + 4);
-            const chunks = await Promise.all(
-              batch.map((e) => client.blob(full, e.sha, token)),
-            );
-            for (const [j, data] of chunks.entries()) {
-              const path = batch[j].path;
-              total += data.length;
-              if (total > storageLimits.total)
-                throw new SkillError(413, limitMessage("total", storageLimits));
-              const content = fileText(data);
-              const relative = path.slice(prefix.length);
-              if (content === undefined)
-                attachments.push(rawAttachment(relative, data));
-              else files.push({ path: relative, content });
-            }
-          }
-          if (files.length + attachments.length > storageLimits.files)
-            throw new SkillError(400, limitMessage("files", storageLimits));
-          const { name, notes: repairs } = importedMetadata(
-            files,
-            folder.split("/").pop() ?? "",
-            full.split("/")[1],
+
+          const { files, attachments, name, repairs } = await readFolder(
+            client,
+            full,
+            token,
+            folder,
+            grouped.get(folder)!,
+            !!config,
+            (message) => {
+              warnings.push(message);
+              skipped.push(message);
+            },
           );
           if (names.has(name)) {
             copies.set(folder, name);
@@ -328,16 +442,73 @@ export async function syncRepo(
           .where(eq(githubRepo.id, id));
         if (
           !current ||
+          current.writeBack !== repo.writeBack ||
+          current.prNumber !== originalPr ||
+          current.branchHead !== repo.branchHead ||
           current.selection !== repo.selection ||
           current.lastSha !== repo.lastSha ||
           current.fullName !== repo.fullName
         )
           return false;
+        let declined = repo.prNumber !== null && !repo.prUrl;
+        if (state === "closed") {
+          const [newEdit] = await scan
+            .select({ id: skill.id })
+            .from(skill)
+            .where(
+              and(
+                eq(skill.repoId, id),
+                sql`exists (select 1 from ${skillVersion} where ${skillVersion.skillId} = ${skill.id} and ${skillVersion.number} > coalesce(${skill.repoPending}, ${skill.repoBase}, 0) and ${skillVersion.commitSha} is null)`,
+              ),
+            )
+            .limit(1);
+          const [unsent] = await scan
+            .select({ id: skill.id })
+            .from(skill)
+            .where(
+              and(
+                eq(skill.repoId, id),
+                sql`${skill.repoBase} is distinct from (select max(${skillVersion.number}) from ${skillVersion} where ${skillVersion.skillId} = ${skill.id})`,
+              ),
+            )
+            .limit(1);
+          declined = !!unsent && !newEdit;
+          await scan
+            .update(skill)
+            .set({ repoConflict: true })
+            .where(
+              and(eq(skill.repoId, id), sql`${skill.repoPending} is not null`),
+            );
+        }
+        async function remove(scan: Db, id: string) {
+          const [s] = await scan.select().from(skill).where(eq(skill.id, id));
+          if (
+            repo.writeBack &&
+            s &&
+            s.repoBase !== (await latestRepoVersion(scan, id))
+          ) {
+            if (s.repoConflict && s.treeSha === "") return;
+            await scan
+              .update(skill)
+              .set({ repoConflict: true, treeSha: "" })
+              .where(eq(skill.id, id));
+            await scan
+              .update(githubRepo)
+              .set({ dirty: true })
+              .where(eq(githubRepo.id, repo.id));
+          } else await scan.delete(skill).where(eq(skill.id, id));
+        }
+        const moved = new Map<string, (typeof existing)[number]>();
         if (config)
           for (const removed of existing.filter(
             (s) => !included.has(s.folder ?? ""),
-          ))
-            await scan.delete(skill).where(eq(skill.id, removed.id));
+          )) {
+            const destination = changes.find(
+              (c) => !c.old && c.name === removed.name,
+            );
+            if (destination) moved.set(destination.folder, removed);
+            else await remove(scan, removed.id);
+          }
         for (const {
           folder,
           files,
@@ -349,15 +520,73 @@ export async function syncRepo(
         } of changes) {
           try {
             await scan.transaction(async (tx) => {
-              const previous = existing.find(
-                (s) => s.name === name && copies.get(s.folder ?? "") === name,
-              );
+              const previous =
+                moved.get(folder) ??
+                existing.find(
+                  (s) => s.name === name && copies.get(s.folder ?? "") === name,
+                );
               if (previous)
                 await tx
                   .update(skill)
                   .set({ folder })
                   .where(eq(skill.id, previous.id));
-              if (config && old && old.name !== name) {
+              let merged: Copy | undefined;
+              const target = config
+                ? (old ?? previous)
+                : (existing.find((s) => s.name === name) ?? old);
+              if (repo.writeBack && target) {
+                const [row] = await tx
+                  .select()
+                  .from(skill)
+                  .where(eq(skill.id, target.id));
+                const latest = await latestRepoVersion(tx, row.id);
+                if (state === "merged" && row.repoPending !== null) {
+                  row.repoBase = row.repoPending;
+                  await tx
+                    .update(skill)
+                    .set({ repoBase: row.repoBase })
+                    .where(eq(skill.id, row.id));
+                }
+                const plan = await planRepoSkill(
+                  tx,
+                  row,
+                  latest,
+                  [...files, ...attachments],
+                  full,
+                  name,
+                );
+                if (plan.kind === "merge") merged = plan.files;
+                else if (plan.kind !== "take") {
+                  await tx
+                    .update(skill)
+                    .set({
+                      folder,
+                      treeSha:
+                        plan.kind === "conflict" && name !== row.name
+                          ? "renamed"
+                          : treeSha,
+                      repoConflict:
+                        plan.kind === "conflict" ||
+                        (declined && plan.kind === "send"),
+                      ...(plan.kind === "advance" || plan.kind === "nothing"
+                        ? { repoBase: latest }
+                        : {}),
+                    })
+                    .where(eq(skill.id, row.id));
+                  if (plan.kind === "conflict")
+                    await tx
+                      .update(githubRepo)
+                      .set({ dirty: true })
+                      .where(eq(githubRepo.id, id));
+                  return;
+                }
+              }
+              if (
+                (config || repo.writeBack) &&
+                old &&
+                old.name !== name &&
+                target?.id === old.id
+              ) {
                 const [taken] = await tx
                   .select({ id: skill.id })
                   .from(skill)
@@ -377,7 +606,7 @@ export async function syncRepo(
                   .set({ name })
                   .where(eq(skill.id, old.id));
               }
-              await saveSkill(
+              const saved = await saveSkill(
                 tx,
                 { userId: repo.connectedBy, workspaceId },
                 name,
@@ -403,10 +632,35 @@ export async function syncRepo(
                   commitAuthor: commit.commit.author.name,
                 },
               );
-              if (!config && old && old.name !== name)
+              if (repo.writeBack) {
                 await tx
-                  .delete(skill)
+                  .update(skill)
+                  .set({
+                    repoBase: saved.version,
+                    repoConflict: !!merged && declined,
+                  })
+                  .where(eq(skill.id, saved.skillId));
+                if (merged)
+                  await saveSkill(
+                    tx,
+                    { userId: repo.connectedBy, workspaceId },
+                    name,
+                    {
+                      kind: "files",
+                      files: merged.filter((f) => "content" in f),
+                      attachments: merged.filter((f) => "hash" in f),
+                      message: "Merge repository changes",
+                    },
+                  );
+              }
+              if (!config && old && old.name !== name) {
+                const [remaining] = await tx
+                  .select()
+                  .from(skill)
                   .where(and(eq(skill.id, old.id), eq(skill.folder, folder)));
+                if (remaining && remaining.name !== name)
+                  await remove(tx, old.id);
+              }
             });
             imported.push(name);
           } catch (e) {
@@ -415,13 +669,46 @@ export async function syncRepo(
             skipped.push((folder || ".") + ": " + e.message);
           }
         }
+        if (state === "merged")
+          await scan
+            .update(skill)
+            .set({ repoPending: null })
+            .where(eq(skill.repoId, id));
+        if (enabling) {
+          const [collision] = await scan
+            .select({ id: stackRepo.id })
+            .from(stackRepo)
+            .innerJoin(stack, eq(stack.id, stackRepo.stackId))
+            .where(
+              and(
+                eq(stackRepo.repoId, repo.repoId),
+                eq(stack.name, "skill-edits"),
+                isNull(stackRepo.marketplaceId),
+              ),
+            );
+          if (collision)
+            throw new SkillError(
+              409,
+              "A stack delivery already uses the skill-edits branch.",
+            );
+          await scan
+            .update(skill)
+            .set({
+              repoBase: sql`(select max(${skillVersion.number}) from ${skillVersion} where ${skillVersion.skillId} = ${skill.id})`,
+            })
+            .where(eq(skill.repoId, id));
+        }
+        if (enabling && problems.length)
+          throw new SkillError(
+            409,
+            problems.map((p) => p.folder + ": " + p.reason).join("\n"),
+          );
         if (!config)
           for (const s of await scan
             .select()
             .from(skill)
             .where(eq(skill.repoId, id)))
-            if (!folders.includes(s.folder!))
-              await scan.delete(skill).where(eq(skill.id, s.id));
+            if (!folders.includes(s.folder!)) await remove(scan, s.id);
         if (config) {
           const members = await scan
             .select()
@@ -494,6 +781,25 @@ export async function syncRepo(
         await scan
           .update(githubRepo)
           .set({
+            ...(repo.writeBack
+              ? {
+                  ...(state === "closed" ? { retryAfter: null } : {}),
+                  branchHead:
+                    state === "closed" || state === "merged"
+                      ? null
+                      : repo.branchHead,
+                  prNumber: declined ? originalPr : repo.prNumber,
+                  prUrl: repo.prUrl,
+                  ...(declined
+                    ? { dirty: false }
+                    : (repo.prNumber && repo.lastSha !== head.sha) ||
+                        state === "merged" ||
+                        state === "closed"
+                      ? { dirty: true }
+                      : {}),
+                }
+              : {}),
+            ...(enabling ? { writeBack: true } : {}),
             defaultBranch: branch,
             lastSha: head.sha,
             syncedAt: new Date(),
@@ -503,8 +809,18 @@ export async function syncRepo(
         return true;
       });
       if (!applied) continue;
+      if (
+        (state === "merged" || state === "closed") &&
+        branch !== "nimbase/skill-edits"
+      )
+        await client.deleteBranchAt(
+          full,
+          token,
+          "nimbase/skill-edits",
+          repo.branchHead,
+        );
     } catch (error) {
-      if (expectedSha) throw error;
+      if (expectedSha || enabling) throw error;
       imported.length = 0;
       const warning =
         error instanceof Error ? error.message : "GitHub sync failed.";

@@ -381,6 +381,7 @@ export function github(fetcher: typeof fetch) {
           .array(
             z.object({
               sha: z.string(),
+              parents: z.array(z.object({ sha: z.string() })).optional(),
               commit: z.object({
                 tree: z.object({ sha: z.string() }),
                 message: z.string(),

@@ -81,6 +81,9 @@ export const summary = z.object({
   reachesAgents: z.boolean().optional(),
   source: z
     .object({
+      writeBack: z.boolean().optional(),
+      needsReview: z.boolean().optional(),
+      prUrl: z.string().nullable().optional(),
       fullName: z.string(),
       branch: z.string(),
       folder: z.string(),

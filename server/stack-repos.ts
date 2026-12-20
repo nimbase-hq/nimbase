@@ -16,6 +16,7 @@ import {
 } from "../shared/sync/merge.js";
 import { createPatch } from "diff";
 import {
+  githubRepo,
   marketplace,
   githubInstallation,
   stackRepo,
@@ -44,7 +45,7 @@ type Client = ReturnType<typeof github>;
 type Scan = Awaited<ReturnType<typeof readTree>>;
 type Files = { path: string; content: string }[];
 type RepoFile = Files[number] | (Attachment & { bytes?: Buffer });
-async function versionCopy(
+export async function versionCopy(
   db: Db,
   id: string,
   version: number,
@@ -245,7 +246,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
 export async function pullState(
   client: Client,
   repo: Pick<Repo, "fullName" | "prNumber" | "prUrl">,
-  scan: Scan,
+  scan: Pick<Scan, "branch" | "token">,
   branch: string,
 ) {
   if (!repo.prNumber) return "none";
@@ -291,6 +292,62 @@ export async function publicationMembers(
     ? await storedPluginFiles(db, repo.stackId)
     : [];
   return { previous, allMembers, versions, pluginFiles };
+}
+export async function treeChanges(
+  db: Db,
+  client: Client,
+  full: string,
+  scan: Scan,
+  prefix: string,
+  ours: RepoFile[],
+  target: RepoFile[],
+  sanitizeLinks = false,
+) {
+  const changes: TreeChange[] = [];
+  for (const path of new Set([...ours, ...target].map((f) => f.path))) {
+    const next = target.find((f) => f.path === path);
+    if (next && "hash" in next) {
+      if (fileKey(next) !== fileKey(ours.find((f) => f.path === path)))
+        changes.push({
+          path: prefix + path,
+          mode: "100644",
+          type: "blob",
+          sha: await client.createBlob(
+            full,
+            next.bytes ?? (await blobStore(db).get(next.hash)),
+            scan.token,
+          ),
+        });
+      continue;
+    }
+    const content = next?.content;
+    const oldFile = ours.find((f) => f.path === path);
+    const existing =
+      oldFile && "content" in oldFile ? oldFile.content : undefined;
+    if (
+      content !== undefined &&
+      existing !== undefined &&
+      withoutEnding(content) === withoutEnding(existing)
+    )
+      continue;
+    const mode =
+      scan.tree.tree.find((e) => e.path === prefix + path)?.mode ?? "100644";
+    changes.push({
+      path: prefix + path,
+      mode: sanitizeLinks && mode === "120000" ? "100644" : mode,
+      type: "blob",
+      ...(content === undefined
+        ? { sha: null }
+        : {
+            content:
+              existing === undefined
+                ? content
+                : withoutEnding(content) +
+                  (existing.endsWith("\n") ? "\n" : ""),
+          }),
+    });
+  }
+  return changes;
 }
 export async function planStack(
   db: Db,
@@ -378,50 +435,18 @@ export async function planStack(
       row.pending = m.latest;
       updated.push(m.name);
       const prefix = skillPrefix(repo, m);
-      for (const path of new Set([...ours, ...target].map((f) => f.path))) {
-        const next = target.find((f) => f.path === path);
-        if (next && "hash" in next) {
-          if (fileKey(next) !== fileKey(ours.find((f) => f.path === path)))
-            changes.push({
-              path: prefix + path,
-              mode: "100644",
-              type: "blob",
-              sha: await client.createBlob(
-                full,
-                next.bytes ?? (await blobStore(db).get(next.hash)),
-                scan.token,
-              ),
-            });
-          continue;
-        }
-        const content = next?.content;
-        const oldFile = ours.find((f) => f.path === path);
-        const existing =
-          oldFile && "content" in oldFile ? oldFile.content : undefined;
-        if (
-          content !== undefined &&
-          existing !== undefined &&
-          withoutEnding(content) === withoutEnding(existing)
-        )
-          continue;
-        const mode =
-          scan.tree.tree.find((e) => e.path === prefix + path)?.mode ??
-          "100644";
-        changes.push({
-          path: prefix + path,
-          mode: repo.marketplaceId && mode === "120000" ? "100644" : mode,
-          type: "blob",
-          ...(content === undefined
-            ? { sha: null }
-            : {
-                content:
-                  existing === undefined
-                    ? content
-                    : withoutEnding(content) +
-                      (existing.endsWith("\n") ? "\n" : ""),
-              }),
-        });
-      }
+      changes.push(
+        ...(await treeChanges(
+          db,
+          client,
+          full,
+          scan,
+          prefix,
+          ours,
+          target,
+          !!repo.marketplaceId,
+        )),
+      );
     } else if (!row.conflict) {
       row.resetting = false;
       row.base = m.latest;
@@ -488,6 +513,16 @@ export async function publishPull(
       scan.tree.sha,
       changes,
     );
+    if (pr && previousHead) {
+      const current = await client.commit(full, branch, "", scan.token);
+      if (
+        current.commit.tree.sha === tree.sha &&
+        current.parents?.[0]?.sha === scan.head.sha
+      ) {
+        await client.updatePull(full, scan.token, pr, title, body);
+        return { pr, url, branchHead: current.sha };
+      }
+    }
     const head = (
       await client.createCommit(
         full,
@@ -820,6 +855,24 @@ export async function addRepos(
       fullName = found.full_name;
       id = await db.transaction(async (tx) => {
         await lockWorkspace(tx, a.workspaceId);
+        if (
+          a.stackName === "skill-edits" &&
+          (
+            await tx
+              .select({ id: githubRepo.id })
+              .from(githubRepo)
+              .where(
+                and(
+                  eq(githubRepo.repoId, r.repoId),
+                  eq(githubRepo.writeBack, true),
+                ),
+              )
+          ).length
+        )
+          throw new SkillError(
+            409,
+            "This branch is used by connected skill edits.",
+          );
         if (
           a.stackName === "marketplace" &&
           (

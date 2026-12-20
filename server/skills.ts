@@ -161,16 +161,19 @@ export async function skillPermission(
     );
   return { ...row, canChangeAccess: row.level === "edit" };
 }
-export async function requireLocal(db: Db, skillId: string) {
+export async function requireLocal(db: Db, skillId: string, strict = false) {
   const [repo] = await db
-    .select({ name: githubRepo.fullName })
+    .select({ name: githubRepo.fullName, writeBack: githubRepo.writeBack })
     .from(skill)
     .innerJoin(githubRepo, eq(skill.repoId, githubRepo.id))
     .where(eq(skill.id, skillId));
-  if (repo)
+  if (repo && (strict || !repo.writeBack))
     throw new SkillError(
       409,
-      "This skill lives in GitHub. Change it in " + repo.name + ".",
+      "This skill lives in GitHub. Change it in " +
+        repo.name +
+        "." +
+        (strict ? "" : " An admin can enable two-way sync for this repo."),
     );
 }
 export function requireEdit(level: "edit" | "use") {
@@ -297,17 +300,24 @@ export function skillMetadata(files: File[]) {
 }
 function sourceFields<
   T extends {
+    writeBack: boolean | null;
+    needsReview: boolean;
+    prUrl: string | null;
     repoName: string | null;
     branch: string | null;
     folder: string | null;
   },
 >(row: T) {
-  const { repoName, branch, folder, ...fields } = row;
+  const { repoName, writeBack, needsReview, prUrl, branch, folder, ...fields } =
+    row;
   return repoName && branch && folder !== null
     ? {
         ...fields,
         source: {
           fullName: repoName,
+          writeBack: !!writeBack,
+          needsReview,
+          prUrl,
           branch,
           folder,
           url:
@@ -323,6 +333,9 @@ const columns = {
   originUrl: skill.originUrl,
   originSha: skill.originSha,
   repoName: githubRepo.fullName,
+  writeBack: githubRepo.writeBack,
+  needsReview: skill.repoConflict,
+  prUrl: githubRepo.prUrl,
   branch: githubRepo.defaultBranch,
   folder: skill.folder,
   name: skill.name,
@@ -725,6 +738,13 @@ export async function saveSkill(
         onUnchanged?.();
         return { ...live, needs: readNeeds(files) };
       }
+      if (
+        !origin &&
+        existing.repoId &&
+        change.kind === "files" &&
+        importedMetadata(files, name).name !== name
+      )
+        await requireLocal(tx, existing.id, true);
       const fields = validate(
         name,
         files,
@@ -734,6 +754,19 @@ export async function saveSkill(
       );
       await tx.update(skill).set(fields).where(eq(skill.id, skillId));
       number = live.version + 1;
+      if (!origin && existing.repoId)
+        await tx
+          .update(githubRepo)
+          .set({
+            dirty: true,
+            prNumber: sql`case when ${githubRepo.prUrl} is null then null else ${githubRepo.prNumber} end`,
+          })
+          .where(
+            and(
+              eq(githubRepo.id, existing.repoId),
+              eq(githubRepo.writeBack, true),
+            ),
+          );
     }
     const stored = await store.has(
       attachments.map((f) => f.hash),

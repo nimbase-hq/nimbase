@@ -1008,6 +1008,31 @@ test("a repository skill links to its source and hides local editing", async () 
   expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
 });
 
+test("a two-way repository skill links to review and opens its editor", async () => {
+  const source = {
+    fullName: "vale/library",
+    branch: "main",
+    folder: "notes",
+    url: "https://github.com/vale/library",
+    writeBack: true,
+    needsReview: true,
+    prUrl: "https://github.com/vale/library/pull/3",
+  };
+  const refusal = "Rename this skill in GitHub.";
+  const { user } = open("/skills/review", {
+    "PUT skills/review": Response.json({ message: refusal }, { status: 409 }),
+    "skills/review": { ...detail, source },
+  });
+  expect(await screen.findByText("Needs review")).toBeTruthy();
+  expect(screen.getByText("Edits go to the repo by pull request")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Pull request #3" }).getAttribute("href"),
+  ).toBe(source.prUrl);
+  await user.click(await button("Edit"));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: /Save/ }));
+  expect(await within(dialog).findByText(refusal)).toBeTruthy();
+});
 test.each([
   { role: "member", githubEnabled: true },
   { role: "admin", githubEnabled: false },
@@ -1022,6 +1047,80 @@ test.each([
     expect(fetch).not.toHaveBeenCalledWith(
       "/api/github/repos",
       expect.anything(),
+    );
+  },
+);
+test.each([
+  { writeBack: false, unsent: 0 },
+  { writeBack: true, unsent: 0 },
+  { writeBack: true, unsent: 1 },
+  { writeBack: true, unsent: 3 },
+])(
+  "two-way menu with writeBack=$writeBack and unsent=$unsent",
+  async ({ writeBack, unsent }) => {
+    const repo = {
+      id: "connected",
+      repoId: "1",
+      fullName: "vale/library",
+      skillCount: 3,
+      syncedAt: null,
+      problems: [],
+      writeBack,
+      unsent,
+      status: "edits not sent",
+      prUrl: writeBack ? "https://github.com/vale/library/pull/12" : null,
+    };
+    const { user, fetch } = open("/integrations", {
+      session: { ...session, githubEnabled: true },
+      "github/repos": [
+        { account: "vale", installationId: "account", repos: [repo] },
+      ],
+      "PATCH github/repos/connected": Response.json(
+        { message: "Repository refresh in progress. Retry shortly." },
+        { status: 409 },
+      ),
+    });
+    await user.click(await button("More"));
+    const item = await screen.findByRole("menuitemcheckbox", {
+      name: "Two-way sync",
+    });
+    expect(item.getAttribute("aria-checked")).toBe(String(writeBack));
+    await user.click(item);
+    if (!writeBack || unsent) {
+      const verb = writeBack ? "Turn off" : "Turn on";
+      const dialog = await screen.findByRole("dialog", {
+        name: verb + " two-way sync for vale/library?",
+      });
+      expect(
+        within(dialog).getByText(
+          writeBack
+            ? `${unsent} ${unsent === 1 ? "skill has" : "skills have"} edits not yet in the repo. They go back to the repo's version. Their edits stay in History.`
+            : "Edits made in Nimbase go to the repo as one pull request. Pushes to the repo keep coming in.",
+        ),
+      ).toBeTruthy();
+      await user.click(within(dialog).getByRole("button", { name: verb }));
+      expect((await within(dialog).findByRole("alert")).textContent).toBe(
+        "Repository refresh in progress. Retry shortly.",
+      );
+    } else {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(
+        await screen.findByText(
+          "GitHub did not respond. Nimbase will try again.",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen
+          .getByRole("link", { name: "Pull request #12" })
+          .getAttribute("target"),
+      ).toBe("_blank");
+    }
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/github/repos/connected",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({ writeBack: !writeBack }),
+      }),
     );
   },
 );
@@ -1049,7 +1148,8 @@ test("shows skipped folders and confirms the connected skill count", async () =>
   expect(screen.getByText("Design team")).toBeTruthy();
   expect(await screen.findByText("1 folder skipped")).toBeTruthy();
   expect(screen.getByText(repo.problems[0].reason)).toBeTruthy();
-  await user.click(await button("Disconnect"));
+  await user.click(await button("More"));
+  await user.click(await screen.findByRole("menuitem", { name: "Disconnect" }));
   expect(
     await screen.findByText(
       "Its 1 skill stays in Nimbase and becomes editable here.",

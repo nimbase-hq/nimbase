@@ -1,3 +1,4 @@
+import { refreshRepoEdits } from "./repo-edits.js";
 import {
   marketplaceState,
   chooseMarketplace,
@@ -71,7 +72,12 @@ import {
 import { recordFeedback, feedbackMessage } from "./feedback.js";
 import { rateLimit } from "./db/schema.js";
 import { github, installState, validState, matches } from "./github.js";
-import { previewRepo, syncRepo, disconnectRepo } from "./github-sync.js";
+import {
+  closeRepoEdits,
+  previewRepo,
+  syncRepo,
+  disconnectRepo,
+} from "./github-sync.js";
 import * as deliveries from "./stack-repos.js";
 import {
   marketplace,
@@ -96,6 +102,7 @@ import {
   pendingShare,
   stackState,
   importRun,
+  skillVersion,
   skillGrant,
   skill,
 } from "./db/schema.js";
@@ -282,6 +289,18 @@ export function createApp(
         setTimeout(resolve, 100),
       ).then(async () => {
         scheduled.delete(workspaceId);
+        if (database.kind === "pglite" && database.client.$client.closed)
+          return;
+        for (const repo of await db
+          .select({ id: githubRepo.id })
+          .from(githubRepo)
+          .where(
+            and(
+              eq(githubRepo.workspaceId, workspaceId),
+              eq(githubRepo.writeBack, true),
+            ),
+          ))
+          await refreshRepoEdits(db, client, repo.id);
         await refreshMarketplace(db, client, workspaceId);
       });
       scheduled.set(workspaceId, task);
@@ -302,7 +321,15 @@ export function createApp(
       return c.body(null, 401);
     const event = c.req.header("x-github-event"),
       payload = JSON.parse(body.toString());
+    if (
+      event === "push" &&
+      payload.ref?.startsWith("refs/heads/nimbase/") &&
+      payload.repository?.default_branch &&
+      payload.ref !== "refs/heads/" + payload.repository.default_branch
+    )
+      return c.body(null, 204);
     const installationId = String(payload.installation?.id);
+    const disconnected: (typeof githubRepo.$inferSelect)[] = [];
     const outbound: string[] = [];
     const pending: { id: string; workspaceId: string }[] = [];
     await db.transaction(async (tx) => {
@@ -393,16 +420,37 @@ export function createApp(
             payload.repositories_removed?.some(
               (r: { id: number }) => String(r.id) === repo.repoId,
             ))
-        )
+        ) {
+          disconnected.push(repo);
           await disconnectRepo(tx, repo.id);
-        else if (repo.repoId === String(payload.repository?.id)) {
+        } else if (repo.repoId === String(payload.repository?.id)) {
           if (
-            event === "push" &&
-            payload.ref ===
-              "refs/heads/" +
-                (payload.repository.default_branch ?? repo.defaultBranch)
-          )
-            pending.push(repo);
+            (event === "push" &&
+              payload.ref ===
+                "refs/heads/" +
+                  (payload.repository.default_branch ?? repo.defaultBranch)) ||
+            (event === "pull_request" &&
+              payload.action === "closed" &&
+              repo.writeBack &&
+              repo.prUrl &&
+              repo.prNumber === payload.number)
+          ) {
+            const deferred =
+              event === "pull_request" &&
+              (
+                await tx
+                  .update(githubRepo)
+                  .set({ dirty: true })
+                  .where(
+                    and(
+                      eq(githubRepo.id, repo.id),
+                      sql`${githubRepo.leaseUntil} > now()`,
+                    ),
+                  )
+                  .returning({ id: githubRepo.id })
+              ).length;
+            if (!deferred) pending.push(repo);
+          }
           if (event === "repository" && payload.action === "renamed") {
             await tx
               .update(stack)
@@ -422,12 +470,16 @@ export function createApp(
           .delete(githubInstallation)
           .where(eq(githubInstallation.id, installationId));
     });
+    for (const repo of disconnected)
+      await closeRepoEdits(client, repo).catch(console.error);
     if (pending.length || outbound.length)
       waitUntil(
         new Promise<void>((resolve) => setTimeout(resolve, 0)).then(
           async () => {
-            for (const repo of pending)
+            for (const repo of pending) {
               await syncRepo(db, client, repo.id, repo.workspaceId);
+              await refreshRepoEdits(db, client, repo.id);
+            }
             await Promise.all(
               outbound.map((id) => deliveries.deliver(db, client, id)),
             );
@@ -1051,6 +1103,32 @@ export function createApp(
       installation.workspaceId,
       connected.map((r) => r.id),
     );
+    const conflicts = new Set(
+      (
+        await db
+          .select({ id: skill.repoId })
+          .from(skill)
+          .where(
+            and(
+              eq(skill.workspaceId, installation.workspaceId),
+              eq(skill.repoConflict, true),
+            ),
+          )
+      ).map((s) => s.id),
+    );
+    const unsent = await db
+      .select({ id: skill.repoId, n: count() })
+      .from(skill)
+      .where(
+        and(
+          inArray(
+            skill.repoId,
+            connected.filter((r) => r.writeBack).map((r) => r.id),
+          ),
+          sql`(${skill.repoConflict} or ${skill.treeSha} = '' or ${skill.repoBase} is distinct from (select max(${skillVersion.number}) from ${skillVersion} where ${skillVersion.skillId} = ${skill.id}))`,
+        ),
+      )
+      .groupBy(skill.repoId);
     return visible.map((repo) => {
       const row = connected.find((r) => r.repoId === String(repo.id));
       return {
@@ -1062,6 +1140,19 @@ export function createApp(
         defaultBranch: repo.default_branch,
         legacy: !!row && !row.selection,
         stacks: linkedStacks.filter((s) => s.repoId === row?.id),
+        writeBack: row?.writeBack ?? false,
+        prUrl: row?.prUrl ?? null,
+        unsent: unsent.find((s) => s.id === row?.id)?.n ?? 0,
+        status: row?.lastError
+          ? "edits not sent"
+          : row && conflicts.has(row.id)
+            ? "needs review"
+            : row?.dirty || row?.leaseUntil
+              ? "edits not sent"
+              : row?.prUrl
+                ? "pull request open"
+                : "up to date",
+        lastError: row?.lastError ?? null,
         connected: Boolean(row),
         id: row?.id ?? null,
         skillCount: counts.find((c) => c.id === row?.id)?.n ?? 0,
@@ -1278,7 +1369,14 @@ export function createApp(
           if (!adopted.has(old.folder ?? ""))
             await tx
               .update(skill)
-              .set({ repoId: null, folder: null, treeSha: null })
+              .set({
+                repoId: null,
+                folder: null,
+                treeSha: null,
+                repoPending: null,
+                repoBase: null,
+                repoConflict: false,
+              })
               .where(eq(skill.id, old.id));
         }
         await tx
@@ -1333,8 +1431,104 @@ export function createApp(
       await syncRepo(db, client, c.req.param("id"), member.workspaceId),
     );
   });
+  app.patch("/api/github/repos/:id", async (c) => {
+    const { writeBack } = await body(
+      c,
+      z.strictObject({ writeBack: z.boolean() }),
+    );
+    const member = await db.transaction((tx) =>
+      memberContext(tx, c.get("userId"), true),
+    );
+    const id = c.req.param("id");
+    const key = and(
+      eq(githubRepo.id, id),
+      eq(githubRepo.workspaceId, member.workspaceId),
+    );
+    const [initial] = await db.select().from(githubRepo).where(key);
+    if (!initial) throw new SkillError(404, "Repository not found.");
+    if (initial.writeBack === writeBack)
+      return c.json({ writeBack, unsent: 0 });
+    if (writeBack) {
+      await syncRepo(db, client, id, member.workspaceId, undefined, true);
+      return c.json({ writeBack, unsent: 0 });
+    }
+    const result = await db.transaction(async (tx) => {
+      await lockWorkspace(tx, member.workspaceId);
+      const [repo] = await tx
+        .select()
+        .from(githubRepo)
+        .where(key)
+        .for("update");
+      if (
+        !repo ||
+        repo.lastSha !== initial.lastSha ||
+        repo.writeBack !== initial.writeBack ||
+        repo.prNumber !== initial.prNumber ||
+        repo.branchHead !== initial.branchHead
+      )
+        throw new SkillError(409, "Repository changed. Retry shortly.");
+      const latest = sql<number>`(select max(${skillVersion.number}) from ${skillVersion} where ${skillVersion.skillId} = ${skill.id})`;
+      if (repo.leaseUntil && repo.leaseUntil > new Date())
+        throw new SkillError(
+          409,
+          "Repository refresh in progress. Retry shortly.",
+        );
+      const kept = await tx
+        .update(skill)
+        .set({
+          repoId: null,
+          repoBase: null,
+          repoPending: null,
+          repoConflict: false,
+          treeSha: null,
+          folder: null,
+          originUrl: null,
+          originSha: null,
+          originVersion: null,
+        })
+        .where(
+          and(eq(skill.repoId, id), inArray(skill.treeSha, ["", "renamed"])),
+        )
+        .returning({ id: skill.id });
+
+      const unsent =
+        (
+          await tx
+            .update(skill)
+            .set({ treeSha: null })
+            .where(
+              and(
+                eq(skill.repoId, id),
+                sql`${skill.repoBase} is distinct from ${latest}`,
+              ),
+            )
+            .returning({ id: skill.id })
+        ).length + kept.length;
+      await tx
+        .update(skill)
+        .set({ repoBase: null, repoPending: null, repoConflict: false })
+        .where(eq(skill.repoId, id));
+      await tx
+        .update(githubRepo)
+        .set({
+          writeBack,
+          dirty: false,
+          prNumber: null,
+          prUrl: null,
+          branchHead: null,
+          leaseUntil: null,
+          retryAfter: null,
+          failures: 0,
+          lastError: null,
+        })
+        .where(key);
+      return { writeBack, unsent };
+    });
+    await closeRepoEdits(client, initial).catch(console.error);
+    return c.json(result);
+  });
   app.delete("/api/github/repos/:id", async (c) => {
-    await db.transaction(async (tx) => {
+    const disconnected = await db.transaction(async (tx) => {
       const member = await memberContext(tx, c.get("userId"), true);
       const [repo] = await tx
         .select()
@@ -1347,7 +1541,9 @@ export function createApp(
         );
       if (!repo) throw new SkillError(404, "Repository not found.");
       await disconnectRepo(tx, repo.id);
+      return repo;
     });
+    await closeRepoEdits(client, disconnected).catch(console.error);
     return c.body(null, 204);
   });
 

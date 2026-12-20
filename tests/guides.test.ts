@@ -48,3 +48,8 @@ test("laptop imports are offered once and require consent", () => {
     "npx -y nimbase@latest sync --yes when they agree",
   );
 });
+
+test("connected skill edits depend on the repo setting", () => {
+  expect(guides.importing).toContain("When an admin turns on two-way sync");
+  expect(guides.importing).toContain("one pull request");
+});
