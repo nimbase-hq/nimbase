@@ -40,7 +40,6 @@ const repo = z.object({
   full_name: z.string(),
   default_branch: z.string(),
   private: z.boolean(),
-  permissions: z.object({ push: z.boolean().optional() }).optional(),
 });
 const installation = z.object({
   id: z.number(),

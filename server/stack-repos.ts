@@ -770,15 +770,13 @@ export async function availableRepos(
           if (skipUnavailable) return [];
           throw error;
         })
-      )
-        .filter((r) => a.stackId || r.permissions?.push !== false)
-        .map((r) => ({
-          installationId: i.id,
-          repoId: String(r.id),
-          fullName: r.full_name,
-          ...(!a.stackId && { public: !r.private }),
-          added: added.some((x) => x.repoId === String(r.id)),
-        })),
+      ).map((r) => ({
+        installationId: i.id,
+        repoId: String(r.id),
+        fullName: r.full_name,
+        ...(!a.stackId && { public: !r.private }),
+        added: added.some((x) => x.repoId === String(r.id)),
+      })),
     ),
   );
   return results.flat();

@@ -40,6 +40,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     full_name,
     default_branch: "main",
     private: true,
+    permissions: { admin: false, push: false, pull: false },
   }));
   const foreign = { name: "outside", source: "./other" };
   const main: Record<string, string> = {
@@ -200,6 +201,11 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         .privateKey.export({ type: "pkcs8", format: "pem" })
         .toString(),
     });
+    expect(
+      (await request("marketplace/available")).repos.map(
+        (r: { fullName: string }) => r.fullName,
+      ),
+    ).toEqual(["vale/library", "vale/archive"]);
     for (const name of ["guide", "notes", "loose", "entry"])
       await request("skills", "POST", {
         name,
