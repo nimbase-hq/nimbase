@@ -21,6 +21,8 @@ import {
   stack,
   stackSkill,
   stackState,
+  marketplace,
+  stackGrant,
   skillVersion,
   skillVersionFile,
   blob,
@@ -94,7 +96,15 @@ export async function stackDetail(
   p: Awaited<ReturnType<typeof skillPermission>>,
 ) {
   const [{ row, ...status }] = await tx
-    .select({ row: stack, creator: user.name, ...stackStatus(a) })
+    .select({
+      row: stack,
+      creator: user.name,
+      ...stackStatus(a),
+      published: sql<boolean>`exists(select 1 from ${marketplace} join ${stackGrant}
+        on ${stackGrant.subjectId} = ${marketplace.workspaceId}
+        where ${stackGrant.kind} = 'workspace' and ${stackGrant.stackId} = ${stack.id}
+        and ${marketplace.workspaceId} = ${stack.workspaceId})`,
+    })
     .from(stack)
     .leftJoin(user, eq(user.id, stack.createdBy))
     .where(eq(stack.id, p.id));

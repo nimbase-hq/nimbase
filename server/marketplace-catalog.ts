@@ -79,29 +79,34 @@ export function catalog(
 export function connections(repo: string) {
   return [
     [
+      "person",
       "Claude Code",
       "/plugin marketplace add " + repo,
       "https://code.claude.com/docs/en/discover-plugins",
     ],
     [
+      "person",
       "Codex",
       "codex plugin marketplace add " + repo,
       "https://developers.openai.com/plugins/build/plugins",
     ],
     [
-      "Claude Team and Enterprise",
+      "team",
+      "Claude",
       "An Owner adds " +
         repo +
         " in Organization settings → Plugins & skills → Marketplaces.",
       "https://support.claude.com/en/articles/13837433-manage-plugins-for-your-organization",
     ],
     [
-      "ChatGPT workspaces",
+      "team",
+      "ChatGPT",
       "In Admin → Plugins → Add → Import marketplace, enter https://github.com/" +
         repo,
       "https://learn.chatgpt.com/docs/enterprise/plugin-management",
     ],
     [
+      "team",
       "Cursor",
       "Import https://github.com/" +
         repo +
@@ -109,9 +114,15 @@ export function connections(repo: string) {
       "https://cursor.com/docs/plugins",
     ],
     [
-      "GitHub Copilot CLI",
+      "person",
+      "Copilot",
       "copilot plugin marketplace add " + repo,
       "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/plugins-finding-installing",
     ],
-  ].map(([platform, instruction, docs]) => ({ platform, instruction, docs }));
+  ].map(([audience, platform, instruction, docs]) => ({
+    audience,
+    platform,
+    instruction,
+    docs,
+  }));
 }

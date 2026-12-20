@@ -2,6 +2,7 @@ import {
   createContext,
   Fragment,
   useContext,
+  useEffect,
   useState,
   type ReactNode,
 } from "react";
@@ -53,7 +54,7 @@ const words = {
 function reposPath(name: string) {
   return "stacks/" + encodeURIComponent(name) + "/repos";
 }
-function PullRequest({
+export function PullRequest({
   pr,
   bare,
 }: {
@@ -75,8 +76,10 @@ export function RepoTabs({
   list,
   add,
   children,
+  sidebar,
   initialTab,
 }: {
+  sidebar?: ReactNode;
   initialTab?: "repos";
   name: string;
   count: number;
@@ -108,94 +111,109 @@ export function RepoTabs({
       </TabsList>
       <TabsPanel value="skills">{children}</TabsPanel>
       <TabsPanel value="repos">
-        {repos?.some((r) => r.status === "behind") && (
-          <div className="mb-3 flex justify-end">
-            <Button
-              disabled={action.busy}
-              onClick={() =>
-                action.run(async () =>
-                  list.setData(
-                    await mutate(
-                      reposPath(name) + "/update",
-                      stackRepos,
-                      "POST",
-                    ),
-                  ),
-                )
-              }
-            >
-              Open pull requests
-            </Button>
+        <div
+          className={
+            sidebar
+              ? "grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
+              : undefined
+          }
+        >
+          <div>
+            {repos?.some((r) => r.status === "behind") && (
+              <div className="mb-3 flex justify-end">
+                <Button
+                  disabled={action.busy}
+                  onClick={() =>
+                    action.run(async () =>
+                      list.setData(
+                        await mutate(
+                          reposPath(name) + "/update",
+                          stackRepos,
+                          "POST",
+                        ),
+                      ),
+                    )
+                  }
+                >
+                  Open pull requests
+                </Button>
+              </div>
+            )}
+            {(action.error || list.error) && (
+              <p role="alert" className="text-danger">
+                {action.error || list.error}
+              </p>
+            )}
+            {repos && (
+              <>
+                <Card className="overflow-x-auto">
+                  {repos.length ? (
+                    <Table>
+                      <thead>
+                        <TableHeaderRow>
+                          <TableHead>Repo</TableHead>
+                          <TableHead>Skills</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead />
+                        </TableHeaderRow>
+                      </thead>
+                      <tbody>
+                        {repos.map((r) => (
+                          <TableRow key={r.id}>
+                            <TableCell>
+                              <Link
+                                className="font-mono"
+                                to={
+                                  "/" +
+                                  reposPath(name) +
+                                  "/" +
+                                  encodeURIComponent(r.id)
+                                }
+                              >
+                                {r.fullName}
+                              </Link>
+                            </TableCell>
+                            <TableCell>{r.skills}</TableCell>
+                            <TableCell
+                              className={
+                                r.status === "current"
+                                  ? "text-ink-faint"
+                                  : "text-ink"
+                              }
+                            >
+                              {r.status === "failed"
+                                ? r.problem
+                                : words[r.status]}
+                              {r.status === "current" &&
+                                r.edits > 0 &&
+                                " · " +
+                                  r.edits +
+                                  (r.edits === 1
+                                    ? " edit kept"
+                                    : " edits kept")}
+                            </TableCell>
+                            <TableCell className="text-right">
+                              {r.pr && <PullRequest pr={r.pr} bare />}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </tbody>
+                    </Table>
+                  ) : (
+                    <div className="flex items-center gap-3 p-4">
+                      Not in any repo yet.
+                      <Button onClick={add}>Add to repos</Button>
+                    </div>
+                  )}
+                </Card>
+                <p className="text-caption text-ink-faint mt-3">
+                  Updates go out as pull requests.
+                </p>
+              </>
+            )}
           </div>
-        )}
-        {(action.error || list.error) && (
-          <p role="alert" className="text-danger">
-            {action.error || list.error}
-          </p>
-        )}
-        {repos && (
-          <>
-            <Card className="overflow-x-auto">
-              {repos.length ? (
-                <Table>
-                  <thead>
-                    <TableHeaderRow>
-                      <TableHead>Repo</TableHead>
-                      <TableHead>Skills</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead />
-                    </TableHeaderRow>
-                  </thead>
-                  <tbody>
-                    {repos.map((r) => (
-                      <TableRow key={r.id}>
-                        <TableCell>
-                          <Link
-                            className="font-mono"
-                            to={
-                              "/" +
-                              reposPath(name) +
-                              "/" +
-                              encodeURIComponent(r.id)
-                            }
-                          >
-                            {r.fullName}
-                          </Link>
-                        </TableCell>
-                        <TableCell>{r.skills}</TableCell>
-                        <TableCell
-                          className={
-                            r.status === "current"
-                              ? "text-ink-faint"
-                              : "text-ink"
-                          }
-                        >
-                          {r.status === "failed" ? r.problem : words[r.status]}
-                          {r.status === "current" &&
-                            r.edits > 0 &&
-                            " · " +
-                              r.edits +
-                              (r.edits === 1 ? " edit kept" : " edits kept")}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {r.pr && <PullRequest pr={r.pr} bare />}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </tbody>
-                </Table>
-              ) : (
-                <div className="flex items-center gap-3 p-4">
-                  Not in any repo yet.
-                  <Button onClick={add}>Add to repos</Button>
-                </div>
-              )}
-            </Card>
-            <p className="text-caption text-ink-faint mt-3">
-              Updates go out as pull requests.
-            </p>
-          </>
-        )}
+          {sidebar && <aside className="pt-2">{sidebar}</aside>}
+        </div>
       </TabsPanel>
     </Tabs>
   );
@@ -308,6 +326,71 @@ export function AddRepos({
     </Dialog>
   );
 }
+export function MarketplaceReview() {
+  const session = useContext(Account)?.session;
+  if (!session?.githubEnabled || session.workspace?.role !== "admin")
+    return <Navigate replace to="/integrations" />;
+  return <MarketplaceReviewLoader />;
+}
+function MarketplaceReviewLoader() {
+  const [entries, setEntries] = useState<{ name: string; detail: Detail }[]>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    async function load() {
+      const state = await request(
+        "marketplace",
+        z.object({
+          stacks: z.array(z.object({ name: z.string(), id: z.string() })),
+        }),
+      );
+      const rows = await Promise.all(
+        state.stacks.map(async (s) => ({
+          name: s.name,
+          detail: await request(
+            reposPath(s.name) + "/" + encodeURIComponent(s.id),
+            stackRepoDetail,
+          ),
+        })),
+      );
+      if (active) setEntries(rows);
+    }
+    void load().catch((e: Error) => {
+      if (active) setError(e.message);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (error) return <p role="alert">{error}</p>;
+  if (!entries) return null;
+  if (!entries.length) return <Navigate replace to="/integrations" />;
+  const skills = entries.flatMap(({ name, detail }) =>
+    detail.skills.map((s) => ({ ...s, name: name + "/" + s.name })),
+  );
+  return (
+    <RepoScreen
+      name="Integrations"
+      data={{ ...entries[0].detail, skills }}
+      changed={(detail) =>
+        setEntries((rows) =>
+          rows?.map((r) => (r.detail.id === detail.id ? { ...r, detail } : r)),
+        )
+      }
+      marketplacePath={(qualified) => {
+        const [stack, skill] = qualified.split("/");
+        const repo = entries.find((r) => r.name === stack)!;
+        return (
+          reposPath(stack) +
+          "/" +
+          encodeURIComponent(repo.detail.id) +
+          "/skills/" +
+          encodeURIComponent(skill)
+        );
+      }}
+    />
+  );
+}
 export function RepoPage() {
   const session = useContext(Account)?.session,
     { name = "", id = "" } = useParams();
@@ -346,7 +429,9 @@ export function RepoScreen({
   data,
   changed,
   hideBreadcrumb,
+  marketplacePath,
 }: {
+  marketplacePath?: (skill: string) => string;
   hideBreadcrumb?: boolean;
   name: string;
   data: Detail;
@@ -360,16 +445,18 @@ export function RepoScreen({
   const skill =
     data.skills.find((s) => s.name === selected && s.patch) ??
     data.skills.find((s) => s.patch);
-  const parent = "/stacks/" + encodeURIComponent(name) + "?tab=repos",
+  const parent = marketplacePath
+      ? "/integrations"
+      : "/stacks/" + encodeURIComponent(name) + "?tab=repos",
     path = reposPath(name) + "/" + encodeURIComponent(data.id);
   function change(operation: "promote" | "reset") {
     if (skill)
       void action.run(async () =>
         changed(
           await mutate(
-            path +
-              "/skills/" +
-              encodeURIComponent(skill.name) +
+            (marketplacePath
+              ? marketplacePath(skill.name)
+              : path + "/skills/" + encodeURIComponent(skill.name)) +
               "/" +
               operation,
             stackRepoDetail,
@@ -383,7 +470,7 @@ export function RepoScreen({
       {!hideBreadcrumb && (
         <PageHeader>
           <Breadcrumb
-            parents={[{ label: name, mono: true, href: parent }]}
+            parents={[{ label: name, mono: !marketplacePath, href: parent }]}
             current={{ label: data.fullName, mono: true }}
           />
         </PageHeader>
@@ -396,8 +483,14 @@ export function RepoScreen({
               {data.fullName}
             </h1>
             <p className="text-ink-faint">
-              Skills from <span className="font-mono">{name}</span> in{" "}
-              <span className="font-mono">{data.folder}</span>
+              {marketplacePath ? (
+                "Plugin marketplace"
+              ) : (
+                <>
+                  Skills from <span className="font-mono">{name}</span> in{" "}
+                  <span className="font-mono">{data.folder}</span>
+                </>
+              )}
             </p>
           </div>
           {data.pr && <PullRequest pr={data.pr} />}
@@ -406,7 +499,7 @@ export function RepoScreen({
             disabled={action.busy}
             onClick={() => setConfirm(true)}
           >
-            Stop updating
+            {marketplacePath ? "Turn off" : "Stop updating"}
           </Button>
         </header>
         <div
@@ -526,8 +619,18 @@ export function RepoScreen({
               if (!action.busy) setConfirm(false);
             }}
           >
-            <DialogContent title="Stop updating this repo?">
-              <p>The skills stay in the repo.</p>
+            <DialogContent
+              title={
+                marketplacePath
+                  ? "Stop publishing to this repo?"
+                  : "Stop updating this repo?"
+              }
+            >
+              <p>
+                {marketplacePath
+                  ? "The plugins stay in the repo."
+                  : "The skills stay in the repo."}
+              </p>
               {action.error && (
                 <p role="alert" className="text-danger">
                   {action.error}
@@ -546,12 +649,16 @@ export function RepoScreen({
                   disabled={action.busy}
                   onClick={() =>
                     action.run(async () => {
-                      await mutate(path, z.unknown(), "DELETE");
+                      if (marketplacePath)
+                        await mutate("marketplace", z.unknown(), "PUT", {
+                          fullName: null,
+                        });
+                      else await mutate(path, z.unknown(), "DELETE");
                       navigate(parent);
                     })
                   }
                 >
-                  Stop updating
+                  {marketplacePath ? "Turn off" : "Stop updating"}
                 </Button>
               </DialogFooter>
             </DialogContent>

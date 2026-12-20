@@ -1,3 +1,8 @@
+import {
+  Marketplace,
+  marketplaceState,
+  marketplaceChoices,
+} from "./marketplace";
 import { z } from "zod";
 import { Fragment, useContext, useEffect, useState } from "react";
 import { Account } from "../session";
@@ -84,6 +89,17 @@ function GitHubAccounts() {
   const [connecting, setConnecting] = useState<RepoTarget>();
   const [revision, refresh] = useState(0);
   const { data, error } = useResource("github/repos", installations, revision);
+  const connected = data?.some((i) => i.repos.length);
+  const choices = useResource(
+    connected ? "marketplace/available" : null,
+    marketplaceChoices,
+    revision,
+  );
+  const market = useResource(
+    connected ? "marketplace" : null,
+    marketplaceState,
+    revision,
+  );
   const [selected, select] = useState<{
     id: string;
     name: string;
@@ -166,16 +182,18 @@ function GitHubAccounts() {
                       <TableCell
                         className={r.problems.length ? "" : "text-ink-faint"}
                       >
-                        {!r.id
-                          ? "Not connected"
-                          : r.problems.length
-                            ? r.problems.length +
-                              (r.problems.length === 1
-                                ? " folder skipped"
-                                : " folders skipped")
-                            : r.syncedAt
-                              ? "Synced " + ago(r.syncedAt)
-                              : "–"}
+                        {market.data?.fullName === r.fullName
+                          ? "Marketplace"
+                          : !r.id
+                            ? "Not connected"
+                            : r.problems.length
+                              ? r.problems.length +
+                                (r.problems.length === 1
+                                  ? " folder skipped"
+                                  : " folders skipped")
+                              : r.syncedAt
+                                ? "Synced " + ago(r.syncedAt)
+                                : "–"}
                       </TableCell>
                       <TableCell className="text-right whitespace-nowrap">
                         {r.id ? (
@@ -218,7 +236,7 @@ function GitHubAccounts() {
                               Disconnect
                             </Button>
                           </>
-                        ) : (
+                        ) : market.data?.fullName === r.fullName ? null : (
                           <Button
                             disabled={action.busy}
                             onClick={() =>
@@ -284,6 +302,13 @@ function GitHubAccounts() {
           </Table>
         </Card>
       ))}
+      {connected && choices.data?.repos.length && market.data ? (
+        <Marketplace
+          data={market.data}
+          repos={choices.data.repos}
+          changed={market.setData}
+        />
+      ) : null}
       {(action.error || error || message) && (
         <p role="status">{action.error || error || message}</p>
       )}

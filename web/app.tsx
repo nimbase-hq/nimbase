@@ -1,4 +1,4 @@
-import { RepoPage } from "./pages/stack-repos";
+import { MarketplaceReview, RepoPage } from "./pages/stack-repos";
 import { Welcome } from "./pages/welcome";
 import { Stacks, StackPage } from "./pages/stack";
 import { PageHeader } from "./components/page-header";
@@ -118,6 +118,10 @@ export function App() {
             }
           />
           <Route path="/stacks" element={<Stacks />} />
+          <Route
+            path="/integrations/marketplace"
+            element={<MarketplaceReview />}
+          />
           <Route path="/stacks/:name/repos/:id" element={<RepoPage />} />
           <Route path="/stacks/:name" element={<StackPage />} />
           <Route path="*" element={<PageHeader>Page not found</PageHeader>} />

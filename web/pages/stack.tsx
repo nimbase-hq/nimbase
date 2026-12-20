@@ -117,6 +117,7 @@ function AgentSwitch({
   );
 }
 const stack = status.extend({
+  published: z.boolean().optional(),
   needs: z.array(stackNeed),
   name: skillName,
   description,
@@ -736,6 +737,34 @@ function Detail({ name }: { name: string }) {
   }
   const showSharing =
     access.data && (data?.connection || access.data.grants.length > 0);
+  const sharing = showSharing && access.data && (
+    <section className="grid gap-2">
+      <h2 className="text-label text-ink-faint">Shared with</h2>
+      {access.data.grants.length ? (
+        access.data.grants.map((g) => (
+          <p key={g.kind + g.id} className="flex justify-between gap-2">
+            <span>
+              {grantName(g)}
+              {g.pending && (
+                <span className="text-label text-ink-faint block">
+                  {g.detail}
+                </span>
+              )}
+            </span>{" "}
+            <span className="text-ink-faint">Can {g.level}</span>
+          </p>
+        ))
+      ) : (
+        <p>Only the owner</p>
+      )}
+      {data?.published && (
+        <p className="flex items-center gap-2 py-1">
+          <GitHubMark />
+          Plugin marketplace
+        </p>
+      )}
+    </section>
+  );
   const skills = data && (
     <div
       className={
@@ -851,28 +880,7 @@ function Detail({ name }: { name: string }) {
       {(data.needs.length > 0 || showSharing) && (
         <aside className="grid min-w-0 gap-6">
           <Needs needs={data.needs} />
-          {showSharing && access.data && (
-            <section className="grid gap-2">
-              <h2 className="text-label text-ink-faint">Shared with</h2>
-              {access.data.grants.length ? (
-                access.data.grants.map((g) => (
-                  <p key={g.kind + g.id} className="flex justify-between gap-2">
-                    <span>
-                      {grantName(g)}
-                      {g.pending && (
-                        <span className="text-label text-ink-faint block">
-                          {g.detail}
-                        </span>
-                      )}
-                    </span>{" "}
-                    <span className="text-ink-faint">Can {g.level}</span>
-                  </p>
-                ))
-              ) : (
-                <p>Only the owner</p>
-              )}
-            </section>
-          )}{" "}
+          {sharing}
         </aside>
       )}
     </div>
@@ -1024,6 +1032,7 @@ function Detail({ name }: { name: string }) {
           )}
           {enabled ? (
             <RepoTabs
+              sidebar={data.published && sharing}
               name={name}
               count={data.skills.length}
               list={repos}

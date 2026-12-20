@@ -709,6 +709,7 @@ export async function availableRepos(
           installationId: i.id,
           repoId: String(r.id),
           fullName: r.full_name,
+          ...(!a.stackId && { public: !r.private }),
           added: added.some((x) => x.repoId === String(r.id)),
         })),
     ),
