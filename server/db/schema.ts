@@ -566,10 +566,27 @@ export const skillUse = pgTable(
   },
   (t) => [index().on(t.skillId, t.createdAt)],
 );
+export const marketplace = pgTable("marketplace", {
+  workspaceId: workspaceRef().primaryKey(),
+  installationId: text("installation_id")
+    .notNull()
+    .references(() => githubInstallation.id, { onDelete: "cascade" }),
+  repoId: text("repo_id").notNull().unique(),
+  fullName: text("full_name").notNull(),
+  prNumber: integer("pr_number"),
+  prUrl: text("pr_url"),
+  owned: jsonb().$type<string[]>().notNull().default([]),
+  pending: jsonb().$type<string[]>().notNull().default([]),
+  dirty: boolean().notNull().default(true),
+});
 export const stackRepo = pgTable(
   "stack_repo",
   {
     id: id(),
+    marketplaceId: text("marketplace_id").references(
+      () => marketplace.workspaceId,
+      { onDelete: "cascade" },
+    ),
     stackId: text("stack_id")
       .notNull()
       .references(() => stack.id, { onDelete: "cascade" }),
@@ -584,7 +601,12 @@ export const stackRepo = pgTable(
     prUrl: text("pr_url"),
     checkedAt: time("checked_at"),
   },
-  (t) => [unique().on(t.stackId, t.repoId)],
+  (t) => [
+    uniqueIndex("stack_repo_delivery_unique")
+      .on(t.stackId, t.repoId)
+      .where(sql`${t.marketplaceId} is null`),
+    unique().on(t.stackId, t.marketplaceId),
+  ],
 );
 export const stackRepoSkill = pgTable(
   "stack_repo_skill",

@@ -39,6 +39,7 @@ const repo = z.object({
   full_name: z.string(),
   default_branch: z.string(),
   private: z.boolean(),
+  permissions: z.object({ push: z.boolean().optional() }).optional(),
 });
 const installation = z.object({
   id: z.number(),
@@ -258,21 +259,47 @@ export function github(fetcher: typeof fetch) {
         title,
         body,
       }),
-    openPull: (
+    async openPull(
       full: string,
       token: string,
       head: string,
       base: string,
       title: string,
       body: string,
-    ) =>
-      api(
-        "/repos/" + full + "/pulls",
-        token,
-        pull.pick({ number: true, html_url: true }),
-        "POST",
-        { head, base, title, body },
-      ),
+    ) {
+      const path = "/repos/" + full + "/pulls",
+        schema = pull.pick({ number: true, html_url: true });
+      try {
+        return await api(path, token, schema, "POST", {
+          head,
+          base,
+          title,
+          body,
+        });
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          error.message === "GitHub request failed (422)."
+        ))
+          throw error;
+        const query = new URLSearchParams({
+          state: "open",
+          head: full.split("/")[0] + ":" + head,
+          base,
+        });
+        const [existing] = await api(
+          path + "?" + query,
+          token,
+          z.array(schema),
+        );
+        if (!existing) throw error;
+        await api(path + "/" + existing.number, token, z.unknown(), "PATCH", {
+          title,
+          body,
+        });
+        return existing;
+      }
+    },
     async createBlob(full: string, bytes: Buffer, token: string) {
       return (
         await api("/repos/" + full + "/git/blobs", token, sha, "POST", {

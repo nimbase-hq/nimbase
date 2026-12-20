@@ -1,7 +1,13 @@
+import {
+  credentialFile,
+  storedPluginFiles,
+  pluginBytes,
+} from "./plugin-files.js";
+import { refreshMarketplace } from "./marketplace.js";
 import { planItem } from "../shared/sync/plan.js";
 import { memberContext } from "./people.js";
 import { z } from "zod";
-import { and, eq, desc } from "drizzle-orm";
+import { and, eq, desc, isNotNull, isNull } from "drizzle-orm";
 import {
   fileKey,
   sameCopy,
@@ -10,6 +16,7 @@ import {
 } from "../shared/sync/merge.js";
 import { createPatch } from "diff";
 import {
+  marketplace,
   githubInstallation,
   stackRepo,
   stackRepoSkill,
@@ -73,10 +80,33 @@ function detectedFolder(scan: Scan, fallback: string) {
       return folder;
   return fallback;
 }
-async function copy(client: Client, repo: Repo, scan: Scan, name: string) {
-  const prefix = repo.folder + "/" + name + "/";
+export function skillPrefix(
+  repo: Repo,
+  member: { name: string; folder?: string | null },
+) {
+  const folder = repo.marketplaceId
+    ? (member.folder ?? "skills/" + member.name)
+    : member.name;
+  return [repo.folder, folder].filter(Boolean).join("/") + "/";
+}
+async function copy(
+  db: Db,
+  client: Client,
+  repo: Repo,
+  scan: Scan,
+  member: { name: string; folder?: string | null },
+) {
+  const prefix = skillPrefix(repo, member);
+  const excluded = new Set<string>();
+  if (repo.marketplaceId && member.folder === "") {
+    for (const f of await storedPluginFiles(db, repo.stackId))
+      excluded.add(prefix + f.path);
+    for (const path of ["plugin.json", ".claude-plugin/plugin.json"])
+      excluded.add(prefix + path);
+  }
   const entries = scan.tree.tree.filter(
-    (e) => e.type === "blob" && e.path.startsWith(prefix),
+    (e) =>
+      e.type === "blob" && e.path.startsWith(prefix) && !excluded.has(e.path),
   );
   if (entries.length > storageLimits.files)
     throw new SkillError(400, limitMessage("files", storageLimits));
@@ -129,33 +159,98 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     .from(stackRepo)
     .innerJoin(stack, eq(stack.id, stackRepo.stackId))
     .where(eq(stackRepo.id, id));
-  if (!record) return;
+  if (!record || record.repo.marketplaceId) return;
   const { repo, name, workspaceId } = record,
     full = repo.fullName;
   const scan = await readTree(client, full, repo.installationId);
   if (!repo.checkedAt) repo.folder = detectedFolder(scan, repo.folder);
-  const previous = await db
+  const branch = "nimbase/" + name;
+  const state = await pullState(client, repo, scan, branch);
+  const { changes, rows, links, updated, kept, conflicts } = await planStack(
+    db,
+    client,
+    repo,
+    scan,
+    name,
+    state,
+    replace,
+  );
+  const body = [
+    ...(updated.length ? ["Updated: " + updated.join(", ")] : []),
+    "Repo edits kept: " + (kept.join(", ") || "none"),
+    "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
+    ...(links.length ? ["Links added: " + links.join(", ")] : []),
+  ].join("\n");
+  const { pr, url } = await publishPull(
+    client,
+    full,
+    scan,
+    branch,
+    repo.prNumber,
+    repo.prUrl,
+    changes,
+    "Update " + name + " skills",
+    body,
+  );
+  await db.transaction(async (tx) => {
+    await lockWorkspace(tx, workspaceId);
+    const saved = await tx
+      .update(stackRepo)
+      .set({
+        folder: repo.folder,
+        defaultBranch: scan.branch,
+        checkedAt: new Date(),
+        prNumber: pr,
+        prUrl: url,
+      })
+      .where(eq(stackRepo.id, id))
+      .returning({ id: stackRepo.id });
+    if (!saved.length) return;
+    await tx.delete(stackRepoSkill).where(eq(stackRepoSkill.stackRepoId, id));
+    if (rows.length) await tx.insert(stackRepoSkill).values(rows);
+  });
+}
+export async function pullState(
+  client: Client,
+  repo: Pick<Repo, "fullName" | "prNumber" | "prUrl">,
+  scan: Scan,
+  branch: string,
+) {
+  if (!repo.prNumber) return "none";
+  const pull = await client.pull(repo.fullName, scan.token, repo.prNumber);
+  if (!pull.merged && pull.state === "open") return "open";
+  if (pull.merged && branch !== scan.branch)
+    await client.deleteBranch(repo.fullName, scan.token, branch);
+  repo.prNumber = null;
+  repo.prUrl = null;
+  return pull.merged ? "merged" : "closed";
+}
+type Tracking = typeof stackRepoSkill.$inferSelect;
+export async function planStack(
+  db: Db,
+  client: Client,
+  repo: Repo,
+  scan: Scan,
+  name: string,
+  state: Awaited<ReturnType<typeof pullState>>,
+  replace?: string,
+) {
+  const previous: Tracking[] = await db
     .select()
     .from(stackRepoSkill)
-    .where(eq(stackRepoSkill.stackRepoId, id));
-  let pr = repo.prNumber,
-    url = repo.prUrl;
-  const branch = "nimbase/" + name;
-  if (pr) {
-    const pull = await client.pull(full, scan.token, pr);
-    if (pull.state === "closed" || pull.merged) {
-      if (pull.merged && branch !== scan.branch)
-        await client.deleteBranch(full, scan.token, branch);
-      for (const row of previous) {
-        if (pull.merged && row.pending !== null) row.base = row.pending;
-        row.pending = null;
-        row.resetting = false;
-        row.conflict = false;
-      }
-      pr = null;
-      url = null;
+    .where(eq(stackRepoSkill.stackRepoId, repo.id));
+  if (state === "closed" || state === "merged")
+    for (const row of previous) {
+      if (state === "merged" && row.pending !== null) row.base = row.pending;
+      row.pending = null;
+      row.resetting = false;
+      row.conflict = false;
     }
-  }
+  const skipped: string[] = [];
+  const bundleMembers: { name: string; folder: string | null; files: Files }[] =
+    [];
+  const full = repo.fullName,
+    id = repo.id;
   const changes: TreeChange[] = [],
     rows: typeof previous = [],
     links: string[] = [],
@@ -178,12 +273,35 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       pending: null,
       resetting: false,
     };
-    const ours = await copy(client, repo, scan, m.name);
-    const latest = await versionCopy(db, m.skillId, m.latest);
+    const ours = await copy(db, client, repo, scan, m);
+    const permitted = (file: RepoFile) => {
+      if (!repo.marketplaceId) return true;
+      if (credentialFile(file.path)) return false;
+      if (
+        ("size" in file ? file.size : Buffer.byteLength(file.content)) <=
+        100 * 1024 * 1024
+      )
+        return true;
+      skipped.push(skillPrefix(repo, m) + file.path);
+      return false;
+    };
+    const publishable = (files: RepoFile[]): RepoFile[] =>
+      repo.marketplaceId
+        ? files.filter(permitted).flatMap((file): RepoFile[] => {
+            if (!("content" in file)) return [file];
+            const bytes = pluginBytes(file.path, Buffer.from(file.content), []);
+            return bytes
+              ? [{ path: file.path, content: bytes.toString() }]
+              : [];
+          })
+        : files;
+    const latest = publishable(await versionCopy(db, m.skillId, m.latest));
+    if (repo.marketplaceId)
+      bundleMembers.push({ ...m, files: latest.filter((f) => "content" in f) });
     const base =
       row.base === m.latest
         ? latest
-        : await versionCopy(db, m.skillId, row.base);
+        : publishable(await versionCopy(db, m.skillId, row.base));
     row.resetting ||= replace === m.name;
     row.edited = ours.length > 0 && !sameCopy(ours, base);
     row.pending = null;
@@ -195,14 +313,14 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       "write",
       { remote: full, nimbase: name },
     );
-    const target: RepoFile[] = plan.files;
+    const target = publishable(plan.files);
     row.conflict = plan.kind === "conflict";
     if (row.edited && !row.resetting) kept.push(m.name);
     if (row.conflict) conflicts.push(m.name);
     if (!sameCopy(target, ours)) {
       row.pending = m.latest;
       updated.push(m.name);
-      const prefix = repo.folder + "/" + m.name + "/";
+      const prefix = skillPrefix(repo, m);
       for (const path of new Set([...ours, ...target].map((f) => f.path))) {
         const next = target.find((f) => f.path === path);
         if (next && "hash" in next) {
@@ -268,6 +386,28 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     }
     rows.push(row);
   }
+  return {
+    changes,
+    rows,
+    links,
+    updated,
+    kept,
+    conflicts,
+    skipped,
+    bundleMembers,
+  };
+}
+export async function publishPull(
+  client: Client,
+  full: string,
+  scan: Scan,
+  branch: string,
+  pr: number | null,
+  url: string | null,
+  changes: TreeChange[],
+  title: string,
+  body: string,
+) {
   if ((changes.length || pr) && branch === scan.branch)
     throw new SkillError(409, "The delivery branch is the default branch.");
   if (!changes.length && pr) {
@@ -276,7 +416,6 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     pr = null;
     url = null;
   } else if (changes.length) {
-    const title = "Update " + name + " skills";
     const tree = await client.createTree(
       full,
       scan.token,
@@ -293,12 +432,6 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       )
     ).sha;
     await client.pointBranch(full, scan.token, branch, head, !!pr);
-    const body = [
-      ...(updated.length ? ["Updated: " + updated.join(", ")] : []),
-      "Repo edits kept: " + (kept.join(", ") || "none"),
-      "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
-      ...(links.length ? ["Links added: " + links.join(", ")] : []),
-    ].join("\n");
     if (pr) await client.updatePull(full, scan.token, pr, title, body);
     else {
       const pull = await client.openPull(
@@ -313,23 +446,7 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       url = pull.html_url;
     }
   }
-  await db.transaction(async (tx) => {
-    await lockWorkspace(tx, workspaceId);
-    const saved = await tx
-      .update(stackRepo)
-      .set({
-        folder: repo.folder,
-        defaultBranch: scan.branch,
-        checkedAt: new Date(),
-        prNumber: pr,
-        prUrl: url,
-      })
-      .where(eq(stackRepo.id, id))
-      .returning({ id: stackRepo.id });
-    if (!saved.length) return;
-    await tx.delete(stackRepoSkill).where(eq(stackRepoSkill.stackRepoId, id));
-    if (rows.length) await tx.insert(stackRepoSkill).values(rows);
-  });
+  return { pr, url };
 }
 function displayFiles(files: RepoFile[]) {
   return files
@@ -358,7 +475,7 @@ async function describe(
       let edited = row?.edited,
         patch: string | undefined;
       if (live && row && !row.resetting) {
-        const files = await copy(live.client, repo, live.scan, m.name);
+        const files = await copy(db, live.client, repo, live.scan, m);
         const ours = displayFiles(files);
         const shared = await versionCopy(db, m.skillId, row.base);
         const base = displayFiles(shared);
@@ -428,7 +545,7 @@ export async function listRepos(db: Db, id: string) {
   const repos = await db
     .select()
     .from(stackRepo)
-    .where(eq(stackRepo.stackId, id))
+    .where(and(eq(stackRepo.stackId, id), isNull(stackRepo.marketplaceId)))
     .orderBy(stackRepo.fullName);
   return Promise.all(
     repos.map(async (repo) => {
@@ -454,7 +571,11 @@ export async function promote(
   name: string,
 ) {
   const scan = await readTree(client, repo.fullName, repo.installationId),
-    files = await copy(client, repo, scan, name);
+    member = (await members(db, repo.stackId)).find((m) => m.name === name);
+  if (!member) throw new SkillError(404, "Skill not found.");
+  const files = (await copy(db, client, repo, scan, member)).filter(
+    (f) => !repo.marketplaceId || !credentialFile(f.path),
+  );
   await db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
     const m = (await members(tx, repo.stackId)).find((m) => m.name === name);
@@ -486,6 +607,16 @@ export async function promote(
         );
       target = merged.files;
       edited = !sameCopy(files, base);
+    }
+    if (repo.marketplaceId) {
+      const protectedFiles = (
+        await versionCopy(tx, m.skillId, m.latest)
+      ).filter(
+        (f) =>
+          credentialFile(f.path) || ("size" in f && f.size > 100 * 1024 * 1024),
+      );
+      const paths = new Set(protectedFiles.map((f) => f.path));
+      target = [...target.filter((f) => !paths.has(f.path)), ...protectedFiles];
     }
     const attachments = target.filter((f) => "hash" in f);
     for (const f of attachments)
@@ -526,6 +657,7 @@ export async function targetRepo(
   stackId: string,
   id: string,
   byName = false,
+  market = false,
 ) {
   const [repo] = await db
     .select()
@@ -533,6 +665,11 @@ export async function targetRepo(
     .where(
       and(
         eq(stackRepo.stackId, stackId),
+        byName
+          ? market
+            ? isNotNull(stackRepo.marketplaceId)
+            : isNull(stackRepo.marketplaceId)
+          : undefined,
         eq(byName ? stackRepo.fullName : stackRepo.id, id),
       ),
     );
@@ -546,7 +683,7 @@ type DeliveryAccess = Awaited<ReturnType<typeof deliveryAccess>>;
 export async function availableRepos(
   db: Db,
   client: Client,
-  a: DeliveryAccess,
+  a: { workspaceId: string; stackId: string },
   skipUnavailable = false,
 ) {
   const installations = await db
@@ -556,7 +693,9 @@ export async function availableRepos(
   const added = await db
     .select()
     .from(stackRepo)
-    .where(eq(stackRepo.stackId, a.stackId));
+    .where(
+      and(eq(stackRepo.stackId, a.stackId), isNull(stackRepo.marketplaceId)),
+    );
   const results = await Promise.all(
     installations.map(async (i) =>
       (
@@ -564,12 +703,14 @@ export async function availableRepos(
           if (skipUnavailable) return [];
           throw error;
         })
-      ).map((r) => ({
-        installationId: i.id,
-        repoId: String(r.id),
-        fullName: r.full_name,
-        added: added.some((x) => x.repoId === String(r.id)),
-      })),
+      )
+        .filter((r) => a.stackId || r.permissions?.push !== false)
+        .map((r) => ({
+          installationId: i.id,
+          repoId: String(r.id),
+          fullName: r.full_name,
+          added: added.some((x) => x.repoId === String(r.id)),
+        })),
     ),
   );
   return results.flat();
@@ -613,6 +754,19 @@ export async function addRepos(
       fullName = found.full_name;
       id = await db.transaction(async (tx) => {
         await lockWorkspace(tx, a.workspaceId);
+        if (
+          a.stackName === "marketplace" &&
+          (
+            await tx
+              .select()
+              .from(marketplace)
+              .where(eq(marketplace.repoId, r.repoId))
+          ).length
+        )
+          throw new SkillError(
+            409,
+            "This branch is used by the workspace marketplace.",
+          );
         await tx
           .insert(stackRepo)
           .values({
@@ -630,6 +784,7 @@ export async function addRepos(
             and(
               eq(stackRepo.stackId, a.stackId),
               eq(stackRepo.repoId, r.repoId),
+              isNull(stackRepo.marketplaceId),
             ),
           );
         return repo.id;
@@ -671,7 +826,9 @@ export async function updateRepos(db: Db, client: Client, a: DeliveryAccess) {
   for (const r of await db
     .select()
     .from(stackRepo)
-    .where(eq(stackRepo.stackId, a.stackId))) {
+    .where(
+      and(eq(stackRepo.stackId, a.stackId), isNull(stackRepo.marketplaceId)),
+    )) {
     try {
       await deliver(db, client, r.id);
     } catch {
@@ -697,7 +854,16 @@ export async function resolveEdit(
 ) {
   if (!(await stackMembers(db, a.stackId)).some((m) => m.name === name))
     throw new SkillError(404, "Skill not found.");
-  if (action === "promote") {
+  if (repo.marketplaceId) {
+    if (action === "promote") await promote(db, client, a, repo, name);
+    await refreshMarketplace(
+      db,
+      client,
+      a.workspaceId,
+      true,
+      action === "promote" ? undefined : { id: repo.id, skill: name },
+    );
+  } else if (action === "promote") {
     await promote(db, client, a, repo, name);
     if (repo.prNumber) await deliver(db, client, repo.id);
   } else await deliver(db, client, repo.id, { replace: name });
@@ -715,6 +881,11 @@ export async function removeRepo(
       eq(stackRepo.id, id),
     );
     const [repo] = await db.select().from(stackRepo).where(condition);
+    if (repo?.marketplaceId)
+      throw new SkillError(
+        409,
+        "Manage this repo through workspace marketplace settings.",
+      );
     if (repo?.prNumber)
       await closeDelivery(client, repo, repo.prNumber, a.stackName).catch(
         () => {},

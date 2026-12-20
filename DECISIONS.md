@@ -30,6 +30,8 @@ Where the product and the infrastructure stand.
 - An imported plugin's MCP servers become the needs of its skills that list none. Carried MCP config blanks environment and header values, URL credentials and sensitive arguments. Plugin imports omit credential files. Connected repos are left as they are.
 - A stack imported from GitHub remembers its source and version.
 - A stack downloads as a plugin. One that came from a plugin keeps its layout, with the current skills in place. One built in Nimbase gets an Agent Plugins manifest and a Claude Code manifest, plus MCP config for needs met by a remote server.
+- A workspace can publish every workspace-shared stack to one GitHub marketplace. Changes go through one pull request. Repo edits to skills follow stack delivery rules. Moving or disabling the marketplace leaves its files in place.
+- Marketplace catalogs retain foreign entries. A colliding foreign plugin name needs review before publication. Published plugin manifests omit fixed versions.
 - The stack page says what a stack carries and that hooks run commands on the person's computer.
 - An editor can check for updates. Updating never deletes a skill or replaces one edited in Nimbase unless asked.
 - Workspace admins connect repositories through a GitHub App installation.

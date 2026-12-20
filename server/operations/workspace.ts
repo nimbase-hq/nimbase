@@ -1,3 +1,4 @@
+import { marketplaceState } from "../marketplace.js";
 import { importNudge } from "./import-nudge.js";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
@@ -45,8 +46,12 @@ export const workspaceOperations = [
           .where(eq(workspace.id, m.workspaceId));
         const { people, teams } = await directory(tx, ws.id);
         const me = people.find((p) => p.id === m.userId)!;
+        const market = await marketplaceState(tx, ws.id);
         const lines = [
           `Workspace: ${ws.name} · you are ${me.name} (${me.role}) · public links ${ws.publicLinks ? "allowed" : "blocked"}`,
+          ["Marketplace", market.fullName, market.status, market.prUrl]
+            .filter(Boolean)
+            .join(" · "),
           ...block(
             "People",
             people.map((p) =>

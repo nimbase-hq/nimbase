@@ -1,3 +1,9 @@
+import {
+  marketplaceState,
+  chooseMarketplace,
+  refreshMarketplace,
+} from "../marketplace.js";
+import { memberContext } from "../people.js";
 import { z } from "zod";
 import { skillName } from "../../shared/skills.js";
 import { env } from "../env.js";
@@ -7,11 +13,17 @@ import * as delivery from "../stack-repos.js";
 import { operation, type Context, type Operation } from "./define.js";
 
 const stack = skillName.describe("The stack's name.");
+const marketplace = z
+  .boolean()
+  .optional()
+  .describe(
+    "Manage the workspace marketplace. Omit stack except to inspect or resolve a skill edit.",
+  );
 const repo = z
   .string()
   .regex(/^[^/\s]+\/[^/\s]+$/)
   .describe("The full repo name, such as brackenmoor/ledger-api.");
-async function context({ db, fetcher, access }: Context, stack: string) {
+async function context({ db, fetcher, access }: Context, stack?: string) {
   if (!env.GITHUB_APP_ID)
     throw new SkillError(
       409,
@@ -19,7 +31,15 @@ async function context({ db, fetcher, access }: Context, stack: string) {
     );
   return {
     client: github(fetcher ?? fetch),
-    a: await delivery.deliveryAccess(db, access.userId, stack),
+    a: stack
+      ? await delivery.deliveryAccess(db, access.userId, stack)
+      : {
+          ...(await db.transaction((tx) =>
+            memberContext(tx, access.userId, true),
+          )),
+          stackId: "",
+          stackName: "",
+        },
   };
 }
 function repoOperation<S extends z.ZodObject>(
@@ -117,17 +137,41 @@ export const repoOperations = [
     description:
       "See where a stack is used. Choose a repo to inspect its skills and edits, or include available repos.",
     input: z.object({
-      stack,
+      stack: stack.optional(),
+      marketplace,
       repo: repo.optional(),
       available: z.boolean().optional(),
     }),
-    run: async ({ db, a, client }, { repo, available }) => {
+    run: async ({ db, a, client }, { repo, available, marketplace }) => {
+      if (marketplace && !repo) {
+        const m = await marketplaceState(db, a.workspaceId);
+        return [
+          m.fullName,
+          m.status,
+          m.prUrl,
+          ...m.reviews.map((r) => r.stack + "/" + r.skill + " · needs review"),
+          available
+            ? (await delivery.availableRepos(db, client, a))
+                .map((r) => r.fullName)
+                .join(", ")
+            : null,
+          m.reviews.length
+            ? "Use resolve_repo_edit with marketplace to settle an edit."
+            : m.prUrl
+              ? "Review the pull request in GitHub."
+              : "Use add_stack_to_repos with marketplace to choose a repo.",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+      }
+      if (!a.stackId)
+        throw new SkillError(400, "Choose a stack or marketplace.");
       const result = repo
         ? detail(
             await delivery.repoDetail(
               db,
               client,
-              await delivery.targetRepo(db, a.stackId, repo, true),
+              await delivery.targetRepo(db, a.stackId, repo, true, marketplace),
               true,
             ),
           )
@@ -155,11 +199,28 @@ export const repoOperations = [
     description:
       "Send the stack's skills to repos through pull requests. Existing edits are kept.",
     input: z.object({
-      stack,
+      stack: stack.optional(),
+      marketplace,
       repos: z.array(repo).min(1),
       folder: delivery.addInput.shape.folder,
     }),
-    run: async ({ db, a, client }, { repos, folder }) => {
+    run: async ({ db, a, client }, { repos, folder, marketplace }) => {
+      if (marketplace) {
+        if (repos.length !== 1)
+          throw new SkillError(400, "Choose one marketplace repo.");
+        const m = await chooseMarketplace(db, client, a.workspaceId, repos[0]);
+        return [
+          m.fullName + " · " + m.status,
+          m.prUrl,
+          "Merge the pull request, then connect your platform.",
+          ...m.connections.map(
+            (c) => c.platform + " · " + c.instruction + " " + c.docs,
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      if (!a.stackId) throw new SkillError(400, "Choose a stack.");
       const available = await delivery.availableRepos(db, client, a, true);
       const targets = available.filter((r) => repos.includes(r.fullName));
       const missing = repos
@@ -194,8 +255,27 @@ export const repoOperations = [
     effect: "write",
     description:
       "Open or refresh pull requests for this stack. Pass remove to stop updating named repos and leave their files in place.",
-    input: z.object({ stack, remove: z.array(repo).min(1).optional() }),
-    run: async ({ db, a, client }, { remove }) => {
+    input: z.object({
+      stack: stack.optional(),
+      marketplace,
+      remove: z.array(repo).min(1).optional(),
+    }),
+    run: async ({ db, a, client }, { remove, marketplace }) => {
+      if (marketplace) {
+        const m = await marketplaceState(db, a.workspaceId);
+        if (remove) {
+          if (remove.length !== 1 || remove[0] !== m.fullName)
+            throw new SkillError(
+              400,
+              "Pass the current marketplace repo to remove it.",
+            );
+          await chooseMarketplace(db, client, a.workspaceId, null);
+          return "Marketplace turned off. Use add_stack_to_repos to set it up again.";
+        }
+        await refreshMarketplace(db, client, a.workspaceId, true);
+        return "Marketplace checked. Use list_stack_repos to inspect it.";
+      }
+      if (!a.stackId) throw new SkillError(400, "Choose a stack.");
       if (remove) {
         const targets = await Promise.all(
           remove.map((n) => delivery.targetRepo(db, a.stackId, n, true)),
@@ -225,16 +305,17 @@ export const repoOperations = [
       "Save a repo edit to the shared skill or send the shared version to the repo through a pull request.",
     input: z.object({
       stack,
+      marketplace,
       repo,
       skill: skillName,
       action: z.enum(["use_everywhere", "use_shared"]),
     }),
-    run: async ({ db, a, client }, { repo, skill, action }) => {
+    run: async ({ db, a, client }, { repo, skill, action, marketplace }) => {
       const result = await delivery.resolveEdit(
         db,
         client,
         a,
-        await delivery.targetRepo(db, a.stackId, repo, true),
+        await delivery.targetRepo(db, a.stackId, repo, true, marketplace),
         skill,
         action === "use_everywhere" ? "promote" : "reset",
       );

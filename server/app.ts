@@ -1,3 +1,8 @@
+import {
+  marketplaceState,
+  chooseMarketplace,
+  refreshMarketplace,
+} from "./marketplace.js";
 import { zipArchive } from "./public-import.js";
 import {
   pluginBundle,
@@ -68,7 +73,12 @@ import { rateLimit } from "./db/schema.js";
 import { github, installState, validState, matches } from "./github.js";
 import { previewRepo, syncRepo, disconnectRepo } from "./github-sync.js";
 import * as deliveries from "./stack-repos.js";
-import { stackRepo, githubRepo, githubInstallation } from "./db/schema.js";
+import {
+  marketplace,
+  stackRepo,
+  githubRepo,
+  githubInstallation,
+} from "./db/schema.js";
 import { upload } from "./uploads.js";
 import { env } from "./env.js";
 import { sendEmail, type Sender } from "./email.js";
@@ -141,6 +151,7 @@ export function createApp(
   const app = new Hono<{
     Variables: {
       userId: string;
+      webhookWorkspace: string;
       access: Access;
       connector: Awaited<ReturnType<typeof connector>>;
     };
@@ -248,6 +259,34 @@ export function createApp(
     return next();
   });
   const client = github(fetcher);
+  app.use("*", async (c, next) => {
+    await next();
+    if (
+      !env.GITHUB_APP_ID ||
+      ["GET", "HEAD", "OPTIONS"].includes(c.req.method) ||
+      c.res.status >= 400
+    )
+      return;
+    const uid = c.get("userId") ?? c.get("connector")?.userId;
+    const workspaceId =
+      c.get("access")?.workspaceId ??
+      c.get("webhookWorkspace") ??
+      (uid ? (await currentWorkspace(uid))?.id : null);
+    if (!workspaceId) return;
+    const [pending] = await db
+      .select({ id: marketplace.workspaceId })
+      .from(marketplace)
+      .where(
+        and(
+          eq(marketplace.workspaceId, workspaceId),
+          eq(marketplace.dirty, true),
+        ),
+      );
+    if (pending) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await refreshMarketplace(db, client, workspaceId).catch(() => {});
+    }
+  });
   app.post("/api/github/webhook", async (c) => {
     const body = Buffer.from(await c.req.arrayBuffer());
     if (
@@ -271,6 +310,7 @@ export function createApp(
         .from(githubInstallation)
         .where(eq(githubInstallation.id, installationId));
       if (!installation) return;
+      c.set("webhookWorkspace", installation.workspaceId);
       await lockWorkspace(tx, installation.workspaceId);
       if (event === "installation_repositories") {
         const ids = (payload.repositories_removed ?? []).map(
@@ -286,7 +326,31 @@ export function createApp(
               ),
             );
       }
+      if (event === "installation_repositories") {
+        const removed = (payload.repositories_removed ?? []).map(
+          (r: { id: number }) => String(r.id),
+        ) as string[];
+        if (removed.length)
+          await tx
+            .delete(marketplace)
+            .where(
+              and(
+                eq(marketplace.installationId, installationId),
+                inArray(marketplace.repoId, removed),
+              ),
+            );
+      }
       if (event === "push") {
+        if (payload.ref === "refs/heads/" + payload.repository.default_branch)
+          await tx
+            .update(marketplace)
+            .set({ dirty: true })
+            .where(
+              and(
+                eq(marketplace.installationId, installationId),
+                eq(marketplace.repoId, String(payload.repository.id)),
+              ),
+            );
         const targets = await tx
           .select()
           .from(stackRepo)
@@ -298,9 +362,10 @@ export function createApp(
           );
         for (const r of targets)
           if (
+            !r.marketplaceId &&
             payload.ref ===
-            "refs/heads/" +
-              (payload.repository.default_branch ?? r.defaultBranch)
+              "refs/heads/" +
+                (payload.repository.default_branch ?? r.defaultBranch)
           )
             outbound.push(r.id);
       }
@@ -761,6 +826,34 @@ export function createApp(
     return c.body(null, 204);
   });
 
+  const marketplaceAdmin = (uid: string) =>
+    db.transaction((tx) => memberContext(tx, uid, true));
+  app.get("/api/marketplace", async (c) =>
+    c.json(
+      await marketplaceState(
+        db,
+        (await marketplaceAdmin(c.get("userId"))).workspaceId,
+      ),
+    ),
+  );
+  app.get("/api/marketplace/available", async (c) =>
+    c.json({
+      repos: await deliveries.availableRepos(db, client, {
+        ...(await marketplaceAdmin(c.get("userId"))),
+        stackId: "",
+      }),
+    }),
+  );
+  app.put("/api/marketplace", async (c) => {
+    const a = await marketplaceAdmin(c.get("userId"));
+    const input = await body(
+      c,
+      z.object({ fullName: z.string().min(1).nullable() }),
+    );
+    return c.json(
+      await chooseMarketplace(db, client, a.workspaceId, input.fullName),
+    );
+  });
   const deliveryPath = "/api/stacks/:name/repos";
   app.get(deliveryPath, async (c) => {
     const a = await deliveries.deliveryAccess(

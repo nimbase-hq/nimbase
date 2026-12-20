@@ -7,6 +7,14 @@ import { discardUnused } from "./settings.js";
 import type { Attachment } from "../shared/skills.js";
 import { readNeeds, type Db } from "./skills.js";
 
+export function credentialFile(path: string) {
+  return (
+    environmentFile(path) ||
+    /^(?:\.envrc|\.env-.*|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx)$/i.test(
+      path.split("/").at(-1)!,
+    )
+  );
+}
 function category(path: string) {
   if (/(^|\/)(plugin|marketplace)\.json$/.test(path)) return 0;
   if (path === "hooks.json" || /(^|\/)hooks\//.test(path)) return 1;
@@ -35,12 +43,7 @@ export function selectPluginFiles<T extends { path: string; size?: number }>(
     .map((entry) => ({ entry, path: entry.path.slice(prefix.length) }))
     .filter(({ path }) => {
       const parts = path.split("/");
-      if (
-        environmentFile(path) ||
-        /^(?:\.envrc|\.env-.*|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx)$/i.test(
-          parts.at(-1)!,
-        )
-      ) {
+      if (credentialFile(path)) {
         if (!skipped.includes("Credential files were left out."))
           skipped.push("Credential files were left out.");
         return false;
@@ -301,7 +304,7 @@ export async function pluginBundle(
           URL.canParse(mcp) &&
           !servers.has(name)
         )
-          servers.set(name, mcp);
+          servers.set(name, safeMcpUrl(mcp));
     if (servers.size) {
       const config = (type: string) =>
         Object.fromEntries(

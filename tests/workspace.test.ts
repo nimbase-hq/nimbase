@@ -67,7 +67,9 @@ test("workspace tools follow membership and describe the caller's directory", as
     "update_stack_repos",
     "resolve_repo_edit",
   ];
-  expect(await admin.list()).toEqual(expect.arrayContaining(names));
+  const tools = await admin.list();
+  expect(tools).toHaveLength(28);
+  expect(tools).toEqual(expect.arrayContaining(names));
   expect(await admin.call("list_stack_repos", { stack: "kit" })).toContain(
     "GitHub is not set up on this server",
   );
@@ -102,6 +104,7 @@ test("workspace tools follow membership and describe the caller's directory", as
     expect(await client.call("get_workspace")).toBe(
       [
         "Workspace: Fenmere · you are " + who + " · public links allowed",
+        "Marketplace · not set up",
         "People:",
         "- Aster · " + email + " · member · teams: Design",
         "- Rowan · rowan@fenmere.example · admin",
