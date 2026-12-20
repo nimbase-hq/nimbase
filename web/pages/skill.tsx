@@ -344,6 +344,7 @@ export function Files({
   >;
 }) {
   const [path, setPath] = useState("SKILL.md");
+  const download = useAction();
   const shown = data?.files.find((f) => f.path === path)?.content ?? "";
   return (
     <>
@@ -367,12 +368,36 @@ export function Files({
         {data.attachments?.map((f) => (
           <a
             download={f.path.split("/").at(-1)}
+            onClick={(event) => {
+              event.preventDefault();
+              const href = event.currentTarget.href;
+              void download.run(async () => {
+                const response = await fetch(href, {
+                  credentials: "same-origin",
+                });
+                if (!response.ok)
+                  throw new Error("Attachment download failed.");
+                const bytes = await response.arrayBuffer();
+                const hash = Array.from(
+                  new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
+                  (b) => b.toString(16).padStart(2, "0"),
+                ).join("");
+                if (hash !== f.hash || bytes.byteLength !== f.size)
+                  throw new Error("Attachment hash mismatch.");
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(new Blob([bytes]));
+                link.download = f.path.split("/").at(-1)!;
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 0);
+              });
+            }}
             key={f.path}
             href={"/api/" + source + "/attachments/" + f.hash}
           >
             {f.path} · {f.size} bytes · Download
           </a>
         ))}
+        {download.error && <p role="alert">{download.error}</p>}
       </nav>
       <Card className="min-w-0 flex-1 p-6">
         {path.endsWith(".md") ? (

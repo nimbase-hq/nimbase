@@ -163,6 +163,9 @@ export async function run(
         io
           .fetch(auth.address + path, {
             ...init,
+            ...(path.includes("/attachments/")
+              ? { redirect: "manual" as const }
+              : {}),
             headers: {
               authorization: "Bearer " + auth.accessToken,
               "content-type": "application/json",
@@ -186,6 +189,14 @@ export async function run(
         res = await send();
         if (res.status === 401)
           throw new Unavailable("Sign in again with nimbase login.");
+      }
+      if (path.includes("/attachments/") && res.status === 302) {
+        const location = res.headers.get("location");
+        if (!location) throw new Error("Missing attachment download URL.");
+        res = await io.fetch(location, {
+          credentials: "omit",
+          redirect: "error",
+        });
       }
       const receivedLimits = res.headers.get("X-Skill-Limits");
       if (receivedLimits && path === "/api/skills")

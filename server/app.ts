@@ -433,12 +433,16 @@ export function createApp(
         for (const file of [...skill.files, ...(skill.attachments ?? [])]) {
           const entry = new ZipPassThrough(skill.name + "/" + file.path);
           zip.add(entry);
-          entry.push(
-            "content" in file
-              ? strToU8(file.content)
-              : await blobStore(db).get(file.hash),
-            true,
-          );
+          if ("content" in file) entry.push(strToU8(file.content), true);
+          else {
+            const response = await blobStore(db).stream(file.hash);
+            for await (const bytes of response.body as unknown as AsyncIterable<Uint8Array>) {
+              entry.push(bytes, false);
+              yield* pending;
+              pending = [];
+            }
+            entry.push(new Uint8Array(), true);
+          }
           yield* pending;
           pending = [];
         }
@@ -467,9 +471,9 @@ export function createApp(
     );
   }
   async function attachmentDownload(files: api.Attachment[], hash: string) {
-    if (!files.some((f) => f.hash === hash))
-      throw new SkillError(404, "Attachment not found.");
-    return blobStore(db).download(hash);
+    const file = files.find((f) => f.hash === hash);
+    if (!file) throw new SkillError(404, "Attachment not found.");
+    return blobStore(db).download(hash, file.path.split("/").pop()!);
   }
   app.get("/api/public/skills/:token/attachments/:hash", async (c) =>
     attachmentDownload(
@@ -1648,7 +1652,7 @@ export function createApp(
   );
   app.post("/api/blobs/prepare", async (c) => {
     const refs = await body(c, z.array(api.blobRef).max(fileLimits.files));
-    const store = blobStore(db);
+    const store = blobStore(db, c.get("access").userId);
     const stored = await store.has(refs.map((f) => f.hash));
     return c.json(
       await Promise.all(
@@ -1663,6 +1667,14 @@ export function createApp(
     );
   });
   app.put("/api/blobs/:hash", async (c) => {
+    if (env.S3_ENDPOINT)
+      throw new SkillError(
+        400,
+        "Prepare files and upload to the returned URL.",
+      );
+    const limits = blobStore(db).limits;
+    if (Number(c.req.header("Content-Length")) > limits.attachment)
+      throw new SkillError(413, limitMessage("attachment", limits));
     await blobStore(db).put(
       c.req.param("hash"),
       Buffer.from(await c.req.arrayBuffer()),
@@ -1694,6 +1706,12 @@ export function createApp(
       }),
     );
     const name = c.req.param("name");
+    const refs = [
+      ...input.files.filter((f) => "hash" in f),
+      ...(input.attachments ?? []),
+    ];
+    if (env.S3_ENDPOINT && refs.length)
+      await blobStore(db, c.get("access").userId).has(refs.map((f) => f.hash));
     const files = await resolveText(db, input.files);
     const { notes } = importedMetadata(files, name);
     const saved = await saveSkill(db, c.get("access"), name, {

@@ -134,6 +134,13 @@
       "when": 1797756282738,
       "tag": "0018_blob_encoding",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797757336189,
+      "tag": "0019_blob_storage",
+      "breakpoints": true
     }
   ]
 }

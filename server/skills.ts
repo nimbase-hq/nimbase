@@ -36,7 +36,7 @@ export type Db = PgDatabase<PgQueryResultHKT>;
 type File = z.infer<typeof api.file>;
 export class SkillError extends Error {
   constructor(
-    readonly status: 400 | 403 | 404 | 409 | 413 | 429,
+    readonly status: 400 | 403 | 404 | 409 | 413 | 429 | 502 | 503,
     message: string,
   ) {
     super(message);

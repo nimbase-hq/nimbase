@@ -210,6 +210,9 @@ export const skillVersion = pgTable(
 );
 export const blob = pgTable("blob", {
   hash: text().primaryKey(),
+  storage: text({ enum: ["db", "s3"] })
+    .default("db")
+    .notNull(),
   binary: boolean().default(false).notNull(),
   content: text().notNull(),
   size: integer().notNull(),

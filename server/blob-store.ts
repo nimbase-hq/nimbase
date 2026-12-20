@@ -1,3 +1,5 @@
+import { env } from "./env.js";
+import { bucket } from "./s3.js";
 import { createHash } from "node:crypto";
 import { and, eq, inArray, or } from "drizzle-orm";
 import { limitMessage, fileLimits, fileText } from "../shared/file-limits.js";
@@ -13,16 +15,20 @@ type TransferTarget = {
   url: string;
   headers: Record<string, string>;
 };
-export const storageLimits = fileLimits;
+const attachmentBucket = bucket(env);
+export const storageLimits = attachmentBucket
+  ? { ...fileLimits, attachment: 50 * 1048576, total: 250 * 1048576 }
+  : fileLimits;
 interface BlobStore {
   limits: typeof fileLimits;
   put(hash: string, bytes: Buffer): Promise<void>;
   has(hashes: string[], binaryOnly?: boolean): Promise<Map<string, number>>;
   get(hash: string): Promise<Buffer>;
   upload(hash: string, size: number): TransferTarget | Promise<TransferTarget>;
-  download(hash: string): Promise<Response>;
+  stream(hash: string): Promise<Response>;
+  download(hash: string, filename: string): Promise<Response>;
 }
-export function blobStore(db: Db): BlobStore {
+export function blobStore(db: Db, user?: string): BlobStore {
   return {
     limits: storageLimits,
     async put(hash: string, bytes: Buffer) {
@@ -31,13 +37,16 @@ export function blobStore(db: Db): BlobStore {
       if (digest(bytes) !== hash)
         throw new SkillError(400, "Attachment hash mismatch.");
       const text = fileText(bytes);
+      const external = text === undefined && !!attachmentBucket;
+      if (external && attachmentBucket) await attachmentBucket.put(hash, bytes);
       await db
         .insert(blob)
         .values({
           hash,
           size: bytes.length,
           binary: text === undefined,
-          content: text ?? bytes.toString("base64"),
+          storage: external ? "s3" : "db",
+          content: external ? "" : (text ?? bytes.toString("base64")),
         })
         .onConflictDoNothing();
     },
@@ -51,24 +60,66 @@ export function blobStore(db: Db): BlobStore {
             inArray(blob.hash, hashes),
           ),
         );
-      return new Map(rows.map((row) => [row.hash, row.size]));
+      const sizes = new Map(rows.map((row) => [row.hash, row.size]));
+      if (user && attachmentBucket)
+        for (const hash of new Set(hashes)) {
+          if (sizes.has(hash)) continue;
+          const promoted = await attachmentBucket.promote(
+            user,
+            hash,
+            storageLimits,
+          );
+          if (!promoted) continue;
+          const { size, text } = promoted;
+          await db
+            .insert(blob)
+            .values({
+              hash,
+              size,
+              binary: text === undefined,
+              storage: text === undefined ? "s3" : "db",
+              content: text ?? "",
+            })
+            .onConflictDoNothing();
+          await promoted.remove();
+          if (!binaryOnly || text === undefined) sizes.set(hash, size);
+        }
+      return sizes;
     },
     async get(hash: string) {
+      return Buffer.from(await (await this.stream(hash)).arrayBuffer());
+    },
+    async stream(hash: string) {
       const [row] = await db
-        .select({ content: blob.content })
+        .select()
         .from(blob)
         .where(and(eq(blob.hash, hash), eq(blob.binary, true)));
       if (!row) throw new SkillError(404, "Attachment not found.");
-      return Buffer.from(row.content, "base64");
+      if (row.storage === "s3") {
+        if (!attachmentBucket)
+          throw new SkillError(
+            503,
+            "Configure the attachment bucket to read this file.",
+          );
+        return attachmentBucket.get(hash);
+      }
+      return new Response(Buffer.from(row.content, "base64"));
     },
     upload(hash: string) {
+      if (user && attachmentBucket) return attachmentBucket.upload(user, hash);
       return {
         method: "PUT",
         url: "/api/blobs/" + hash,
         headers: { "Content-Type": "application/octet-stream" },
       };
     },
-    async download(hash: string) {
+    async download(hash: string, filename: string) {
+      const [row] = await db
+        .select({ storage: blob.storage })
+        .from(blob)
+        .where(eq(blob.hash, hash));
+      if (row?.storage === "s3" && attachmentBucket)
+        return attachmentBucket.download(hash, filename);
       return new Response(
         new Blob([new Uint8Array(await this.get(hash))]).stream(),
         {

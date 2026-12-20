@@ -4,7 +4,11 @@ import { omitCopies } from "../shared/repo-shape.js";
 import { pluginNeedsFile } from "../shared/import-needs.js";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
-import { tarEntries } from "./uploads.js";
+import { Parser } from "tar";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join as localPath } from "node:path";
 import { SkillError, importedMetadata, validate } from "./skills.js";
 import { groupSkills, repoShape, join } from "./repo-shape.js";
 
@@ -42,7 +46,7 @@ export function githubLink(input: string) {
   if (match[3] === "blob" && parts.pop() !== "SKILL.md") throw invalid();
   return { repo: match[2], ref, folder: parts.join("/") };
 }
-type Entry = { path: string; type: string; data: Buffer };
+type Entry = { path: string; type: string; size: number; data: Buffer };
 
 export async function publicArchive(url: string, fetcher: typeof fetch) {
   const { repo, ref, folder } = githubLink(url);
@@ -60,8 +64,11 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     );
   if (!response.ok || !response.body)
     throw new SkillError(400, "Could not download that repo.");
-  const reader = response.body.getReader(),
-    chunks: Buffer[] = [];
+  if (Number(response.headers.get("content-length")) > 400 * megabyte) {
+    await response.body.cancel();
+    throw new SkillError(413, "Keep the download within 400 MB.");
+  }
+  const reader = response.body.getReader();
   async function* compressed() {
     let size = 0;
     try {
@@ -69,145 +76,211 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
         const { done, value } = await reader.read();
         if (done) return;
         size += value.length;
-        if (size > 25 * 1048576)
-          throw new SkillError(413, "Keep the download within 25 MB.");
+        if (size > 400 * megabyte)
+          throw new SkillError(413, "Keep the download within 400 MB.");
         yield value;
       }
     } finally {
       await reader.cancel();
     }
   }
+  const dir = await mkdtemp(localPath(tmpdir(), "nimbase-import-"));
+  const archive = localPath(dir, "repo.gz");
   try {
-    await pipeline(compressed(), createGunzip(), async (stream) => {
-      let size = 0;
-      for await (const chunk of stream) {
-        size += chunk.length;
-        if (size > 100 * 1048576)
-          throw new SkillError(413, "Keep the unpacked archive within 100 MB.");
-        chunks.push(chunk);
+    await pipeline(compressed(), createWriteStream(archive));
+    let sha = "";
+    const entries: Entry[] = [];
+    async function scan(wanted?: Set<Entry>) {
+      const parser = new Parser({ strict: true });
+      let index = 0;
+      let target: Entry | undefined;
+      let offset = 0;
+      function drain() {
+        for (let event = parser.next(); event; event = parser.next()) {
+          if (event.type === "entry") {
+            const e = event.entry;
+            const comment = e.globalExtended?.comment;
+            if (comment && /^[a-f0-9]{40}$/.test(comment)) sha ||= comment;
+            target = undefined;
+            if (e.type !== "File" && e.type !== "OldFile") continue;
+            const segments = e.path.replace(/^(?:\.\/)+/, "").split("/");
+            if (
+              segments.some(
+                (p) => !p || p === "." || p === ".." || p.includes("\\"),
+              )
+            )
+              throw new SkillError(400, "Invalid repo archive path.");
+            const path = segments.slice(1).join("/");
+            const entry = wanted
+              ? entries[index++]
+              : { path, type: "blob", size: e.size, data: Buffer.alloc(0) };
+            if (!wanted) entries.push(entry);
+            if (
+              wanted
+                ? wanted.has(entry)
+                : /(?:^|\/)(?:marketplace|plugin)\.json$/.test(path) &&
+                  e.size <= storageLimits.text
+            ) {
+              target = entry;
+              target.data = Buffer.alloc(e.size);
+              offset = 0;
+            }
+          } else if (event.type === "body" && target) {
+            target.data.set(event.data, offset);
+            offset += event.data.length;
+          }
+        }
       }
+      await pipeline(
+        createReadStream(archive),
+        createGunzip(),
+        async (stream) => {
+          for await (const chunk of stream) {
+            parser.push(chunk);
+            drain();
+          }
+          parser.end();
+          drain();
+        },
+      );
+    }
+    await scan();
+    if (!sha) throw new SkillError(400, "Missing repo commit.");
+    const link = (path: string) =>
+      "https://github.com/" +
+      repo +
+      "/tree/" +
+      join(ref, path).split("/").map(encodeURIComponent).join("/");
+    const wanted = new Set<Entry>();
+    const catalog = await repoShape(
+      entries,
+      folder,
+      link,
+      (e) => {
+        if (e.size <= storageLimits.text) wanted.add(e);
+        return e.data;
+      },
+      undefined,
+      repo,
+    );
+    const selector = /#plugin=([^#]*)$/.exec(url.trim());
+    const plugin = catalog.plugins?.find(
+      (p) => selector && p.rootPlugin && p.url.endsWith(selector[0]),
+    );
+    if (selector && !plugin) throw new SkillError(400, "Plugin not found.");
+    const {
+      entries: selected,
+      readPluginNeeds,
+      ...shape
+    } = plugin?.rootPlugin?.() ?? catalog;
+    if (shape.plugins && !shape.plugins.length)
+      throw new SkillError(400, "No plugins with skills found.");
+    await readPluginNeeds?.();
+    const groups = groupSkills(selected);
+    for (const blobs of groups.values()) {
+      const eligible = blobs.filter((e) => e.size <= storageLimits.attachment);
+      if (
+        blobs.length <= storageLimits.files * 2 &&
+        eligible.reduce((sum, e) => sum + e.size, 0) <= storageLimits.total
+      )
+        for (const e of eligible) wanted.add(e);
+    }
+    if (wanted.size) await scan(wanted);
+    const pluginNeeds = await readPluginNeeds?.();
+    const skills = Array.from(groups, ([folder, blobs]) => {
+      const files: { path: string; content: string }[] = [],
+        skipped: string[] = [];
+      const attachments: ReturnType<typeof rawAttachment>[] = [];
+      let notes: string[] = [];
+      let name = folder.split("/").pop() || repo.split("/")[1],
+        description = "",
+        reason: string | undefined;
+      try {
+        if (blobs.length > storageLimits.files * 2)
+          throw new SkillError(
+            400,
+            "Use at most " + storageLimits.files * 2 + " candidate files.",
+          );
+        if (
+          blobs
+            .filter((e) => e.size <= storageLimits.attachment)
+            .reduce((sum, e) => sum + e.size, 0) > storageLimits.total
+        )
+          throw new SkillError(
+            413,
+            "Keep each version within " +
+              storageLimits.total / megabyte +
+              " MB.",
+          );
+        for (const blob of blobs) {
+          const path = blob.path.slice(folder ? folder.length + 1 : 0);
+          if (path === "SKILL.md" && blob.size > storageLimits.text)
+            throw new SkillError(
+              413,
+              "Keep SKILL.md within " + storageLimits.text / megabyte + " MB.",
+            );
+          if (blob.size > storageLimits.attachment) {
+            skipped.push(
+              blob.path +
+                " exceeds " +
+                storageLimits.attachment / megabyte +
+                " MB.",
+            );
+            continue;
+          }
+          const content = fileText(blob.data);
+          if (content === undefined)
+            attachments.push(rawAttachment(path, blob.data));
+          else files.push({ path, content });
+        }
+        const inherited = pluginNeedsFile(files, pluginNeeds);
+        if (inherited) files.push(inherited);
+        ({ name, description, notes } = importedMetadata(
+          files,
+          name,
+          repo.split("/")[1],
+        ));
+        validate(name, files, true, attachments);
+      } catch (e) {
+        if (!(e instanceof SkillError)) throw e;
+        reason = e.message;
+      }
+      return {
+        folder,
+        name,
+        description,
+        files,
+        attachments,
+        skipped,
+        notes,
+        reason,
+        reasonCode: !reason
+          ? undefined
+          : /^Use at most .*files/.test(reason)
+            ? "tooManyFiles"
+            : /within .* (MB|KB)/.test(reason)
+              ? "tooLarge"
+              : "invalid",
+        url: link(folder),
+      };
     });
+    return {
+      url: plugin?.url ?? link(folder),
+      repo,
+      ref,
+      sha,
+      skills: omitCopies(
+        skills,
+        (row) => !row.reason,
+        (path) => path.slice(folder ? folder.length + 1 : 0),
+      ),
+      folder,
+      ...shape,
+    };
   } catch (e) {
     if (e instanceof SkillError) throw e;
     throw new SkillError(400, "Invalid repo archive.");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
-  const tar = Buffer.concat(chunks);
-  let sha = "";
-  const entries: Entry[] = [];
-  for (const { path, data } of tarEntries(tar, (global) => {
-    sha ||= /\d+ comment=([a-f0-9]{40})\n/.exec(global.toString())?.[1] ?? "";
-  })) {
-    const segments = path.split("/");
-    if (segments.some((p) => !p || p === "." || p === ".." || p.includes("\\")))
-      throw new SkillError(400, "Invalid repo archive path.");
-    segments.shift();
-    const relative = segments.join("/");
-    entries.push({ path: relative, type: "blob", data });
-  }
-  if (!sha) throw new SkillError(400, "Missing repo commit.");
-  const link = (path: string) =>
-    "https://github.com/" +
-    repo +
-    "/tree/" +
-    join(ref, path).split("/").map(encodeURIComponent).join("/");
-  const catalog = await repoShape(
-    entries,
-    folder,
-    link,
-    (e) => e.data,
-    undefined,
-    repo,
-  );
-  const selector = /#plugin=([^#]*)$/.exec(url.trim());
-  const plugin = catalog.plugins?.find(
-    (p) => selector && p.rootPlugin && p.url.endsWith(selector[0]),
-  );
-  if (selector && !plugin) throw new SkillError(400, "Plugin not found.");
-  const {
-    entries: selected,
-    readPluginNeeds,
-    ...shape
-  } = plugin?.rootPlugin?.() ?? catalog;
-  if (shape.plugins && !shape.plugins.length)
-    throw new SkillError(400, "No plugins with skills found.");
-  const pluginNeeds = await readPluginNeeds?.();
-  const skills = Array.from(groupSkills(selected), ([folder, blobs]) => {
-    const files: { path: string; content: string }[] = [],
-      skipped: string[] = [];
-    const attachments: ReturnType<typeof rawAttachment>[] = [];
-    let notes: string[] = [];
-    let name = folder.split("/").pop() || repo.split("/")[1],
-      description = "",
-      reason: string | undefined;
-    try {
-      if (blobs.length > storageLimits.files * 2)
-        throw new SkillError(
-          400,
-          "Use at most " + storageLimits.files * 2 + " candidate files.",
-        );
-      for (const blob of blobs) {
-        const path = blob.path.slice(folder ? folder.length + 1 : 0);
-        if (path === "SKILL.md" && blob.data.length > storageLimits.text)
-          throw new SkillError(
-            413,
-            "Keep SKILL.md within " + storageLimits.text / megabyte + " MB.",
-          );
-        if (blob.data.length > storageLimits.attachment) {
-          skipped.push(
-            blob.path +
-              " exceeds " +
-              storageLimits.attachment / megabyte +
-              " MB.",
-          );
-          continue;
-        }
-        const content = fileText(blob.data);
-        if (content === undefined)
-          attachments.push(rawAttachment(path, blob.data));
-        else files.push({ path, content });
-      }
-      const inherited = pluginNeedsFile(files, pluginNeeds);
-      if (inherited) files.push(inherited);
-      ({ name, description, notes } = importedMetadata(
-        files,
-        name,
-        repo.split("/")[1],
-      ));
-      validate(name, files, true, attachments);
-    } catch (e) {
-      if (!(e instanceof SkillError)) throw e;
-      reason = e.message;
-    }
-    return {
-      folder,
-      name,
-      description,
-      files,
-      attachments,
-      skipped,
-      notes,
-      reason,
-      reasonCode: !reason
-        ? undefined
-        : /^Use at most .*files/.test(reason)
-          ? "tooManyFiles"
-          : /within .* (MB|KB)/.test(reason)
-            ? "tooLarge"
-            : "invalid",
-      url: link(folder),
-    };
-  });
-  return {
-    url: plugin?.url ?? link(folder),
-    repo,
-    ref,
-    sha,
-    skills: omitCopies(
-      skills,
-      (row) => !row.reason,
-      (path) => path.slice(folder ? folder.length + 1 : 0),
-    ),
-    folder,
-    ...shape,
-  };
 }

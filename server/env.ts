@@ -18,6 +18,15 @@ export const envSchema = z
     PRIVACY_URL: optionalUrl,
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     DATABASE_URL: z.url().or(z.literal("")).optional(),
+    S3_ENDPOINT: optionalUrl,
+    S3_BUCKET: optional,
+    S3_REGION: optional.transform((v) => v || "auto"),
+    S3_ACCESS_KEY_ID: optional,
+    S3_SECRET_ACCESS_KEY: optional,
+    S3_FORCE_PATH_STYLE: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
     APP_URL: z.url().default("http://localhost:5173"),
     BETTER_AUTH_SECRET:
       process.env.NODE_ENV === "production"
@@ -37,6 +46,15 @@ export const envSchema = z
     AUTH_GOOGLE_CLIENT_ID: z.string().optional(),
     AUTH_GOOGLE_CLIENT_SECRET: z.string().optional(),
   })
+  .refine((v) => {
+    const values = [
+      v.S3_ENDPOINT,
+      v.S3_BUCKET,
+      v.S3_ACCESS_KEY_ID,
+      v.S3_SECRET_ACCESS_KEY,
+    ];
+    return values.every(Boolean) || values.every((x) => !x);
+  }, "Set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY together.")
   .refine((value) => {
     const settings = [
       value.GITHUB_APP_ID,

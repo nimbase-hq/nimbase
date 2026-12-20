@@ -669,7 +669,9 @@ test("previews, imports and updates editable private skills from a public archiv
     if (url.pathname.includes("/missing/"))
       return new Response(null, { status: 404 });
     if (url.pathname.includes("/large/"))
-      return new Response(new Uint8Array(25 * 1048576 + 1));
+      return new Response("large", {
+        headers: { "content-length": String(400 * 1048576 + 1) },
+      });
     const base = "fern-main/",
       doc = (name: string) =>
         "---\nname: " + name + "\ndescription: Notes\n---\n" + revision;
@@ -712,7 +714,7 @@ test("previews, imports and updates editable private skills from a public archiv
     message: "Could not find that repo or branch. It must be public.",
   });
   expect(await (await preview("fern/large")).json()).toEqual({
-    message: "Keep the download within 25 MB.",
+    message: "Keep the download within 400 MB.",
   });
   expect(await (await owner.request("skills")).json()).toEqual([]);
   expect(await (await save()).json()).toMatchObject({ imported: ["notes"] });
@@ -1422,5 +1424,27 @@ test("normalizes imported metadata, keeps nested skills separate and reports cop
     "Shortened the description",
     "Skipped copy at .",
     "Skipped copy at .agents/skills/notes",
+  ]);
+});
+
+test("imports selected files when skipped media exceeds 100 MB unpacked", async () => {
+  const { publicArchive } = await import("../server/public-import.js");
+  const data = gzipTar([
+    ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+    ["repo/notes/SKILL.md", "---\nname: notes\ndescription: Guide\n---\nGuide"],
+    ["repo/notes/movie", "x".repeat(101 * 1048576)],
+    ["repo/outside", "outside"],
+  ]);
+  const result = await publicArchive(
+    "fern/library",
+    async () => new Response(data),
+  );
+  expect(result.skills).toMatchObject([
+    {
+      name: "notes",
+      skipped: ["notes/movie exceeds 3 MB."],
+      attachments: [],
+      files: [{ path: "SKILL.md" }],
+    },
   ]);
 });
