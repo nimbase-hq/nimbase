@@ -1,3 +1,4 @@
+import { PluginFiles, pluginSummary } from "../components/plugin-files";
 import { RepoTabs, AddRepos } from "./stack-repos";
 import { Needs } from "../components/needs";
 import { stackNeed, stackRepos } from "../../shared/skills";
@@ -137,6 +138,7 @@ const stack = status.extend({
       version: z.string().optional(),
     })
     .optional(),
+  pluginFiles: pluginSummary.optional(),
   skills: skillList,
 });
 const updateRow = z.object({
@@ -830,6 +832,7 @@ function Detail({ name }: { name: string }) {
             <p className="p-4">No skills in this stack yet.</p>
           )}
         </Card>
+        <PluginFiles summary={data.pluginFiles} source={path} />
         {data.connection?.problems.map((p) => (
           <div
             key={p.folder}

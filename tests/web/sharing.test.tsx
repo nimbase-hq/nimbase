@@ -1154,7 +1154,15 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
     ...preview,
     folder: "kit",
     plugin: { name: "Moss Kit", description: "  Count entries  " },
-    leftOut: { agents: 1 },
+    carried: {
+      agents: 1,
+      hooks: 0,
+      commands: 0,
+      other: 0,
+      rules: 0,
+      hasHooks: false,
+      paths: ["agents/notes.md"],
+    },
     skills: [
       {
         name: "tally",
@@ -1166,6 +1174,7 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
       {
         name: "notes",
         description: "Notes",
+        notes: ["Added front matter", "Shortened the description"],
         folder: "kit/notes",
         reason: "A skill with this name already exists",
         reasonCode: "nameTaken",
@@ -1176,11 +1185,19 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
   await user.click(await screen.findByRole("button", { name: /kit.*1 skill/ }));
   expect(fetch).toHaveBeenCalledWith(
     "/api/imports/github/preview",
-    expect.objectContaining({ body: JSON.stringify({ url }) }),
+    expect.objectContaining({
+      body: JSON.stringify({
+        url,
+        stack: { name: "preview", description: "Import preview" },
+      }),
+    }),
   );
   expect(await screen.findByDisplayValue("moss-kit")).toBeTruthy();
   expect(screen.getByDisplayValue("Count entries")).toBeTruthy();
-  expect(screen.getByText("Not imported: 1 agent")).toBeTruthy();
+  expect(screen.getByText("Also includes 1 subagent")).toBeTruthy();
+  expect(
+    screen.getByText("Added front matter · Shortened the description"),
+  ).toBeTruthy();
   expect(
     screen.getByTitle(
       "This skill is already in Nimbase. Ticking it adds it to the stack.",

@@ -1,3 +1,4 @@
+import { PluginFiles, pluginSummary } from "../components/plugin-files";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { z } from "zod";
@@ -20,6 +21,7 @@ const schema = z.object({
   description: z.string(),
   workspace: z.string(),
   updatedAt: z.string(),
+  pluginFiles: pluginSummary.optional(),
   skills: z.array(memberSchema),
 });
 const preview = z.object({
@@ -94,10 +96,11 @@ function Page({ token, member }: { token: string; member?: string }) {
                     </h1>
                     <p>{data.description}</p>
                     <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-ink-faint mr-auto">
+                      <div className="text-ink-faint mr-auto">
                         {data.skills.length} skills · Updated{" "}
                         {ago(data.updatedAt)}
-                      </span>
+                        <PluginFiles summary={data.pluginFiles} source={path} />
+                      </div>
                       <Download path={path} />
                       {workspace ? (
                         <Add

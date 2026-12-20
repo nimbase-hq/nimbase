@@ -514,6 +514,30 @@ export function createApp(
   app.get("/api/public/skills/:token/download", async (c) =>
     download(await publicSkill(db, c.req.param("token"))),
   );
+  async function pluginFile(
+    tx: Db,
+    id: string,
+    path: string | undefined,
+    download: boolean,
+  ) {
+    const file = (await storedPluginFiles(tx, id)).find((f) => f.path === path);
+    if (!file) throw new SkillError(404, "File not found.");
+    if (download)
+      return blobStore(tx).download(file.hash, file.path.split("/").at(-1)!);
+    if (file.binary) return Response.json({ size: file.size });
+    const [text] = await resolveText(tx, [file]);
+    return Response.json({ content: text.content });
+  }
+  app.get("/api/public/stacks/:token/plugin-file", (c) =>
+    db.transaction(async (tx) =>
+      pluginFile(
+        tx,
+        (await linkedStack(tx, c.req.param("token"))).id,
+        c.req.query("path"),
+        c.req.query("download") === "1",
+      ),
+    ),
+  );
   for (const suffix of [
     "",
     "/download",
@@ -2141,6 +2165,17 @@ export function createApp(
         );
       },
     );
+  app.get("/api/stacks/:name/plugin-file", (c) =>
+    db.transaction(async (tx) =>
+      pluginFile(
+        tx,
+        (await skillPermission(tx, c.get("access"), c.req.param("name"), stack))
+          .id,
+        c.req.query("path"),
+        c.req.query("download") === "1",
+      ),
+    ),
+  );
   app.put("/api/stacks/:name/state", async (c) => {
     const a = c.get("access"),
       { on } = await body(c, z.object({ on: z.boolean() }));

@@ -4,9 +4,10 @@ import { GitHubMark } from "../components/ui/github-mark";
 import { History } from "./history";
 import { Tabs, TabsList, TabsPanel, TabsTrigger } from "../components/ui/tabs";
 import { PageHeader } from "../components/page-header";
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { z } from "zod";
-import { Ellipsis } from "lucide-react";
+import { byFolder, fileSize } from "../lib/file-list";
+import { Download, Ellipsis } from "lucide-react";
 import { useAction } from "../lib/action";
 import { Share, grantName } from "../components/share";
 import { IconButton } from "../components/ui/icon-button";
@@ -349,54 +350,99 @@ export function Files({
   return (
     <>
       {" "}
-      <nav aria-label="Files" className="flex flex-wrap gap-1 lg:grid lg:w-46">
-        {data.files.map((f) => (
-          <Button
-            key={f.path}
-            variant="bare"
-            className={
-              "min-w-0 justify-start font-mono " +
-              (path === f.path ? "bg-accent-tint" : "")
-            }
-            aria-pressed={path === f.path}
-            title={f.path}
-            onClick={() => setPath(f.path)}
-          >
-            <span className="min-w-0 truncate">{f.path}</span>
-          </Button>
-        ))}
-        {data.attachments?.map((f) => (
-          <a
-            download={f.path.split("/").at(-1)}
-            onClick={(event) => {
-              event.preventDefault();
-              const href = event.currentTarget.href;
-              void download.run(async () => {
-                const response = await fetch(href, {
-                  credentials: "same-origin",
-                });
-                if (!response.ok)
-                  throw new Error("Attachment download failed.");
-                const bytes = await response.arrayBuffer();
-                const hash = Array.from(
-                  new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
-                  (b) => b.toString(16).padStart(2, "0"),
-                ).join("");
-                if (hash !== f.hash || bytes.byteLength !== f.size)
-                  throw new Error("Attachment hash mismatch.");
-                const link = document.createElement("a");
-                link.href = URL.createObjectURL(new Blob([bytes]));
-                link.download = f.path.split("/").at(-1)!;
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(link.href), 0);
-              });
-            }}
-            key={f.path}
-            href={"/api/" + source + "/attachments/" + f.hash}
-          >
-            {f.path} · {f.size} bytes · Download
-          </a>
-        ))}
+      <nav
+        aria-label="Files"
+        className="flex flex-wrap gap-0.5 lg:grid lg:w-58 lg:shrink-0"
+      >
+        {Array.from(
+          byFolder(
+            [...data.files, ...(data.attachments ?? [])].sort(
+              (a, b) =>
+                Number(b.path === "SKILL.md") - Number(a.path === "SKILL.md") ||
+                a.path.localeCompare(b.path),
+            ),
+            (f) => f.path,
+          ),
+          ([folder, files]) => (
+            <Fragment key={folder}>
+              {folder && (
+                <span className="text-label text-ink-faint flex h-7 items-center truncate px-2 font-mono">
+                  {folder}
+                </span>
+              )}
+              {files.map((f) =>
+                "content" in f ? (
+                  <Button
+                    key={f.path}
+                    variant="bare"
+                    className={
+                      "text-label h-7 min-w-0 justify-start font-mono " +
+                      (folder ? "pl-5 " : "") +
+                      (path === f.path ? "bg-accent-tint" : "")
+                    }
+                    aria-pressed={path === f.path}
+                    aria-label={f.path}
+                    title={f.path}
+                    onClick={() => setPath(f.path)}
+                  >
+                    <span className="min-w-0 truncate">
+                      {f.path.slice(folder.length)}
+                    </span>
+                  </Button>
+                ) : (
+                  <div
+                    key={f.path}
+                    className="flex h-7 min-w-0 items-center gap-2 pr-2 pl-5"
+                  >
+                    <span
+                      title={f.path}
+                      className="text-label min-w-0 flex-1 truncate font-mono"
+                    >
+                      {f.path.slice(folder.length)}
+                    </span>
+                    <span className="text-caption text-ink-faint">
+                      {fileSize(f.size)}
+                    </span>
+                    <a
+                      aria-label="Download"
+                      title="Download"
+                      download={f.path.split("/").at(-1)}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        const href = event.currentTarget.href;
+                        void download.run(async () => {
+                          const response = await fetch(href, {
+                            credentials: "same-origin",
+                          });
+                          if (!response.ok)
+                            throw new Error("Attachment download failed.");
+                          const bytes = await response.arrayBuffer();
+                          const hash = Array.from(
+                            new Uint8Array(
+                              await crypto.subtle.digest("SHA-256", bytes),
+                            ),
+                            (b) => b.toString(16).padStart(2, "0"),
+                          ).join("");
+                          if (hash !== f.hash || bytes.byteLength !== f.size)
+                            throw new Error("Attachment hash mismatch.");
+                          const link = document.createElement("a");
+                          link.href = URL.createObjectURL(new Blob([bytes]));
+                          link.download = f.path.split("/").at(-1)!;
+                          link.click();
+                          setTimeout(() => URL.revokeObjectURL(link.href), 0);
+                        });
+                      }}
+                      key={f.path}
+                      href={"/api/" + source + "/attachments/" + f.hash}
+                    >
+                      <Download size={14} />
+                    </a>
+                  </div>
+                ),
+              )}
+            </Fragment>
+          ),
+        )}
         {download.error && <p role="alert">{download.error}</p>}
       </nav>
       <Card className="min-w-0 flex-1 p-6">

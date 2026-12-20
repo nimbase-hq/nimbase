@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { z } from "zod";
 
+import { includesLine, pluginSummary } from "./plugin-files";
 import { request } from "../lib/api";
 import { useAction } from "../lib/action";
 import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
@@ -44,6 +45,7 @@ const preview = z.object({
       version: z.string().optional(),
     })
     .optional(),
+  carried: pluginSummary.optional(),
   leftOut: z.record(z.string(), z.number()).optional(),
   skills: z
     .array(
@@ -129,12 +131,15 @@ export function SkillChecklistRow({
           {skill.name}
         </span>
         <span className="text-label text-ink-faint block truncate">
-          {[skill.description, ...(skill.notes ?? [])].join(" · ")}
+          {skill.description}
         </span>
       </span>
-      {label && (
-        <span className="text-label text-ink-faint col-end-5">{label}</span>
-      )}
+      {label || skill.notes?.length ? (
+        <span className="text-label text-ink-faint col-end-5">
+          {label && <span className="block">{label}</span>}
+          {skill.notes?.join(" · ")}
+        </span>
+      ) : null}
     </label>
   );
 }
@@ -153,6 +158,9 @@ export function GitHubPicker({
     void action.run(async () => {
       const data = await request("imports/github/preview", preview, "POST", {
         url,
+        stack: found
+          ? { name: "preview", description: "Import preview" }
+          : undefined,
       });
       const ready = data.skills.filter(selectable);
       setUrl(url);
@@ -252,6 +260,11 @@ export function GitHubPicker({
                 {result.skills.length}{" "}
                 {result.skills.length === 1 ? "skill" : "skills"} found
               </p>
+              {result.carried && (
+                <p className="text-caption text-ink-faint">
+                  {includesLine(result.carried)}
+                </p>
+              )}
               {leftOutLine(result.leftOut) && (
                 <p className="text-caption text-ink-faint">
                   {leftOutLine(result.leftOut)}
