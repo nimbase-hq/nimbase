@@ -48,7 +48,19 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
           ],
           ["root/.env", "secret"],
           ["root/deploy.pem", "credential"],
-          ["root/hooks/hooks.json", "{}"],
+          [
+            "root/hooks/hooks.json",
+            JSON.stringify({
+              command:
+                revision === 1
+                  ? "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh"
+                  : "./bin/new",
+            }),
+          ],
+          ["root/scripts/run.sh", "run"],
+          ["root/agents/leaf.md", "Review leaves."],
+          ["root/commands/read.md", "Read leaves."],
+          ["root/README.md", "Guide"],
           ["root/" + (revision === 1 ? "bin/data" : "bin/new"), "binary\0one"],
           [
             "root/packs/leaf/SKILL.md",
@@ -86,9 +98,12 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
     paths: [
       ".claude-plugin/plugin.json",
       ".mcp.json",
+      "agents/leaf.md",
       "bin/data",
+      "commands/read.md",
       "hooks/hooks.json",
       "plugin.json",
+      "scripts/run.sh",
     ],
   });
   const download = async (user: typeof owner) =>
@@ -135,6 +150,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   ).toBe(200);
   expect((await summary(owner)).paths).toContain("bin/new");
   expect((await summary(owner)).paths).not.toContain("bin/data");
+  expect((await summary(owner)).paths).not.toContain("scripts/run.sh");
   for (const user of [owner, reader])
     expect((await user.request("stacks/kit", "DELETE")).status).toBe(204);
   expect(
@@ -186,9 +202,9 @@ test("a local stack generates portable manifests and only remote MCP needs", asy
   expect(zip["skills/leaf/SKILL.md"]).toBeDefined();
 });
 
-test("plugin file limits keep higher priority files and break ties by path", () => {
+test("plugin file limits keep higher priority files and break ties by path", async () => {
   const entries = Array.from({ length: storageLimits.files }, (_, i) => ({
-    path: "extra/" + String(i).padStart(4, "0"),
+    path: "themes/" + String(i).padStart(4, "0"),
     size: 1,
   }));
   const paths = [
@@ -200,18 +216,20 @@ test("plugin file limits keep higher priority files and break ties by path", () 
     "rules/r",
     "bin/s",
   ];
-  const result = selectPluginFiles(
+  const result = await selectPluginFiles(
     [...entries, ...paths.map((path) => ({ path, size: 1 }))],
     "",
+    async (entries) => entries.map(() => Buffer.alloc(0)),
   );
   expect(result.files.slice(0, paths.length).map((f) => f.path)).toEqual(paths);
   expect(result.files).toHaveLength(storageLimits.files);
   expect(result.skipped).toEqual(
     entries.slice(-paths.length).map((e) => e.path),
   );
-  const full = selectPluginFiles(
+  const full = await selectPluginFiles(
     entries.map((e) => ({ ...e, size: storageLimits.attachment })),
     "",
+    async (entries) => entries.map(() => Buffer.alloc(0)),
   );
   expect(full.files).toHaveLength(
     Math.floor(storageLimits.total / storageLimits.attachment),
@@ -297,4 +315,61 @@ test("zip imports share the GitHub import rate limit and cap the request body", 
     lastRequest: Date.now(),
   });
   expect((await request({})).status).toBe(429);
+});
+
+test("repository plugins carry declared runtime files and two levels of references", async () => {
+  const fixture: Record<string, string> = {
+    "plugin.json": JSON.stringify({
+      extensions: { "dev.sample": {} },
+      hooks: "custom/config",
+    }),
+    "custom/config": JSON.stringify({
+      command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh"',
+      args: ["./keys/token.pem", "./../outside.sh"],
+    }),
+    "scripts/run.sh": 'source "${CLAUDE_PLUGIN_ROOT}/lib/util.sh"',
+    "scripts/sibling": "",
+    "lib/util.sh": 'source "${PLUGIN_ROOT}/third/unused"',
+    "lib/sibling": "",
+    "third/unused": "",
+    "keys/token.pem": "",
+    "keys/unrelated": "",
+    "dev.sample/adapter": "",
+    "unrelated.example/adapter": "",
+    "LICENSE-MIT": "",
+    NOTICE: "",
+    "README.md": "",
+    "docs/guide.md": "",
+    "tests/test.ts": "",
+    Makefile: "",
+    "package.json": "{}",
+    "bun.lock": "",
+  };
+  const select = async () => {
+    const entries = Object.entries(fixture).map(([path, content]) => ({
+      path: "kit/" + path,
+      content,
+    }));
+    entries.push({ path: "outside.sh", content: "" });
+    const result = await selectPluginFiles(entries, "kit", async (batch) =>
+      batch.map((e) => Buffer.from(e.content)),
+    );
+    return result.files.map((f) => f.path).sort();
+  };
+  const expected = [
+    "plugin.json",
+    "custom/config",
+    "scripts/run.sh",
+    "scripts/sibling",
+    "lib/util.sh",
+    "lib/sibling",
+    "dev.sample/adapter",
+    "LICENSE-MIT",
+    "NOTICE",
+  ];
+  expect(await select()).toEqual(expected.sort());
+  fixture["scripts/worker.mjs"] = "";
+  expect(await select()).toEqual(
+    [...expected, "scripts/worker.mjs", "package.json", "bun.lock"].sort(),
+  );
 });

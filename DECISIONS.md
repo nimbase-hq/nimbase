@@ -7,7 +7,7 @@ Where the product and the infrastructure stand.
 - Nimbase is a registry for a team's agent skills.
 - The skill is the unit. A stack is an ordered list of skills.
 - Skills and stacks are what people create, edit and share.
-- A stack imported from a plugin also carries the plugin's other files, such as hooks, subagents and commands. They are read-only and travel with the stack.
+- A stack imported from a plugin carries its licence and the files it needs to run. Documentation, tests and build files stay behind. They are read-only and travel with the stack.
 - A skill can list the tools it needs, each met by an MCP server, a command or either. The list lives in `nimbase.json` beside `SKILL.md`, so it is versioned with the skill.
 - Without that file, a skill's needs are the MCP servers its `agents/openai.yaml` declares.
 - A stack's needs are those of its skills, merged by name.

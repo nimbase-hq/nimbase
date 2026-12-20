@@ -289,16 +289,29 @@ export async function syncRepo(
       const carried = new Map<string, { path: string; bytes: Buffer }[]>();
       if (config?.kind === "Plugin" || config?.kind === "Marketplace")
         for (const row of linked) {
-          const selected = selectPluginFiles(
+          const cache = new Map<string, Buffer>();
+          const selected = await selectPluginFiles(
             tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000"),
             row.folder?.startsWith("./") ? "" : (row.folder ?? ""),
+            async (batch) => {
+              const buffers = [];
+              for (const entry of batch) {
+                const bytes =
+                  cache.get(entry.sha) ??
+                  (await client.blob(full, entry.sha, token));
+                cache.set(entry.sha, bytes);
+                buffers.push(bytes);
+              }
+              return buffers;
+            },
           );
           const files = [];
           const declared = new Set<string>();
           for (const { path, entry } of selected.files) {
             const bytes = pluginBytes(
               path,
-              await client.blob(full, entry.sha, token),
+              cache.get(entry.sha) ??
+                (await client.blob(full, entry.sha, token)),
               selected.skipped,
               declared,
             );

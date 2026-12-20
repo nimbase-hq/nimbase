@@ -1,4 +1,4 @@
-import { environmentFile } from "../shared/file-limits.js";
+import { environmentFile, fileText } from "../shared/file-limits.js";
 import { paths, safeMcpArgs, safeMcpUrl } from "../shared/repo-shape.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { resolveText, blobStore, digest, storageLimits } from "./blob-store.js";
@@ -25,10 +25,9 @@ function category(path: string) {
   return group < 0 ? 7 : group + 3;
 }
 
-export function selectPluginFiles<T extends { path: string; size?: number }>(
-  entries: T[],
-  root: string,
-) {
+export async function selectPluginFiles<
+  T extends { path: string; size?: number },
+>(entries: T[], root: string, read: (entries: T[]) => Promise<Buffer[]>) {
   const prefix = root ? root + "/" : "";
   const skills = entries
     .filter((e) => e.path.startsWith(prefix) && e.path.endsWith("/SKILL.md"))
@@ -75,23 +74,198 @@ export function selectPluginFiles<T extends { path: string; size?: number }>(
       (a, b) =>
         category(a.path) - category(b.path) || (a.path < b.path ? -1 : 1),
     );
-  let total = 0,
-    count = 0;
-  const files = candidates.filter(({ entry, path }) => {
-    const size = entry.size ?? 0;
-    if (
-      size > storageLimits.attachment ||
-      total + size > storageLimits.total ||
-      count >= storageLimits.files
-    ) {
-      skipped.push(path);
-      return false;
+  const components = [
+    "hooks",
+    "agents",
+    "commands",
+    "rules",
+    "bin",
+    "output-styles",
+    "monitors",
+    "workflows",
+    "themes",
+  ];
+  const roots = new Set(components);
+  const configs = new Set([
+    "agents",
+    "commands",
+    "rules",
+    "hooks.json",
+    ".mcp.json",
+    "mcp.json",
+  ]);
+  const exact = new Set([
+    "hooks.json",
+    ".mcp.json",
+    "mcp.json",
+    ".lsp.json",
+    "lsp.json",
+    "settings.json",
+  ]);
+  const manifest = (path: string) =>
+    /^(?:\.(?:claude|codex|cursor)-plugin\/|\.agents\/plugins\/|(?:plugin|marketplace|gemini-extension|qwen-extension)\.json$)/.test(
+      path,
+    );
+  function matches(path: string, set: Set<string>) {
+    return path
+      .split("/")
+      .some((_, i, parts) => set.has(parts.slice(0, i + 1).join("/")));
+  }
+  const available = new Set(candidates.map((f) => f.path));
+  const folders = new Set<string>();
+  for (const path of available) {
+    const parts = path.split("/");
+    while (parts.pop() && parts.length) folders.add(parts.join("/"));
+  }
+  const referenced = new Set<string>();
+  function reference(value: string) {
+    for (const path of paths(value)) {
+      if (available.has(path)) referenced.add(path.split("/")[0]);
+      else if (folders.has(path)) referenced.add(path);
     }
-    total += size;
-    count++;
-    return true;
+  }
+  function rootReferences(source: string) {
+    for (const match of source.matchAll(
+      /(?:"\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^"\n]+)"|\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^\s"'`\\;$|&()<>]+))/g,
+    ))
+      reference(match[1] ?? match[2]);
+  }
+  function references(source: string) {
+    function visit(value: unknown, command = false) {
+      if (typeof value === "string") {
+        rootReferences(value);
+        if (value.startsWith("./")) reference(value);
+        if (command)
+          for (const match of value.matchAll(
+            /(?:^|\s)(?:"(\.\/[^"]+)"|'(\.\/[^']+)'|(\.\/[^\s"';&|)]+))/g,
+          ))
+            reference(match[1] ?? match[2] ?? match[3]);
+      } else if (Array.isArray(value)) {
+        for (const item of value) visit(item, command);
+      } else if (value && typeof value === "object") {
+        for (const [key, item] of Object.entries(value))
+          visit(item, key === "command" || key === "args");
+      }
+    }
+    try {
+      visit(JSON.parse(source));
+    } catch {
+      rootReferences(source);
+    }
+  }
+  async function scan(
+    predicate: (path: string) => boolean,
+    inspect: (path: string, source: string) => void,
+  ) {
+    let size = 0;
+    const batch = [];
+    for (const file of candidates) {
+      const length = file.entry.size ?? 0;
+      if (
+        length > storageLimits.text ||
+        size + length > storageLimits.total ||
+        !predicate(file.path)
+      )
+        continue;
+      batch.push(file);
+      size += length;
+      if (batch.length === storageLimits.files) break;
+    }
+    if (!batch.length) return;
+    const data = await read(batch.map((f) => f.entry));
+    batch.forEach((f, i) => {
+      const source = fileText(data[i]);
+      if (source) inspect(f.path, source);
+    });
+  }
+  await scan(manifest, (path, source) => {
+    references(source);
+    try {
+      const value = JSON.parse(source);
+      for (const key of [
+        ...components,
+        "outputStyles",
+        "mcpServers",
+        "lspServers",
+      ]) {
+        for (const ref of paths(value?.[key])) {
+          roots.add(ref);
+          if (
+            ["agents", "commands", "rules", "hooks", "mcpServers"].includes(key)
+          )
+            configs.add(ref);
+        }
+      }
+      if (path === "plugin.json")
+        for (const key of Object.keys(value?.extensions ?? {})) {
+          if (/^(?:[a-z][a-z0-9-]*\.)+[a-z][a-z0-9-]*$/i.test(key))
+            roots.add(key);
+        }
+    } catch {
+      return;
+    }
   });
-  return { files, skipped };
+  await scan(
+    (path) =>
+      matches(path, configs) ||
+      (path.startsWith("hooks/") && path.endsWith(".json")) ||
+      (matches(path, roots) && /(?:^|\/)(?:hooks|\.?mcp)\.json$/.test(path)),
+    (_, source) => references(source),
+  );
+  const first = new Set(referenced);
+  await scan(
+    (path) => matches(path, first) && !/\.(?:json|md|ya?ml|txt)$/i.test(path),
+    (_, source) => rootReferences(source),
+  );
+  const included = (path: string) =>
+    manifest(path) ||
+    matches(path, roots) ||
+    matches(path, referenced) ||
+    exact.has(path) ||
+    /^(?:LICEN[CS]E|NOTICE|COPYING)[^/]*$/i.test(path);
+  const nodeFiles = new Set([
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "bun.lock",
+  ]);
+  const nodeScript = (file: { path: string }) =>
+    /\.(?:[cm]?js|ts)$/.test(file.path);
+  function limit(node: boolean) {
+    const overflow = [];
+    const files = [];
+    let total = 0;
+    let omitted = 0;
+    for (const file of candidates) {
+      if (!(nodeFiles.has(file.path) ? node : included(file.path))) {
+        omitted++;
+        continue;
+      }
+      const size = file.entry.size ?? 0;
+      if (
+        size > storageLimits.attachment ||
+        total + size > storageLimits.total ||
+        files.length >= storageLimits.files
+      ) {
+        overflow.push(file.path);
+        continue;
+      }
+      total += size;
+      files.push(file);
+    }
+    return { files, overflow, omitted };
+  }
+  const node = candidates.some((f) => nodeScript(f) && included(f.path));
+  let selection = limit(node);
+  if (node && !selection.files.some(nodeScript)) selection = limit(false);
+  if (selection.omitted)
+    skipped.push(
+      "Files left out because the plugin does not need them to run: " +
+        selection.omitted +
+        ".",
+    );
+  skipped.push(...selection.overflow);
+  return { files: selection.files, skipped };
 }
 
 export function pluginBytes(
@@ -178,9 +352,10 @@ export async function replacePluginFiles(
     const missing = manifests(stack)
       .filter((m) => !files.some((f) => f.path === m.path))
       .map((m) => ({ path: m.path, bytes: Buffer.from(m.content) }));
-    const selected = selectPluginFiles(
+    const selected = await selectPluginFiles(
       [...missing, ...files].map((f) => ({ ...f, size: f.bytes.length })),
       "",
+      async (entries) => entries.map((e) => e.bytes),
     );
     files = selected.files.map((f) => f.entry);
     notes.push(...selected.skipped);

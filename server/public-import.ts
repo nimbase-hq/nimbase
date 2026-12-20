@@ -229,9 +229,14 @@ async function parseEntries(
     )
       for (const e of eligible) wanted.add(e);
   }
-  const carry = selectPluginFiles(
+  const carry = await selectPluginFiles(
     shape.kind === "Plugin" ? entries : [],
     folder,
+    async (batch) => {
+      const missing = batch.filter((e) => e.data.length !== e.size);
+      if (missing.length) await scan?.(new Set(missing));
+      return batch.map((e) => e.data);
+    },
   );
   for (const { entry } of carry.files) wanted.add(entry);
   if (wanted.size) await scan?.(wanted);
