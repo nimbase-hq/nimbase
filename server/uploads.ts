@@ -86,6 +86,7 @@ export function ignoredSkillFile(path: string) {
   const parts = path.split("/");
   const basename = parts.at(-1)!;
   return (
+    /^\.env(?:\.|$)/i.test(basename) ||
     basename.startsWith("._") ||
     basename === ".DS_Store" ||
     parts.includes(".git")

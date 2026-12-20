@@ -1,3 +1,8 @@
+import {
+  replacePluginFiles,
+  pluginSummary,
+  storedPluginSummary,
+} from "./plugin-files.js";
 import { storeAttachments } from "./blob-store.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { skill, stack, stackSkill } from "./db/schema.js";
@@ -29,8 +34,24 @@ export async function importFromGithub(
   fetcher: typeof fetch,
   connector = false,
 ) {
-  const { url, names } = input;
-  const archive = await publicArchive(url, fetcher);
+  return importArchive(
+    db,
+    a,
+    input,
+    preview,
+    await publicArchive(input.url, fetcher),
+    connector,
+  );
+}
+export async function importArchive(
+  db: Db,
+  a: Access,
+  input: { names?: string[]; stack?: { name: string; description?: string } },
+  preview: boolean,
+  archive: Awaited<ReturnType<typeof publicArchive>>,
+  connector = false,
+) {
+  const { names } = input;
   if (archive.plugins) {
     if (!preview && !connector)
       throw new SkillError(400, "Choose a plugin link to import.");
@@ -56,7 +77,7 @@ export async function importFromGithub(
               input.stack.description ??
               archive.plugin?.description ??
               "Imported from " + archive.repo,
-            originUrl: archive.url,
+            originUrl: archive.sha ? archive.url : null,
             originSha: archive.sha,
             originVersion: archive.plugin?.version,
           })
@@ -84,6 +105,7 @@ export async function importFromGithub(
     );
     const imported: string[] = [],
       skipped: string[] = [],
+      folders = new Map<string, string>(),
       members: string[] = [],
       skills = [];
     for (const item of archive.skills) {
@@ -92,7 +114,8 @@ export async function importFromGithub(
         item.reason ??
         (taken.has(name) ? "A skill with this name already exists" : undefined);
       const match = editable.get(name);
-      const reusable = !item.reason && match?.originUrl === item.url;
+      const reusable =
+        !!archive.sha && !item.reason && match?.originUrl === item.url;
       skills.push({
         name,
         folder,
@@ -106,6 +129,10 @@ export async function importFromGithub(
       if (!reason) taken.add(name);
       if (preview || (names && !names.includes(name))) continue;
       if (reusable && created) {
+        folders.set(
+          match.id,
+          folder.slice(archive.folder ? archive.folder.length + 1 : 0),
+        );
         members.push(match.id);
         continue;
       }
@@ -122,31 +149,60 @@ export async function importFromGithub(
       const [added] = await tx
         .update(skill)
         .set({
-          originUrl: item.url,
+          originUrl: archive.sha ? item.url : null,
           originSha: archive.sha,
           originVersion: saved.version,
         })
         .where(and(eq(skill.workspaceId, a.workspaceId), eq(skill.name, name)))
         .returning({ id: skill.id });
       imported.push(name);
+      folders.set(
+        added.id,
+        folder.slice(archive.folder ? archive.folder.length + 1 : 0),
+      );
       members.push(added.id);
       skipped.push(...item.skipped);
     }
     for (const name of names ?? [])
       if (!skills.some((s) => s.name === name))
         skipped.push(name + ": Skill not found.");
+    if (created && archive.plugin) {
+      await replacePluginFiles(
+        tx,
+        created.id,
+        archive.pluginFiles,
+        archive.pluginNotes,
+      );
+      skipped.push(...archive.pluginNotes);
+    }
     if (created && members.length) {
       await tx.insert(stackSkill).values(
         members.map((skillId, position) => ({
+          folder: archive.plugin ? folders.get(skillId) : null,
           stackId: created.id,
           skillId,
           position,
         })),
       );
     }
+    const leftOut =
+      input.stack && archive.plugin
+        ? {
+            ...(archive.leftOut?.skills
+              ? { skills: archive.leftOut.skills }
+              : {}),
+          }
+        : archive.leftOut;
+    const carried =
+      archive.plugin && input.stack
+        ? created
+          ? await storedPluginSummary(tx, created.id)
+          : pluginSummary(archive.pluginFiles)
+        : undefined;
     return {
       kind: archive.kind,
-      leftOut: archive.leftOut,
+      leftOut,
+      carried,
       web: preview
         ? {
             repo: archive.repo,
@@ -154,12 +210,16 @@ export async function importFromGithub(
             folder: archive.folder,
             sha: archive.sha,
             plugin: archive.plugin,
-            leftOut: archive.leftOut,
+            leftOut,
+            carried,
+            pluginNotes: carried ? archive.pluginNotes : undefined,
             skills,
           }
         : {
             imported,
             skipped,
+            carried,
+            leftOut,
             notes: skills
               .filter((s) => imported.includes(s.name) && s.notes.length)
               .map(({ name, notes }) => ({ name, notes })),
@@ -289,6 +349,7 @@ export async function updateStackFromSource(
         baseline: skill.originVersion,
         visible: sql<boolean>`${policy.scope}`,
         position: stackSkill.position,
+        folder: stackSkill.folder,
       })
       .from(stackSkill)
       .innerJoin(skill, eq(skill.id, stackSkill.skillId))
@@ -373,6 +434,20 @@ export async function updateStackFromSource(
       let base: number | undefined;
       if (member) {
         if (!member.visible) continue;
+        if (!preview && archive.plugin && member.folder === null)
+          await tx
+            .update(stackSkill)
+            .set({
+              folder: item.folder.slice(
+                archive.folder ? archive.folder.length + 1 : 0,
+              ),
+            })
+            .where(
+              and(
+                eq(stackSkill.stackId, p.id),
+                eq(stackSkill.skillId, member.id),
+              ),
+            );
         const live = await skillDetail(tx, policy, member.name);
         row.edited = member.baseline === null || live.version > member.baseline;
         if (!item.reason && (await matchesSource(item, live, member))) {
@@ -408,6 +483,11 @@ export async function updateStackFromSource(
             remaining = true;
           await tx.insert(stackSkill).values({
             stackId: p.id,
+            folder: archive.plugin
+              ? item.folder.slice(
+                  archive.folder ? archive.folder.length + 1 : 0,
+                )
+              : null,
             skillId: reuse.id,
             position: position++,
           });
@@ -425,7 +505,7 @@ export async function updateStackFromSource(
       const [stored] = await tx
         .update(skill)
         .set({
-          originUrl: item.url,
+          originUrl: archive.sha ? item.url : null,
           originSha: archive.sha,
           originVersion: saved.version,
         })
@@ -436,6 +516,9 @@ export async function updateStackFromSource(
       if (!member)
         await tx.insert(stackSkill).values({
           stackId: p.id,
+          folder: archive.plugin
+            ? item.folder.slice(archive.folder ? archive.folder.length + 1 : 0)
+            : null,
           skillId: stored.id,
           position: position++,
         });
@@ -447,7 +530,8 @@ export async function updateStackFromSource(
         !member.visible ||
         !member.url ||
         !(
-          member.url === archive.url || member.url.startsWith(archive.url + "/")
+          member.url === archive.url.split("#")[0] ||
+          member.url.startsWith(archive.url.split("#")[0] + "/")
         ) ||
         urls.has(member.url)
       )
@@ -464,6 +548,13 @@ export async function updateStackFromSource(
             ),
           );
     }
+    const pluginFilesChanged = await replacePluginFiles(
+      tx,
+      p.id,
+      archive.pluginFiles,
+      archive.plugin ? archive.pluginNotes : undefined,
+      preview,
+    );
     const version = archive.plugin?.version;
     if (preview)
       return {
@@ -472,7 +563,10 @@ export async function updateStackFromSource(
         web: {
           sha: archive.sha,
           version,
-          differs: !!(added.length + changed.length + removed.length),
+          differs:
+            !!(added.length + changed.length + removed.length) ||
+            pluginFilesChanged,
+          pluginFilesChanged,
           added,
           changed,
           removed,
@@ -482,6 +576,8 @@ export async function updateStackFromSource(
     for (const names of Object.values(requests))
       for (const missing of names)
         skipped.push(missing + ": No longer available.");
+    if (pluginFilesChanged) applied.push("Updated plugin files");
+    skipped.push(...archive.pluginNotes);
     if (!remaining)
       await tx
         .update(stack)

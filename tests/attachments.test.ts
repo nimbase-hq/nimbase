@@ -84,15 +84,16 @@ test("versions, links and workspace copies retain attachment bytes until their l
     const response = await app.request(path + "/attachments/" + hash);
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
   }
-  for (const response of [
-    await app.request(skillPath + "/download"),
-    await app.request(stackPath + "/download"),
-    await owner.request("workspace/export"),
-  ]) {
+  for (const [response, path] of [
+    [await app.request(skillPath + "/download"), "sketch/icon.bin"],
+    [await app.request(stackPath + "/download"), "skills/sketch/icon.bin"],
+    [
+      await owner.request("workspace/export"),
+      "stacks/kit/skills/sketch/icon.bin",
+    ],
+  ] as const) {
     expect(
-      unzipSync(new Uint8Array(await response.arrayBuffer()))[
-        "sketch/icon.bin"
-      ],
+      unzipSync(new Uint8Array(await response.arrayBuffer()))[path],
     ).toEqual(bytes);
   }
   expect(

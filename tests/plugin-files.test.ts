@@ -1,0 +1,217 @@
+import { expect, test } from "vitest";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { unzipSync, strFromU8 } from "fflate";
+import { eq } from "drizzle-orm";
+import { app, auth, db, person } from "./app.js";
+import { gzipTar } from "./tar.js";
+import { readArchive } from "../web/lib/skill-archive.js";
+import { createApp } from "../server/app.js";
+import { blob } from "../server/db/schema.js";
+import { digest, storageLimits } from "../server/blob-store.js";
+import { selectPluginFiles } from "../server/plugin-files.js";
+import manifestSchema from "./schemas/plugin.schema.json";
+import mcpSchema from "./schemas/mcp.schema.json";
+
+test("a source plugin keeps current skills and sanitized plugin files through zip import and replacement", async () => {
+  const owner = await person("Fern", "fern@bundle.example");
+  await owner.request("workspaces", "POST", { name: "Grove" });
+  let revision = 1;
+  const source = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + String(revision).repeat(40) + "\n", "g"],
+          [
+            "root/.claude-plugin/plugin.json",
+            JSON.stringify({
+              name: "kit",
+              skills: "./packs",
+              mcpServers: {
+                local: { command: "sample", env: { TOKEN: "secret" } },
+              },
+            }),
+          ],
+          [
+            "root/.mcp.json",
+            JSON.stringify({
+              mcpServers: {
+                remote: {
+                  url: "https://remote.example",
+                  headers: { key: "secret" },
+                },
+              },
+            }),
+          ],
+          ["root/.env", "secret"],
+          ["root/hooks/hooks.json", "{}"],
+          ["root/" + (revision === 1 ? "bin/data" : "bin/new"), "binary\0one"],
+          [
+            "root/packs/leaf/SKILL.md",
+            "---\nname: leaf\ndescription: Read leaves\n---\nRead.",
+          ],
+          ["root/unused/extra/SKILL.md", "ignored"],
+        ]),
+      ),
+  );
+  const post = (path: string, body: unknown) =>
+    source.request("/api/" + path, {
+      method: "POST",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const imported = await (
+    await post("imports/github", {
+      url: "https://github.com/fern/kit",
+      names: ["leaf"],
+      stack: { name: "kit", description: "Leaves" },
+    })
+  ).json();
+  expect(imported.imported).toEqual(["leaf"]);
+  expect(imported.skipped.join(" ")).toContain("Removed env");
+  await owner.request("skills/leaf", "PUT", {
+    description: "Read leaves",
+    instructions: "Edited leaves.",
+  });
+  const summary = async (user: typeof owner) =>
+    (await (await user.request("stacks/kit")).json()).pluginFiles;
+  const first = await summary(owner);
+  expect(first).toMatchObject({
+    hooks: 1,
+    hasHooks: true,
+    paths: [
+      ".claude-plugin/plugin.json",
+      ".mcp.json",
+      "bin/data",
+      "hooks/hooks.json",
+      "plugin.json",
+    ],
+  });
+  const download = async (user: typeof owner) =>
+    new Uint8Array(
+      await (await user.request("stacks/kit/download")).arrayBuffer(),
+    );
+  const bytes = await download(owner);
+  expect(
+    (await readArchive(new File([bytes], "kit.zip"), [])).map((s) => s.name),
+  ).toEqual(["leaf"]);
+  const bundle = unzipSync(bytes);
+  expect(strFromU8(bundle["packs/leaf/SKILL.md"])).toContain("Edited leaves.");
+  expect(strFromU8(bundle["bin/data"])).toBe("binary\0one");
+  expect(
+    JSON.parse(strFromU8(bundle[".mcp.json"])).mcpServers.remote.headers.key,
+  ).toBe("");
+  expect(
+    JSON.parse(strFromU8(bundle[".claude-plugin/plugin.json"])).mcpServers.local
+      .env.TOKEN,
+  ).toBe("");
+  const reader = await person("Cedar", "cedar@bundle.example");
+  await reader.request("workspaces", "POST", { name: "Glade" });
+  const form = new FormData();
+  form.set("name", "kit");
+  form.set("file", new File([bytes], "kit.zip"));
+  const copy = await app.request("/api/imports/zip", {
+    method: "POST",
+    headers: { cookie: reader.cookie },
+    body: form,
+  });
+  expect(await copy.json()).toMatchObject({ imported: ["leaf"] });
+  expect(await summary(reader)).toEqual(first);
+  expect(unzipSync(await download(reader))).toEqual(bundle);
+  revision++;
+  expect(
+    (
+      await post("stacks/kit/update-from-origin", {
+        sha: "2".repeat(40),
+        add: [],
+        update: [],
+        remove: [],
+      })
+    ).status,
+  ).toBe(200);
+  expect((await summary(owner)).paths).toContain("bin/new");
+  expect((await summary(owner)).paths).not.toContain("bin/data");
+  for (const user of [owner, reader])
+    expect((await user.request("stacks/kit", "DELETE")).status).toBe(204);
+  expect(
+    await db.client
+      .select()
+      .from(blob)
+      .where(eq(blob.hash, digest(Buffer.from("binary\0one")))),
+  ).toEqual([]);
+});
+
+test("a local stack generates portable manifests and only remote MCP needs", async () => {
+  const owner = await person("Aspen", "aspen@bundle.example");
+  await owner.request("workspaces", "POST", { name: "Copse" });
+  await owner.request("skills", "POST", {
+    name: "leaf",
+    description: "Read leaves",
+    instructions: "Read.",
+    files: [
+      {
+        path: "nimbase.json",
+        content: JSON.stringify({
+          needs: [
+            { name: "local", mcp: "sample run" },
+            { name: "remote", mcp: "https://remote.example/mcp" },
+          ],
+        }),
+      },
+    ],
+  });
+  await owner.request("stacks", "POST", { name: "kit", description: "Leaves" });
+  await owner.request("stacks/kit", "PUT", { skills: ["leaf"] });
+  const zip = unzipSync(
+    new Uint8Array(
+      await (await owner.request("stacks/kit/download")).arrayBuffer(),
+    ),
+  );
+  const json = (path: string) => JSON.parse(strFromU8(zip[path]));
+  const validator = new Ajv2020();
+  expect(validator.validate(manifestSchema, json("plugin.json"))).toBe(true);
+  expect(validator.validate(mcpSchema, json("mcp.json"))).toBe(true);
+  expect(json(".claude-plugin/plugin.json")).toMatchObject({
+    name: "kit",
+    description: "Leaves",
+  });
+  expect(json(".mcp.json")).toEqual({
+    mcpServers: { remote: { type: "http", url: "https://remote.example/mcp" } },
+  });
+  expect(Object.keys(json("mcp.json").mcpServers)).toEqual(["remote"]);
+  expect(zip["skills/leaf/SKILL.md"]).toBeDefined();
+});
+
+test("plugin file limits keep higher priority files and break ties by path", () => {
+  const entries = Array.from({ length: storageLimits.files }, (_, i) => ({
+    path: "extra/" + String(i).padStart(4, "0"),
+    size: 1,
+  }));
+  const paths = [
+    "plugin.json",
+    "hooks/run",
+    "mcp.json",
+    "agents/a",
+    "commands/c",
+    "rules/r",
+    "bin/s",
+  ];
+  const result = selectPluginFiles(
+    [...entries, ...paths.map((path) => ({ path, size: 1 }))],
+    "",
+  );
+  expect(result.files.slice(0, paths.length).map((f) => f.path)).toEqual(paths);
+  expect(result.files).toHaveLength(storageLimits.files);
+  expect(result.skipped).toEqual(
+    entries.slice(-paths.length).map((e) => e.path),
+  );
+  const full = selectPluginFiles(
+    entries.map((e) => ({ ...e, size: storageLimits.attachment })),
+    "",
+  );
+  expect(full.files).toHaveLength(
+    Math.floor(storageLimits.total / storageLimits.attachment),
+  );
+});

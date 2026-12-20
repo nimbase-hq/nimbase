@@ -1825,6 +1825,11 @@ test("verified domain membership, feedback, export and account removal respect w
     "handover/SKILL.md",
     "indirect/SKILL.md",
     "personal/SKILL.md",
+    "stacks/ordered/.claude-plugin/plugin.json",
+    "stacks/ordered/plugin.json",
+    "stacks/ordered/skills/indirect/SKILL.md",
+    "stacks/private-list/.claude-plugin/plugin.json",
+    "stacks/private-list/plugin.json",
   ]);
   for (const message of [" ", "a".repeat(4001)])
     expect((await member.request("feedback", "POST", { message })).status).toBe(
@@ -2075,6 +2080,15 @@ test("publishes current stack members and copies selected skills into another wo
     name: "field",
     description: draft.description,
     workspace: "Reed",
+    pluginFiles: {
+      hooks: 0,
+      agents: 0,
+      commands: 0,
+      rules: 0,
+      other: 0,
+      paths: [],
+      hasHooks: false,
+    },
     updatedAt: expect.any(String),
     skills: [summary("three"), summary("one")],
   });
@@ -2087,7 +2101,16 @@ test("publishes current stack members and copies selected skills into another wo
   });
   await set(["three", "two", "one"]);
   for (const [suffix, files] of [
-    ["/download", ["three/SKILL.md", "two/SKILL.md", "one/SKILL.md"]],
+    [
+      "/download",
+      [
+        "plugin.json",
+        ".claude-plugin/plugin.json",
+        "skills/three/SKILL.md",
+        "skills/two/SKILL.md",
+        "skills/one/SKILL.md",
+      ],
+    ],
     ["/skills/one/download", ["one/SKILL.md"]],
   ] as const) {
     expect(

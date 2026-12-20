@@ -10,6 +10,7 @@ import {
   stack,
   user,
   stackSkill,
+  stackPluginFile,
   stackGrant,
   skillGrant,
   githubRepo,
@@ -31,6 +32,18 @@ export async function workspaceFiles(
         eq(skill.workspaceId, workspaceId),
         creator ? eq(skill.createdBy, creator) : undefined,
       ),
+    )
+    .union(
+      tx
+        .select({ hash: stackPluginFile.blobHash })
+        .from(stackPluginFile)
+        .innerJoin(stack, eq(stackPluginFile.stackId, stack.id))
+        .where(
+          and(
+            eq(stack.workspaceId, workspaceId),
+            creator ? eq(stack.createdBy, creator) : undefined,
+          ),
+        ),
     );
 }
 export async function discardUnused(tx: Db, files: { hash: string }[]) {
@@ -41,6 +54,7 @@ export async function discardUnused(tx: Db, files: { hash: string }[]) {
           blob.hash,
           files.slice(i, i + 1000).map((f) => f.hash),
         ),
+        sql`not exists(select 1 from ${stackPluginFile} where ${stackPluginFile.blobHash}=${blob.hash})`,
         sql`not exists(select 1 from ${skillVersionFile} where ${skillVersionFile.blobHash}=${blob.hash})`,
       ),
     );

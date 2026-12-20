@@ -558,6 +558,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       ).reachesAgents,
     ).toBe(false);
     expect((await owner.request("skills/outside")).status).toBe(404);
+    manifest("hooks/hooks.json", {});
     folders.push("pack/extra", "pack/bad");
     names["pack/extra"] = "extra";
     names["pack/bad"] = "invalid";
@@ -575,6 +576,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     revision++;
     await webhook("push");
     const updated = await stackDetail("chosen");
+    expect(updated.pluginFiles).toMatchObject({ hooks: 1, hasHooks: true });
     expect(updated.skills.map((s: { name: string }) => s.name)).toEqual([
       "extra",
       "packed",
@@ -601,7 +603,9 @@ test("verifies installations, imports and reconciles skills through signed pushe
     expect((await stackDetail("chosen")).skills).toMatchObject([
       { name: "revised" },
     ]);
+    const beforeDisconnect = (await stackDetail("chosen")).pluginFiles;
     await request("repos/" + plugin, "DELETE");
+    expect((await stackDetail("chosen")).pluginFiles).toEqual(beforeDisconnect);
     extra = [];
     folders = ["a/one", "b/two"];
     names["a/one"] = "one";

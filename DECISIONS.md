@@ -6,7 +6,8 @@ Where the product and the infrastructure stand.
 
 - Nimbase is a registry for a team's agent skills.
 - The skill is the unit. A stack is an ordered list of skills.
-- Skills only. No commands, hooks or subagents.
+- Skills and stacks are what people create, edit and share.
+- A stack imported from a plugin also carries the plugin's other files, such as hooks, subagents and commands. They are read-only and travel with the stack.
 - A skill can list the tools it needs, each met by an MCP server, a command or either. The list lives in `nimbase.json` beside `SKILL.md`, so it is versioned with the skill.
 - Without that file, a skill's needs are the MCP servers its `agents/openai.yaml` declares.
 - A stack's needs are those of its skills, merged by name.
@@ -23,9 +24,13 @@ Where the product and the infrastructure stand.
 
 - Members can import private, editable skills from public GitHub folders or zip files. A zip can hold many skills, with each chosen before import.
 - Public GitHub imports record the source folder and commit and update only when an editor asks.
-- A plugin link imports only its declared skills. A marketplace link lets you pick one plugin.
-- An imported plugin's MCP servers become the needs of its skills that list none. Their `env` and `headers` are never copied. Connected repos are left as they are.
+- A plugin link imports its declared skills, or every skill in the plugin when its declared folders hold none. A marketplace link lets you pick one plugin.
+- A repo with a skill at its root and more in nested folders imports all of them. When a repo ships the same skill in several folders, one copy is imported.
+- File imports repair a missing or invalid name, description or front matter and say what changed. Agent and web edits keep every front matter key.
+- An imported plugin's MCP servers become the needs of its skills that list none. Their `env` and `headers` are never copied, and carried MCP config has those values blanked. Connected repos are left as they are.
 - A stack imported from GitHub remembers its source and version.
+- A stack downloads as a plugin. One that came from a plugin keeps its layout, with the current skills in place. One built in Nimbase gets an Agent Plugins manifest and a Claude Code manifest, plus MCP config for needs met by a remote server.
+- The stack page says what a stack carries and that hooks run commands on the person's computer.
 - An editor can check for updates. Updating never deletes a skill or replaces one edited in Nimbase unless asked.
 - Workspace admins connect repositories through a GitHub App installation.
 - A plugin or folder becomes one stack. A marketplace gives each picked plugin its own stack. A single skill stays loose.
@@ -121,7 +126,9 @@ Where the product and the infrastructure stand.
 - Each version records its author: a person, their agent or the Git commit author.
 - Each version carries a one-line save or commit message.
 - Undo and restore bring an earlier version back as a new version.
-- A version holds at most 200 files, 1 MB per file and 4 MB in total.
+- A version holds at most 500 files and 25 MB. A text file is at most 1 MB and a binary file 3 MB.
+- With a bucket, a binary file can be 50 MB and a version 250 MB.
+- Files move one at a time, so a large skill fits under the hosting request limit.
 
 ## Evals
 
@@ -137,7 +144,7 @@ Where the product and the infrastructure stand.
 - One TypeScript repo, one package. Node 22 and pnpm.
 - Server: Hono on Node.
 - Database: Postgres through Drizzle. PGlite runs in its place when `DATABASE_URL` is unset.
-- Skills are stored in Postgres by content hash. No object storage.
+- Files are stored by content hash in Postgres. An S3-compatible bucket is optional and then holds binary files, with direct uploads and downloads. Every upload is hashed before it is accepted.
 - Sign-in: Better Auth.
 - Email: Resend. Without it, invites are still made and an admin copies each link, and sign-in links are printed in the server log.
 - Requests for a sign-in link are limited to five per client in ten minutes. Behind a reverse proxy, `TRUST_PROXY=true` reads the client address from the proxy.

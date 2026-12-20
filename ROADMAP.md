@@ -8,7 +8,6 @@ Nimbase is where a team keeps its agent skills, grouped into stacks, for every a
 
 - Give each stack a front page: what it is for and which skill to start with.
 - Hold agents in a stack, not only skills.
-- Export a stack as a plugin.
 - Let a skill need hooks and environment variables.
 - Check a laptop for what its skills need.
 - Tell a stack's owner when it changes.

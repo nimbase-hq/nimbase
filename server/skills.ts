@@ -886,6 +886,7 @@ export async function linkedStack(tx: Db, token: string) {
   const members = await tx
     .selectDistinctOn([stackSkill.position], {
       position: stackSkill.position,
+      folder: stackSkill.folder,
       id: version.id,
       name: skill.name,
       description: skill.description,

@@ -522,6 +522,20 @@ export const stackState = pgTable(
   (t) => [primaryKey({ columns: [t.stackId, t.userId] })],
 );
 
+export const stackPluginFile = pgTable(
+  "stack_plugin_file",
+  {
+    stackId: text("stack_id")
+      .notNull()
+      .references(() => stack.id, { onDelete: "cascade" }),
+    path: text().notNull(),
+    blobHash: text("blob_hash")
+      .notNull()
+      .references(() => blob.hash),
+  },
+  (t) => [primaryKey({ columns: [t.stackId, t.path] }), index().on(t.blobHash)],
+);
+
 export const stackSkill = pgTable(
   "stack_skill",
   {
@@ -531,6 +545,7 @@ export const stackSkill = pgTable(
     skillId: text("skill_id")
       .notNull()
       .references(() => skill.id, { onDelete: "cascade" }),
+    folder: text(),
     position: integer().notNull(),
   },
   (t) => [

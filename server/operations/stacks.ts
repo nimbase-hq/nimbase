@@ -83,6 +83,13 @@ export const stackOperations = [
               ]
             : ["No skills yet."]),
         );
+        const f = s.pluginFiles;
+        if (f.paths.length)
+          lines.push(
+            `Plugin files: ${f.hooks} hook configs, ${f.agents} subagents, ${f.commands} commands, ${f.rules} rules, ${f.other} other.`,
+            f.paths.join(", "),
+          );
+        if (f.hasHooks) lines.push("Hooks run commands on your computer.");
         if (s.needs.length)
           lines.push("Needs across these skills:", ...needLines(s.needs));
         return lines.join("\n");

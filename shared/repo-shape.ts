@@ -57,7 +57,17 @@ export async function repoShape<T extends { path: string }>(
   }
   async function pluginAt(root: string) {
     const options = await manifests(root, "plugin.json");
-    return options.find((m) => paths(m.skills).length) ?? options[0];
+    const declared = options.find((m) => paths(m.skills).length);
+    if (
+      declared &&
+      options.some(
+        (m) =>
+          m.$schema ===
+          "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+      )
+    )
+      return { ...declared, skills: [...paths(declared.skills), "skills"] };
+    return declared ?? options[0];
   }
   const repoDocs = allEntries.filter((e) => skillDocument(e.path));
   const entries = folder
@@ -167,6 +177,7 @@ export async function repoShape<T extends { path: string }>(
   function pluginRoot(
     market: Record<string, unknown>,
     item: Record<string, unknown>,
+    marketFolder = folder,
   ) {
     const base = paths(
       (market.metadata as { pluginRoot?: unknown } | null)?.pluginRoot ?? ".",
@@ -199,8 +210,25 @@ export async function repoShape<T extends { path: string }>(
           : undefined,
     )[0];
     return base !== undefined && path !== undefined
-      ? join(folder, base, path)
+      ? join(marketFolder, base, path)
       : undefined;
+  }
+  if (!manifest && !markets.length && folder) {
+    const parts = folder.split("/");
+    while (parts.length) {
+      parts.pop();
+      const parent = parts.join("/");
+      for (const market of await manifests(parent, "marketplace.json")) {
+        if (!Array.isArray(market.plugins)) continue;
+        const item = market.plugins.find(
+          (item) =>
+            item &&
+            typeof item.name === "string" &&
+            pluginRoot(market, item, parent) === folder,
+        );
+        if (item) return pluginShape(item);
+      }
+    }
   }
   if (
     manifest &&

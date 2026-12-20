@@ -1,4 +1,9 @@
 import {
+  replacePluginFiles,
+  selectPluginFiles,
+  pluginBytes,
+} from "./plugin-files.js";
+import {
   rawAttachment,
   storeAttachments,
   storageLimits,
@@ -280,6 +285,25 @@ export async function syncRepo(
           skipped.push((folder || ".") + ": " + error.message);
         }
       }
+      const carried = new Map<string, { path: string; bytes: Buffer }[]>();
+      if (config?.kind === "Plugin" || config?.kind === "Marketplace")
+        for (const row of linked) {
+          const selected = selectPluginFiles(
+            tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000"),
+            row.folder?.startsWith("./") ? "" : (row.folder ?? ""),
+          );
+          const files = [];
+          for (const { path, entry } of selected.files) {
+            const bytes = pluginBytes(
+              path,
+              await client.blob(full, entry.sha, token),
+              selected.skipped,
+            );
+            if (bytes) files.push({ path, bytes });
+          }
+          carried.set(row.id, files);
+          warnings.push(...selected.skipped);
+        }
       const applied = await db.transaction(async (scan) => {
         await lockWorkspace(scan, workspaceId);
         const [current] = await scan
@@ -398,6 +422,13 @@ export async function syncRepo(
                 .where(eq(skill.id, member.id));
           }
           for (const connectedStack of linked) {
+            if (carried.has(connectedStack.id))
+              await replacePluginFiles(
+                scan,
+                connectedStack.id,
+                carried.get(connectedStack.id)!,
+                warnings,
+              );
             const group = groups.find(
               (g) => g.folder === connectedStack.folder,
             );
@@ -409,7 +440,21 @@ export async function syncRepo(
                 (m) => m.folder === folder || m.name === copies.get(folder),
               );
               return member
-                ? [{ stackId: connectedStack.id, skillId: member.id, position }]
+                ? [
+                    {
+                      stackId: connectedStack.id,
+                      skillId: member.id,
+                      folder: carried.has(connectedStack.id)
+                        ? folder.slice(
+                            connectedStack.folder &&
+                              !connectedStack.folder.startsWith("./")
+                              ? connectedStack.folder.length + 1
+                              : 0,
+                          )
+                        : null,
+                      position,
+                    },
+                  ]
                 : [];
             });
             if (rows.length)

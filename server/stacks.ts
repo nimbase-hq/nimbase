@@ -1,3 +1,4 @@
+import { replacePluginFiles, storedPluginSummary } from "./plugin-files.js";
 import { z } from "zod";
 import { eq, and, or, inArray, count, sql } from "drizzle-orm";
 import {
@@ -112,6 +113,7 @@ export async function stackDetail(
   const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
   return {
     ...status,
+    pluginFiles: await storedPluginSummary(tx, p.id),
     name: row.name,
     description: row.description,
     connection: row.repoId
@@ -234,6 +236,7 @@ export async function deleteResource(
         (resource === skill ? "skill" : "stack") +
         ".",
     );
+  if (resource === stack) await replacePluginFiles(tx, p.id, []);
   await tx.delete(resource).where(eq(resource.id, p.id));
 }
 export async function replaceStack(
@@ -261,7 +264,7 @@ export async function editableStack(db: Db, a: Access, name: string) {
 }
 export async function stackMembers(db: Db, id: string) {
   return db
-    .select({ name: skill.name, skillId: skill.id })
+    .select({ name: skill.name, skillId: skill.id, folder: stackSkill.folder })
     .from(stackSkill)
     .innerJoin(skill, eq(skill.id, stackSkill.skillId))
     .where(eq(stackSkill.stackId, id))
@@ -307,11 +310,15 @@ async function editableSkillId(db: Db, a: Access, name: string) {
   return p.id;
 }
 export async function writeStackMembers(db: Db, id: string, ids: string[]) {
+  const previous = await stackMembers(db, id);
   await db.delete(stackSkill).where(eq(stackSkill.stackId, id));
   if (ids.length)
-    await db
-      .insert(stackSkill)
-      .values(
-        ids.map((skillId, position) => ({ stackId: id, skillId, position })),
-      );
+    await db.insert(stackSkill).values(
+      ids.map((skillId, position) => ({
+        stackId: id,
+        skillId,
+        position,
+        folder: previous.find((m) => m.skillId === skillId)?.folder,
+      })),
+    );
 }

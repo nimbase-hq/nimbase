@@ -136,9 +136,13 @@ export const sharingOperations = [
           "Call import_from_github again with one plugin's link.",
         ].join("\n");
       const value = result.web;
-      const left = Object.entries(result.leftOut ?? {}).map(
-        ([part, count]) => "Left out · " + part + " · " + count,
-      );
+      const left = Object.entries(result.leftOut ?? {})
+        .filter(([, count]) => count)
+        .map(([part, count]) => "Left out · " + part + " · " + count);
+      if (result.carried)
+        for (const part of ["hooks", "agents", "commands", "rules"] as const)
+          if (result.carried[part])
+            left.push("Carried · " + part + " · " + result.carried[part]);
       if (value.skills)
         return [
           result.kind,
@@ -230,8 +234,8 @@ export const sharingOperations = [
         fetcher,
         true,
       );
-      if ("added" in web)
-        return web.differs
+      if ("added" in web) {
+        const skills = web.differs
           ? [
               ...web.added.map((s) => ["Added", s] as const),
               ...web.changed.map((s) => ["Changed", s] as const),
@@ -251,6 +255,13 @@ export const sharingOperations = [
               )
               .join("\n")
           : "Already up to date.";
+        return [
+          skills,
+          web.pluginFilesChanged ? "Plugin files changed upstream." : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
       return [
         applied.length
           ? "Updated " + name + " · " + origin + "/stacks/" + name

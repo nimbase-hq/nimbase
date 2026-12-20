@@ -1,3 +1,11 @@
+import { zipArchive } from "./public-import.js";
+import {
+  pluginBundle,
+  storedPluginFiles,
+  storedPluginSummary,
+} from "./plugin-files.js";
+import { stackMembers } from "./stacks.js";
+import { stackPluginFile } from "./db/schema.js";
 import { downloadCredential } from "./uploads.js";
 import { blobStore, resolveText } from "./blob-store.js";
 import { limitMessage, fileLimits } from "../shared/file-limits.js";
@@ -43,6 +51,7 @@ import {
 import { deleteAccount, workspaceFiles, discardUnused } from "./settings.js";
 import {
   importFromGithub,
+  importArchive,
   updateSkillFromSource,
   updateStackFromSource,
 } from "./imports.js";
@@ -190,6 +199,8 @@ export function createApp(
     env.GITHUB_APP_ID ? next() : c.notFound(),
   );
   app.use("/api/*", (c, next) => {
+    if (c.req.path === "/api/imports/zip")
+      return limitBody(400 * 1048576)(c, next);
     if (c.req.path.startsWith("/api/uploads/")) return next();
     return (/^\/api\/auth(?:\/|$)/.test(c.req.path) ? smallBody : largeBody)(
       c,
@@ -431,7 +442,9 @@ export function createApp(
       });
       for (const skill of skills) {
         for (const file of [...skill.files, ...(skill.attachments ?? [])]) {
-          const entry = new ZipPassThrough(skill.name + "/" + file.path);
+          const entry = new ZipPassThrough(
+            [skill.name, file.path].filter(Boolean).join("/"),
+          );
           zip.add(entry);
           if ("content" in file) entry.push(strToU8(file.content), true);
           else {
@@ -530,18 +543,24 @@ export function createApp(
           if (suffix)
             return archive(
               name,
-              await Promise.all(
-                members.map(async (m) => ({
-                  name: m.name,
-                  files: await versionFiles(tx, m.id),
-                  attachments: await versionAttachments(tx, m.id),
-                })),
+              await pluginBundle(
+                tx,
+                source,
+                await Promise.all(
+                  members.map(async (m) => ({
+                    name: m.name,
+                    folder: m.folder,
+                    files: await versionFiles(tx, m.id),
+                    attachments: await versionAttachments(tx, m.id),
+                  })),
+                ),
               ),
             );
           return c.json({
             name,
             description,
             workspace,
+            pluginFiles: await storedPluginSummary(tx, source.id),
             updatedAt: members.reduce(
               (last, m) => (m.createdAt > last ? m.createdAt : last),
               source.createdAt,
@@ -1394,6 +1413,23 @@ export function createApp(
       }),
     );
   });
+  async function memberBundle(tx: Db, a: Access, name: string, prefix = "") {
+    const p = await skillPermission(tx, a, name, stack);
+    const [row] = await tx.select().from(stack).where(eq(stack.id, p.id));
+    const policy = await access(tx, a);
+    const members = await stackMembers(tx, p.id);
+    return pluginBundle(
+      tx,
+      row,
+      await Promise.all(
+        members.map(async (m) => ({
+          ...(await skillDetail(tx, policy, m.name)),
+          folder: m.folder,
+        })),
+      ),
+      prefix,
+    );
+  }
   app.get("/api/workspace/export", async (c) =>
     db.transaction(async (tx) => {
       const m = await memberContext(tx, c.get("userId"), true),
@@ -1402,10 +1438,15 @@ export function createApp(
         .select({ name: skill.name })
         .from(skill)
         .where(eq(skill.workspaceId, m.workspaceId));
-      const skills = [];
+      const skills: Parameters<typeof archive>[1] = [];
       const permission = await access(tx, a);
       for (const { name } of names)
         skills.push(await skillDetail(tx, permission, name));
+      for (const { name } of await tx
+        .select({ name: stack.name })
+        .from(stack)
+        .where(eq(stack.workspaceId, a.workspaceId)))
+        skills.push(...(await memberBundle(tx, a, name, "stacks/" + name)));
       return archive("skills", skills);
     }),
   );
@@ -1545,6 +1586,15 @@ export function createApp(
           name: input.name,
           description: source.description,
         });
+        const carried = await storedPluginFiles(tx, source.id);
+        if (carried.length)
+          await tx.insert(stackPluginFile).values(
+            carried.map((f) => ({
+              stackId: created.id,
+              path: f.path,
+              blobHash: f.hash,
+            })),
+          );
         for (const [position, m] of selected.entries()) {
           const files = await versionFiles(tx, m.id);
           await saveSkill(tx, a, m.name, {
@@ -1560,9 +1610,12 @@ export function createApp(
             .where(
               and(eq(skill.workspaceId, a.workspaceId), eq(skill.name, m.name)),
             );
-          await tx
-            .insert(stackSkill)
-            .values({ stackId: created.id, skillId: added.id, position });
+          await tx.insert(stackSkill).values({
+            stackId: created.id,
+            skillId: added.id,
+            folder: m.folder,
+            position,
+          });
         }
         return c.json(
           {
@@ -1575,6 +1628,40 @@ export function createApp(
         );
       },
       { isolationLevel: "repeatable read" },
+    );
+  });
+  app.get("/api/stacks/:name/download", async (c) =>
+    db.transaction(async (tx) =>
+      archive(
+        c.req.param("name"),
+        await memberBundle(tx, c.get("access"), c.req.param("name")),
+      ),
+    ),
+  );
+  app.post("/api/imports/zip", async (c) => {
+    const form = await c.req.formData();
+    const input = stackInput.partial({ description: true }).parse({
+      name: form.get("name"),
+      description: form.get("description") ?? undefined,
+    });
+    const names = z.array(api.skillName).parse(form.getAll("names"));
+    const file = form.get("file");
+    if (!(file instanceof File))
+      throw new SkillError(400, "Choose a zip file.");
+    const archive = await zipArchive(
+      new Uint8Array(await file.arrayBuffer()),
+      input.name,
+    );
+    return c.json(
+      (
+        await importArchive(
+          db,
+          c.get("access"),
+          { stack: input, names: names.length ? names : undefined },
+          false,
+          archive,
+        )
+      ).web,
     );
   });
   for (const preview of [true, false])
