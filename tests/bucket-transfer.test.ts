@@ -1,7 +1,8 @@
 import { test, expect, vi, afterAll } from "vitest";
 import { app, person, db } from "./app.js";
 import { run } from "../cli/run.js";
-import { blob } from "../server/db/schema.js";
+import { eq } from "drizzle-orm";
+import { blob, pendingUpload } from "../server/db/schema.js";
 import { blobStore, digest } from "../server/blob-store.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -83,6 +84,76 @@ test("publishes, syncs and exports a ten megabyte attachment", async () => {
     expect(digest(await fs.readFile(join(folder, "icon.bin")))).toBe(
       digest(bytes),
     );
+    const visitor = await person("Sedge", "sedge@valley.example");
+    await visitor.request("workspaces", "POST", { name: "Valley" });
+    const detail = await (await user.request("skills/sketch")).json();
+    const refs = [
+      detail.attachments[0],
+      {
+        path: "SKILL.md",
+        hash: digest(Buffer.from(detail.files[0].content)),
+        size: Buffer.byteLength(detail.files[0].content),
+      },
+    ];
+    expect(
+      await (await visitor.request("blobs/prepare", "POST", refs)).json(),
+    ).toMatchObject(
+      refs.map(({ hash }) => ({ hash, target: { method: "PUT" } })),
+    );
+    for (const manifest of [
+      { files: [refs[1]] },
+      { files: detail.files, attachments: [refs[0]] },
+    ])
+      expect(
+        (
+          await visitor.request("skills/sketch/files", "PUT", {
+            ...manifest,
+            message: "Save",
+          })
+        ).status,
+      ).toBe(400);
+    const abandoned = Buffer.from([0, 7, 1]),
+      unused = Buffer.from([0, 7, 2]);
+    const targets = await (
+      await visitor.request(
+        "blobs/prepare",
+        "POST",
+        [abandoned, unused].map((bytes) => ({
+          hash: digest(bytes),
+          size: bytes.length,
+        })),
+      )
+    ).json();
+    for (const [i, { target }] of targets.entries())
+      expect(
+        (await fetch(target.url, { ...target, body: [abandoned, unused][i] }))
+          .status,
+      ).toBe(200);
+    expect(
+      await (
+        await visitor.request("blobs/prepare", "POST", [
+          { hash: digest(abandoned), size: abandoned.length },
+        ])
+      ).json(),
+    ).toEqual([{ hash: digest(abandoned), stored: true }]);
+    await db.client
+      .update(pendingUpload)
+      .set({ createdAt: new Date(0) })
+      .where(eq(pendingUpload.userId, visitor.userId));
+    expect((await visitor.request("blobs/prepare", "POST", [])).status).toBe(
+      200,
+    );
+    for (const path of [
+      "/transfer/blobs/" + digest(abandoned),
+      new URL(targets[1].target.url).pathname,
+    ])
+      expect(
+        (
+          await fetch(fake.endpoint + path, {
+            headers: { authorization: "fixture" },
+          })
+        ).status,
+      ).toBe(404);
     const archive = await user.request("skills/sketch/download");
     expect(
       digest(

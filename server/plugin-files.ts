@@ -1,3 +1,5 @@
+import { environmentFile } from "../shared/file-limits.js";
+import { paths, safeMcpArgs, safeMcpUrl } from "../shared/repo-shape.js";
 import { and, eq, inArray } from "drizzle-orm";
 import { resolveText, blobStore, digest, storageLimits } from "./blob-store.js";
 import { blob, stack as stackTable, stackPluginFile } from "./db/schema.js";
@@ -33,6 +35,16 @@ export function selectPluginFiles<T extends { path: string; size?: number }>(
     .map((entry) => ({ entry, path: entry.path.slice(prefix.length) }))
     .filter(({ path }) => {
       const parts = path.split("/");
+      if (
+        environmentFile(path) ||
+        /^(?:\.envrc|\.env-.*|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx)$/i.test(
+          parts.at(-1)!,
+        )
+      ) {
+        if (!skipped.includes("Credential files were left out."))
+          skipped.push("Credential files were left out.");
+        return false;
+      }
       const dirs = parts.slice(0, -1);
       return (
         !/^[A-Za-z]:/.test(path) &&
@@ -44,7 +56,6 @@ export function selectPluginFiles<T extends { path: string; size?: number }>(
             p.includes("\\") ||
             Array.from(p).some((c) => c.charCodeAt(0) < 32),
         ) &&
-        !/^\.env(?:\.|$)/i.test(parts.at(-1)!) &&
         dirs.every(
           (d, i) =>
             d !== "node_modules" &&
@@ -80,15 +91,32 @@ export function selectPluginFiles<T extends { path: string; size?: number }>(
   return { files, skipped };
 }
 
-export function pluginBytes(path: string, bytes: Buffer, notes: string[]) {
-  if (!path.endsWith(".json")) return bytes;
+export function pluginBytes(
+  path: string,
+  bytes: Buffer,
+  notes: string[],
+  declared = new Set<string>(),
+) {
+  if (!declared.has(path) && !path.endsWith(".json")) return bytes;
   let changed = false;
   try {
     const value = JSON.parse(bytes.toString());
+    if (category(path) === 0)
+      for (const ref of paths(value?.mcpServers)) declared.add(ref);
     function redact(object: unknown, inside: boolean) {
       if (!object || typeof object !== "object") return;
       for (const [key, v] of Object.entries(object)) {
         if (
+          inside &&
+          ((key === "url" && typeof v === "string") ||
+            (key === "args" && Array.isArray(v)))
+        ) {
+          const clean = typeof v === "string" ? safeMcpUrl(v) : safeMcpArgs(v);
+          if (JSON.stringify(clean) !== JSON.stringify(v)) {
+            Object.assign(object, { [key]: clean });
+            changed = true;
+          }
+        } else if (
           inside &&
           (key === "env" || key === "headers") &&
           v &&
@@ -102,13 +130,17 @@ export function pluginBytes(path: string, bytes: Buffer, notes: string[]) {
         } else redact(v, inside || key === "mcpServers");
       }
     }
-    redact(value, category(path) === 2);
+    redact(value, declared.has(path) || category(path) === 2);
     if (changed) {
       notes.push(path + ": Removed env or header values.");
       return Buffer.from(JSON.stringify(value));
     }
   } catch {
-    if ([0, 2].includes(category(path)) || bytes.includes('"mcpServers"')) {
+    if (
+      declared.has(path) ||
+      [0, 2].includes(category(path)) ||
+      bytes.includes('"mcpServers"')
+    ) {
       notes.push(path + ": Invalid JSON omitted.");
       return;
     }

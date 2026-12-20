@@ -7,7 +7,15 @@ import {
 import { stackMembers } from "./stacks.js";
 import { stackPluginFile } from "./db/schema.js";
 import { downloadCredential } from "./uploads.js";
-import { blobStore, resolveText } from "./blob-store.js";
+import {
+  blobStore,
+  resolveText,
+  prepareUploads,
+  sweepUploads,
+  verifyUploads,
+  consumeUploads,
+  receiveUpload,
+} from "./blob-store.js";
 import { limitMessage, fileLimits } from "../shared/file-limits.js";
 import {
   billingEnabled,
@@ -200,7 +208,7 @@ export function createApp(
   );
   app.use("/api/*", (c, next) => {
     if (c.req.path === "/api/imports/zip")
-      return limitBody(400 * 1048576)(c, next);
+      return limitBody(25 * 1048576)(c, next);
     if (c.req.path.startsWith("/api/uploads/")) return next();
     return (/^\/api\/auth(?:\/|$)/.test(c.req.path) ? smallBody : largeBody)(
       c,
@@ -1540,6 +1548,7 @@ export function createApp(
     });
   for (const route of [
     "/api/imports/github*",
+    "/api/imports/zip",
     "/api/imports/stack/:token",
     "/api/stacks/:name/update-from-origin*",
   ])
@@ -1764,18 +1773,14 @@ export function createApp(
   );
   app.post("/api/blobs/prepare", async (c) => {
     const refs = await body(c, z.array(api.blobRef).max(fileLimits.files));
-    const store = blobStore(db, c.get("access").userId);
-    const stored = await store.has(refs.map((f) => f.hash));
+    await db.transaction(sweepUploads);
+    await verifyUploads(
+      db,
+      c.get("access"),
+      refs.map((f) => f.hash),
+    );
     return c.json(
-      await Promise.all(
-        refs.map(async ({ hash, size }) => {
-          if (size > store.limits.attachment)
-            throw new SkillError(413, limitMessage("attachment", store.limits));
-          return stored.get(hash) === size
-            ? { hash, stored: true }
-            : { hash, target: await store.upload(hash, size) };
-        }),
-      ),
+      await db.transaction((tx) => prepareUploads(tx, c.get("access"), refs)),
     );
   });
   app.put("/api/blobs/:hash", async (c) => {
@@ -1787,9 +1792,9 @@ export function createApp(
     const limits = blobStore(db).limits;
     if (Number(c.req.header("Content-Length")) > limits.attachment)
       throw new SkillError(413, limitMessage("attachment", limits));
-    await blobStore(db).put(
-      c.req.param("hash"),
-      Buffer.from(await c.req.arrayBuffer()),
+    const bytes = Buffer.from(await c.req.arrayBuffer());
+    await db.transaction((tx) =>
+      receiveUpload(tx, c.get("access"), c.req.param("hash"), bytes),
     );
     return c.body(null, 204);
   });
@@ -1822,16 +1827,28 @@ export function createApp(
       ...input.files.filter((f) => "hash" in f),
       ...(input.attachments ?? []),
     ];
-    if (env.S3_ENDPOINT && refs.length)
-      await blobStore(db, c.get("access").userId).has(refs.map((f) => f.hash));
-    const files = await resolveText(db, input.files);
-    const { notes } = importedMetadata(files, name);
-    const saved = await saveSkill(db, c.get("access"), name, {
-      kind: "files",
-      ...input,
-      files,
+    await verifyUploads(
+      db,
+      c.get("access"),
+      refs.map((f) => f.hash),
+    );
+    return db.transaction(async (tx) => {
+      const a = c.get("access");
+      const files = await resolveText(tx, input.files, a);
+      const { notes } = importedMetadata(files, name);
+      const saved = await saveSkill(tx, c.get("access"), name, {
+        kind: "files",
+        ...input,
+        manifest: true,
+        files,
+      });
+      await consumeUploads(
+        tx,
+        a,
+        refs.map((f) => f.hash),
+      );
+      return c.json({ ...api.summary.parse(saved), notes });
     });
-    return c.json({ ...api.summary.parse(saved), notes });
   });
   app.put("/api/skills/:name", async (c) =>
     streamedJson(

@@ -1,9 +1,10 @@
-import { unzipSync } from "fflate";
+import { unzipSync, Unzip, UnzipInflate } from "fflate";
 import { selectPluginFiles, pluginBytes } from "./plugin-files.js";
 import { rawAttachment, storageLimits } from "./blob-store.js";
 import { fileText, megabyte } from "../shared/file-limits.js";
 import { omitCopies } from "../shared/repo-shape.js";
 import { pluginNeedsFile } from "../shared/import-needs.js";
+import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { Parser } from "tar";
@@ -92,14 +93,19 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     await pipeline(compressed(), createWriteStream(archive));
     let sha = "";
     const entries: Entry[] = [];
+    let unpacked = 0,
+      held = 0;
     async function scan(wanted?: Set<Entry>) {
       const parser = new Parser({ strict: true });
-      let index = 0;
+      let index = 0,
+        count = 0;
       let target: Entry | undefined;
       let offset = 0;
       function drain() {
         for (let event = parser.next(); event; event = parser.next()) {
           if (event.type === "entry") {
+            if (++count > 50000)
+              throw new SkillError(413, "Use at most 50000 archive entries.");
             const e = event.entry;
             const comment = e.globalExtended?.comment;
             if (comment && /^[a-f0-9]{40}$/.test(comment)) sha ||= comment;
@@ -123,6 +129,12 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
                 : /(?:^|\/)(?:marketplace|plugin)\.json$/.test(path) &&
                   e.size <= storageLimits.text
             ) {
+              if (entry.data.length === e.size) continue;
+              if ((held += e.size) > storageLimits.total * 2)
+                throw new SkillError(
+                  413,
+                  "Selected import files are too large.",
+                );
               target = entry;
               target.data = Buffer.alloc(e.size);
               offset = 0;
@@ -136,15 +148,25 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       await pipeline(
         createReadStream(archive),
         createGunzip(),
-        async (stream) => {
-          for await (const chunk of stream) {
-            parser.push(chunk);
-            drain();
-          }
-          parser.end();
-          drain();
-        },
+        new Writable({
+          write(chunk: Buffer, _encoding, callback) {
+            try {
+              if ((unpacked += chunk.length) > 1024 * megabyte)
+                throw new SkillError(
+                  413,
+                  "Unpacked repo archive is too large.",
+                );
+              parser.push(chunk);
+              drain();
+              callback();
+            } catch (error) {
+              callback(error as Error);
+            }
+          },
+        }),
       );
+      parser.end();
+      drain();
     }
     await scan();
     if (!sha) throw new SkillError(400, "Missing repo commit.");
@@ -297,9 +319,10 @@ async function parseEntries(
         order.get(join(b.folder, "SKILL.md"))!,
     );
   }
+  const declared = new Set<string>();
   return {
     pluginFiles: carry.files.flatMap(({ path, entry }) => {
-      const bytes = pluginBytes(path, entry.data, carry.skipped);
+      const bytes = pluginBytes(path, entry.data, carry.skipped, declared);
       return bytes ? [{ path, bytes }] : [];
     }),
     pluginNotes: carry.skipped,
@@ -319,33 +342,63 @@ async function parseEntries(
 export function zipArchive(bytes: Uint8Array, name: string) {
   let count = 0,
     total = 0;
-  let files: Record<string, Uint8Array>;
+  const files = new Map<string, Buffer>();
+  const declared = new Map<string, number>();
   try {
-    files = unzipSync(bytes, {
+    unzipSync(bytes, {
       filter(entry) {
         if (
           ++count > 10000 ||
-          (total +=
-            entry.compression === 0
-              ? Math.max(entry.size, entry.originalSize)
-              : entry.originalSize) >
-            400 * megabyte
+          (total += Math.max(
+            entry.originalSize,
+            entry.compression === 0 ? entry.size : 0,
+          )) >
+            2 * storageLimits.total
         )
           throw new SkillError(413, "Archive is too large.");
-        if (entry.name.endsWith("/")) return false;
+        const path = entry.name.replace(/\/$/, "");
         if (
           entry.name.includes("\\") ||
-          entry.name.split("/").some((p) => !p || p === "." || p === "..")
+          path.split("/").some((p) => !p || p === "." || p === "..") ||
+          declared.has(entry.name)
         )
           throw new SkillError(400, "Invalid archive path.");
-        return true;
+        declared.set(entry.name, entry.originalSize);
+        return false;
       },
     });
+    const unzip = new Unzip((entry) => {
+      const size = declared.get(entry.name);
+      if (size === undefined) throw new SkillError(400, "Invalid zip archive.");
+      declared.delete(entry.name);
+      const data = Buffer.alloc(size);
+      let offset = 0;
+      entry.ondata = (error, chunk, final) => {
+        if (error) throw error;
+        if (offset + chunk.length > size)
+          throw new SkillError(400, "Invalid archive size.");
+        data.set(chunk, offset);
+        offset += chunk.length;
+        if (final) {
+          if (offset !== size)
+            throw new SkillError(400, "Invalid archive size.");
+          if (!entry.name.endsWith("/")) files.set(entry.name, data);
+        }
+      };
+      entry.start();
+    });
+    unzip.register(UnzipInflate);
+    for (let offset = 0; offset < bytes.length; offset += 4096)
+      unzip.push(
+        bytes.subarray(offset, offset + 4096),
+        offset + 4096 >= bytes.length,
+      );
+    if (declared.size) throw new SkillError(400, "Invalid zip archive.");
   } catch (error) {
     if (error instanceof SkillError) throw error;
     throw new SkillError(400, "Invalid zip archive.");
   }
-  const entries = Object.entries(files).map(([path, data]) => ({
+  const entries = Array.from(files).map(([path, data]) => ({
     path,
     data: Buffer.from(data.buffer, data.byteOffset, data.byteLength),
     size: data.length,

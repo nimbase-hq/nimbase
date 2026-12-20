@@ -2,6 +2,7 @@ import {
   megabyte,
   limitMessage,
   fileText,
+  environmentFile,
   fileLimits,
 } from "../../shared/file-limits";
 import {
@@ -45,6 +46,7 @@ export async function readArchive(
       const parts = entry.name.split("/");
       if (
         entry.name.endsWith("/") ||
+        environmentFile(entry.name) ||
         parts.includes(".git") ||
         parts.includes("__MACOSX") ||
         parts.at(-1)?.startsWith("._") ||

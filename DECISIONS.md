@@ -27,7 +27,7 @@ Where the product and the infrastructure stand.
 - A plugin link imports its declared skills, or every skill in the plugin when its declared folders hold none. A marketplace link lets you pick one plugin.
 - A repo with a skill at its root and more in nested folders imports all of them. When a repo ships the same skill in several folders, one copy is imported.
 - File imports repair a missing or invalid name, description or front matter and say what changed. Agent and web edits keep every front matter key.
-- An imported plugin's MCP servers become the needs of its skills that list none. Their `env` and `headers` are never copied, and carried MCP config has those values blanked. Connected repos are left as they are.
+- An imported plugin's MCP servers become the needs of its skills that list none. Carried MCP config blanks environment and header values, URL credentials and sensitive arguments. Plugin imports omit credential files. Connected repos are left as they are.
 - A stack imported from GitHub remembers its source and version.
 - A stack downloads as a plugin. One that came from a plugin keeps its layout, with the current skills in place. One built in Nimbase gets an Agent Plugins manifest and a Claude Code manifest, plus MCP config for needs met by a remote server.
 - The stack page says what a stack carries and that hooks run commands on the person's computer.
@@ -92,6 +92,7 @@ Where the product and the infrastructure stand.
 - By default sync shows what will change and waits for Enter. It merges independent edits and leaves conflicting folders untouched. Local edits stay unpublished.
 - Auto-sync adds a session-start hook that runs sync --quiet without prompting or printing on success. Auto-sync --off removes it.
 - A coding agent is told when the laptop is behind and offers to sync their skill files and mentions automatic updates.
+- Import and publish skip environment files. Against older servers they skip binary files too.
 - Publish sends a local skill up as a new version. It merges team changes first and stops on conflicts unless forced.
 - Deleting a local folder and syncing takes the team's copy.
 - The CLI signs in through the browser like an agent, and shows in the list of connected agents.
@@ -128,6 +129,7 @@ Where the product and the infrastructure stand.
 - Undo and restore bring an earlier version back as a new version.
 - A version holds at most 500 files and 25 MB. A text file is at most 1 MB and a binary file 3 MB.
 - With a bucket, a binary file can be 50 MB and a version 250 MB.
+- A file reference must belong to the workspace or to the caller’s pending uploads. Pending uploads expire after 24 hours and can total twice the version limit per person.
 - Files move one at a time, so a large skill fits under the hosting request limit.
 
 ## Evals

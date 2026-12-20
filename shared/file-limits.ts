@@ -13,6 +13,9 @@ export const fileLimits = {
   attachment: 3 * megabyte,
   total: 25 * megabyte,
 };
+export function environmentFile(path: string) {
+  return /(?:^|\/)\.env(?:\.|$)/i.test(path);
+}
 export function fileText(bytes: Uint8Array) {
   if (bytes.length > fileLimits.text || bytes.includes(0)) return;
   try {

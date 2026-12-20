@@ -54,6 +54,9 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       ).toBe(201);
     const bytes = Buffer.from([0, 127, 255]);
     const hash = createHash("sha256").update(bytes).digest("hex");
+    await owner.request("blobs/prepare", "POST", [
+      { hash, size: bytes.length },
+    ]);
     expect(
       (
         await app.request("/api/blobs/" + hash, {

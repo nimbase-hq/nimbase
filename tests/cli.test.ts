@@ -26,11 +26,14 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     links = join(home, ".claude", "skills");
   const output: string[] = [];
   const enter = vi.fn(async () => {});
-  let reports = 0;
+  let reports = 0,
+    legacyServer = false;
   let cookie = owner.cookie,
     unsafe = false;
   const send: typeof fetch = async (input, init) => {
     const req = new Request(input, init);
+    if (legacyServer && new URL(req.url).pathname.startsWith("/api/blobs/"))
+      return new Response("Not found", { status: 404 });
     if (new URL(req.url).pathname === "/api/sync" && req.method === "PUT") {
       reports++;
       throw new Error("offline");
@@ -216,12 +219,29 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       "---\nname: native\ndescription: Guide\n---\nFirst",
     );
     await fs.writeFile(join(folder, ".notes"), "notes");
+    await fs.writeFile(join(folder, ".env.test"), "private");
+    const legacy = join(root, "legacy");
+    await fs.mkdir(legacy);
+    await fs.writeFile(
+      join(legacy, "SKILL.md"),
+      "---\nname: legacy\ndescription: Guide\n---\nFirst",
+    );
+    await fs.writeFile(join(legacy, "icon"), Buffer.from([0]));
+    legacyServer = true;
+    expect(await command(["publish", "legacy"])).toBe(0);
+    expect(output).toContain(
+      "Server does not support binary files yet. Skipped them.",
+    );
+    legacyServer = false;
     const binary = Buffer.from([0, 255, 128, 13, 10]);
     await fs.writeFile(join(folder, "image"), binary);
     for (let i = 0; i < 5; i++)
       await fs.writeFile(join(folder, "text-" + i), String(i).repeat(1048576));
     const beforePublish = reports;
     expect(await command(["publish", "native"])).toBe(0);
+    expect(
+      output.filter((s) => s === "Skipped environment files."),
+    ).toHaveLength(1);
     expect(reports).toBe(beforePublish + 1);
     expect(
       JSON.parse(
@@ -241,6 +261,12 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await command(["sync"])).toBe(0);
     expect(output).toContain("Skipped changed folder native.");
     expect(await fs.readFile(join(folder, "during-sync"), "utf8")).toBe("keep");
+    expect(await command(["sync", "--yes"])).toBe(0);
+    expect(output).toContain("Skipped changed folder native.");
+    expect(await fs.readFile(join(folder, ".env.test"), "utf8")).toBe(
+      "private",
+    );
+    await fs.rm(join(folder, ".env.test"));
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(await fs.readFile(join(folder, "SKILL.md"), "utf8")).toContain(
       "Second",

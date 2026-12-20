@@ -21,16 +21,28 @@ async function exercise(endpoint: string, real = false) {
   })!;
   const bytes = new Uint8Array([0, 1, 2, 3]);
   const hash = createHash("sha256").update(bytes).digest("hex");
-  const target = await store.upload("fern", hash);
+  const target = await store.upload("fern", hash, bytes.length);
   expect(new URL(target.url).pathname).toMatch(
     new RegExp("/uploads/fern/" + hash + "$"),
   );
   expect(new URL(target.url).searchParams.get("X-Amz-Expires")).toBe("900");
+  expect(
+    (
+      await fetch(target.url, {
+        method: "PUT",
+        headers: { ...target.headers, "Content-Length": "1" },
+        body: new Uint8Array([7]),
+      })
+    ).ok,
+  ).toBe(false);
   const send = async (body: Uint8Array) =>
     expect(
       (await fetch(target.url, { ...target, body: new Uint8Array(body) })).ok,
     ).toBe(true);
-  await send(new Uint8Array([7]));
+  expect(
+    new URL(target.url).searchParams.get("X-Amz-SignedHeaders")?.split(";"),
+  ).toContain("content-length");
+  await send(new Uint8Array([7, 7, 7, 7]));
   await expect(store.promote("fern", hash, fileLimits)).rejects.toThrow(
     "hash mismatch",
   );

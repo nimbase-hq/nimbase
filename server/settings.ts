@@ -2,6 +2,7 @@ import { syncSeats, cancelWorkspaceBilling } from "./billing.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   blob,
+  pendingUpload,
   skillVersionFile,
   skillVersion,
   skill,
@@ -54,6 +55,7 @@ export async function discardUnused(tx: Db, files: { hash: string }[]) {
           blob.hash,
           files.slice(i, i + 1000).map((f) => f.hash),
         ),
+        sql`not exists(select 1 from ${pendingUpload} where ${pendingUpload.hash}=${blob.hash} and ${pendingUpload.verified})`,
         sql`not exists(select 1 from ${stackPluginFile} where ${stackPluginFile.blobHash}=${blob.hash})`,
         sql`not exists(select 1 from ${skillVersionFile} where ${skillVersionFile.blobHash}=${blob.hash})`,
       ),

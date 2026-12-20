@@ -627,3 +627,20 @@ export const pendingShare = pgTable(
     check("one_resource", sql`num_nonnulls(${t.skillId}, ${t.stackId}) = 1`),
   ],
 );
+
+export const pendingUpload = pgTable(
+  "pending_upload",
+  {
+    userId: text("user_id").notNull(),
+    workspaceId: text("workspace_id").notNull(),
+    hash: text().notNull(),
+    size: integer().notNull(),
+    verified: boolean().notNull().default(false),
+    disposable: boolean().notNull(),
+    createdAt: created(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.workspaceId, t.hash] }),
+    index().on(t.createdAt),
+  ],
+);

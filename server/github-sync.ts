@@ -293,11 +293,13 @@ export async function syncRepo(
             row.folder?.startsWith("./") ? "" : (row.folder ?? ""),
           );
           const files = [];
+          const declared = new Set<string>();
           for (const { path, entry } of selected.files) {
             const bytes = pluginBytes(
               path,
               await client.blob(full, entry.sha, token),
               selected.skipped,
+              declared,
             );
             if (bytes) files.push({ path, bytes });
           }

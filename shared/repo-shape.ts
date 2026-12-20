@@ -1,7 +1,41 @@
 export const skillDocument = (path: string) =>
   path.split("/").at(-1) === "SKILL.md" &&
   !path.split("/").some((s) => s === "node_modules" || s === ".git");
-function paths(value: unknown): string[] {
+const sensitive = /key|token|secret|auth|password/i;
+export function safeMcpUrl(value: string) {
+  try {
+    const url = new URL(value);
+    let changed = !!(url.username || url.password);
+    url.username = url.password = "";
+    for (const name of [...url.searchParams.keys()])
+      if (sensitive.test(name)) {
+        url.searchParams.set(name, "");
+        changed = true;
+      }
+    return changed ? url.href : value;
+  } catch {
+    return "";
+  }
+}
+export function safeMcpArgs(args: unknown[]) {
+  const sensitiveFlag = (arg: unknown) =>
+    typeof arg === "string" &&
+    arg.startsWith("-") &&
+    sensitive.test(arg.split("=")[0]);
+  return args.map((arg, i) => {
+    const previous = args[i - 1];
+    if (
+      typeof previous === "string" &&
+      !previous.includes("=") &&
+      sensitiveFlag(previous)
+    )
+      return "";
+    if (typeof arg === "string" && arg.includes("=") && sensitiveFlag(arg))
+      return arg.split("=")[0] + "=";
+    return arg;
+  });
+}
+export function paths(value: unknown): string[] {
   return (Array.isArray(value) ? value : [value])
     .filter(
       (p): p is string =>
@@ -120,8 +154,10 @@ export async function repoShape<T extends { path: string }>(
           const entry = files.get(join(folder, path));
           if (!entry) return;
           try {
-            return JSON.parse(new TextDecoder().decode(await read(entry)))
-              ?.mcpServers;
+            const value = JSON.parse(
+              new TextDecoder().decode(await read(entry)),
+            );
+            return value?.mcpServers ?? value;
           } catch {
             return;
           }
@@ -132,7 +168,7 @@ export async function repoShape<T extends { path: string }>(
         const sources = [
           await servers(".mcp.json"),
           await servers("mcp.json"),
-          path?.endsWith(".json") ? await servers(path) : declared,
+          path ? await servers(path) : declared,
         ];
         const needs = new Map<string, { name: string; mcp: string }>();
         for (const source of sources) {
@@ -155,7 +191,9 @@ export async function repoShape<T extends { path: string }>(
               "args" in server && Array.isArray(server.args)
                 ? server.args.filter((arg) => typeof arg === "string")
                 : [];
-            const mcp = url || (command && [command, ...args].join(" "));
+            const mcp =
+              (url && safeMcpUrl(url)) ||
+              (command && [command, ...safeMcpArgs(args)].join(" "));
             if (mcp)
               needs.set(name.toLowerCase(), { name, mcp: mcp.slice(0, 300) });
             if (needs.size === 20) return [...needs.values()];

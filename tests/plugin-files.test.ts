@@ -1,14 +1,15 @@
+import { publicArchive, zipArchive } from "../server/public-import.js";
 import { expect, test } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { unzipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8 } from "fflate";
 import { eq } from "drizzle-orm";
 import { app, auth, db, person } from "./app.js";
 import { gzipTar } from "./tar.js";
 import { readArchive } from "../web/lib/skill-archive.js";
 import { createApp } from "../server/app.js";
-import { blob } from "../server/db/schema.js";
+import { blob, rateLimit } from "../server/db/schema.js";
 import { digest, storageLimits } from "../server/blob-store.js";
-import { selectPluginFiles } from "../server/plugin-files.js";
+import { pluginBytes, selectPluginFiles } from "../server/plugin-files.js";
 import manifestSchema from "./schemas/plugin.schema.json";
 import mcpSchema from "./schemas/mcp.schema.json";
 
@@ -46,6 +47,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
             }),
           ],
           ["root/.env", "secret"],
+          ["root/deploy.pem", "credential"],
           ["root/hooks/hooks.json", "{}"],
           ["root/" + (revision === 1 ? "bin/data" : "bin/new"), "binary\0one"],
           [
@@ -214,4 +216,85 @@ test("plugin file limits keep higher priority files and break ties by path", () 
   expect(full.files).toHaveLength(
     Math.floor(storageLimits.total / storageLimits.attachment),
   );
+});
+
+test("a manifest can point to a bare server map without a JSON extension", () => {
+  const declared = new Set<string>();
+  pluginBytes(
+    "plugin.json",
+    Buffer.from('{"mcpServers":"./configs/connect"}'),
+    [],
+    declared,
+  );
+  const source = {
+    remote: {
+      env: { TOKEN: "private" },
+      headers: { Bearer: "private" },
+      url: "https://fern:private@remote.example/path?apiKey=private&view=list",
+      args: ["--token", "private", "--auth-header=private", "run"],
+    },
+  };
+  expect(
+    JSON.parse(
+      pluginBytes(
+        "configs/connect",
+        Buffer.from(JSON.stringify(source)),
+        [],
+        declared,
+      )!.toString(),
+    ),
+  ).toEqual({
+    remote: {
+      env: { TOKEN: "" },
+      headers: { Bearer: "" },
+      url: "https://remote.example/path?apiKey=&view=list",
+      args: ["--token", "", "--auth-header=", "run"],
+    },
+  });
+});
+
+test("archive selections share one request budget across skills", async () => {
+  const content = "---\nname: leaf\ndescription: Leaves\n---\nRead.";
+  const paths = ["a", "b", "c"].map(
+    (folder) => ["root/" + folder + "/SKILL.md", content] as [string, string],
+  );
+  const original = storageLimits.total;
+  try {
+    storageLimits.total = Buffer.byteLength(content);
+    const tar = gzipTar([
+      ["pax", "52 comment=" + "a".repeat(40) + "\n", "g"],
+      ...paths,
+    ]);
+    await expect(
+      publicArchive("fern/kit", async () => new Response(tar)),
+    ).rejects.toThrow("Selected import files are too large.");
+    const zip = zipSync(
+      Object.fromEntries(
+        paths.map(([path, data]) => [path, Buffer.from(data)]),
+      ),
+    );
+    expect(() => zipArchive(zip, "kit")).toThrow("Archive is too large.");
+  } finally {
+    storageLimits.total = original;
+  }
+});
+
+test("zip imports share the GitHub import rate limit and cap the request body", async () => {
+  const owner = await person("Linden", "linden@brook.example");
+  await owner.request("workspaces", "POST", { name: "Glen" });
+  const request = (headers: Record<string, string>) =>
+    app.request("/api/imports/zip", {
+      method: "POST",
+      headers: { cookie: owner.cookie, ...headers },
+      body: new FormData(),
+    });
+  expect(
+    (await request({ "content-length": String(25 * 1048576 + 1) })).status,
+  ).toBe(413);
+  await db.client.insert(rateLimit).values({
+    key: "github-import:" + owner.userId,
+    count: 10,
+    lastRequest: Date.now(),
+  });
+  expect((await request({})).status).toBe(429);
 });

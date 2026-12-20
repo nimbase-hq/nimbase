@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { test, expect } from "vitest";
-import { blob } from "../server/db/schema.js";
+import { blob, pendingUpload } from "../server/db/schema.js";
 import { app, person, connector, db } from "./app.js";
 
 test("versions, links and workspace copies retain attachment bytes until their last reference is removed", async () => {
@@ -28,6 +28,7 @@ test("versions, links and workspace copies retain attachment bytes until their l
   expect(await (await save()).json()).toMatchObject({
     message: "Prepare and upload missing attachments before saving.",
   });
+  await owner.request("blobs/prepare", "POST", [{ hash, size: bytes.length }]);
   expect(
     (
       await app.request("/api/blobs/" + hash, {
@@ -38,6 +39,18 @@ test("versions, links and workspace copies retain attachment bytes until their l
     ).status,
   ).toBe(204);
   expect((await save()).status).toBe(200);
+  expect(
+    await (await visitor.request("blobs/prepare", "POST", [ref])).json(),
+  ).toMatchObject([{ hash, target: { method: "PUT" } }]);
+  expect(
+    (
+      await visitor.request("skills/sketch/files", "PUT", {
+        files,
+        attachments: [ref],
+        message: "Add icon",
+      })
+    ).status,
+  ).toBe(400);
   await owner.request("stacks", "POST", {
     name: "kit",
     description: "Sketch kit",
@@ -121,4 +134,66 @@ test("versions, links and workspace copies retain attachment bytes until their l
       .from(blob)
       .where(eq(blob.hash, hash)),
   ).toEqual([]);
+});
+
+test("pending bytes expire, count against the owner's quota and cannot authorize a text reference before upload", async () => {
+  const owner = await person("Reed", "reed@brook.example");
+  await owner.request("workspaces", "POST", { name: "Brook" });
+  const content = "---\nname: reed\ndescription: Guide\n---\nRead.";
+  const hash = createHash("sha256").update(content).digest("hex");
+  const ref = { path: "SKILL.md", hash, size: Buffer.byteLength(content) };
+  const prepare = (refs: { hash: string; size: number }[]) =>
+    owner.request("blobs/prepare", "POST", refs);
+  expect(
+    (
+      await prepare(
+        Array.from({ length: 17 }, (_, i) => ({
+          hash: i.toString(16).padStart(64, "0"),
+          size: 3 * 1048576,
+        })),
+      )
+    ).status,
+  ).toBe(413);
+  expect((await prepare([ref])).status).toBe(200);
+  expect(
+    (
+      await app.request("/api/blobs/" + hash, {
+        method: "PUT",
+        headers: { cookie: owner.cookie },
+        body: content,
+      })
+    ).status,
+  ).toBe(204);
+  const other = await person("Ash", "ash@woods.example");
+  await other.request("workspaces", "POST", { name: "Woods" });
+  expect(
+    await (await other.request("blobs/prepare", "POST", [ref])).json(),
+  ).toMatchObject([{ target: { method: "PUT" } }]);
+  expect(
+    (
+      await other.request("skills/reed/files", "PUT", {
+        files: [ref],
+        message: "Save",
+      })
+    ).status,
+  ).toBe(400);
+  await db.client
+    .update(pendingUpload)
+    .set({ createdAt: new Date(0) })
+    .where(eq(pendingUpload.hash, hash));
+  expect((await prepare([])).status).toBe(200);
+  expect(
+    await db.client.select().from(blob).where(eq(blob.hash, hash)),
+  ).toEqual([]);
+  expect(
+    (
+      await owner.request("skills/reed/files", "PUT", {
+        files: [
+          { path: "SKILL.md", content },
+          { path: "config/.env.local", content: "private" },
+        ],
+        message: "Save",
+      })
+    ).status,
+  ).toBe(400);
 });

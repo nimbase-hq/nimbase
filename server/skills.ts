@@ -1,5 +1,5 @@
 import { blobStore, storageLimits } from "./blob-store.js";
-import { limitMessage } from "../shared/file-limits.js";
+import { environmentFile, limitMessage } from "../shared/file-limits.js";
 import { codexNeeds, needsPath, renderNeeds } from "../shared/import-needs.js";
 export { needsPath, needsPaths, renderNeeds } from "../shared/import-needs.js";
 import { randomBytes, createHash } from "node:crypto";
@@ -250,6 +250,8 @@ export function validate(
         400,
         "Use distinct relative file paths without dot segments.",
       );
+    if (environmentFile(path))
+      throw new SkillError(400, "Environment files are not allowed.");
     paths.add(path);
     if (
       [path, content].some(
@@ -510,6 +512,7 @@ type Save =
   | { kind: "update"; input: z.infer<typeof api.updateSkill> }
   | {
       kind: "files";
+      manifest?: true;
       attachments?: api.Attachment[];
       files: File[];
       message: string;
@@ -544,7 +547,10 @@ export async function saveSkill(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
-    const store = blobStore(tx);
+    const store = blobStore(
+      tx,
+      change.kind === "files" && change.manifest ? a : undefined,
+    );
     const policy = origin
       ? permissionPolicy(a, skill, false)
       : await access(tx, a);

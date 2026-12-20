@@ -1,11 +1,17 @@
 import { env } from "./env.js";
 import { bucket } from "./s3.js";
 import { createHash } from "node:crypto";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql, lt } from "drizzle-orm";
 import { limitMessage, fileLimits, fileText } from "../shared/file-limits.js";
 import type { Attachment } from "../shared/skills.js";
-import { blob } from "./db/schema.js";
-import { SkillError, type Db } from "./skills.js";
+import {
+  blob,
+  pendingUpload,
+  skillVersionFile,
+  stackPluginFile,
+  user as users,
+} from "./db/schema.js";
+import { SkillError, type Db, type Access } from "./skills.js";
 
 export function digest(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -28,7 +34,196 @@ interface BlobStore {
   stream(hash: string): Promise<Response>;
   download(hash: string, filename: string): Promise<Response>;
 }
-export function blobStore(db: Db, user?: string): BlobStore {
+function lockBlob(db: Db, hash: string) {
+  return db.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${hash},0))`,
+  );
+}
+function visibleBlob(caller: Access) {
+  return sql`(
+    exists(select 1 from skill_version_file f
+      join skill_version v on v.id=f.version_id
+      join skill s on s.id=v.skill_id
+      where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})
+    or exists(select 1 from stack_plugin_file f join stack s on s.id=f.stack_id
+      where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})
+    or exists(select 1 from pending_upload p where p.hash=${blob.hash}
+      and p.user_id=${caller.userId} and p.workspace_id=${caller.workspaceId}
+      and p.verified and p.created_at > now() - interval '24 hours')
+  )`;
+}
+function owner(a: Access) {
+  return and(
+    eq(pendingUpload.userId, a.userId),
+    eq(pendingUpload.workspaceId, a.workspaceId),
+  );
+}
+export function consumeUploads(db: Db, a: Access, hashes: string[]) {
+  return db
+    .delete(pendingUpload)
+    .where(and(owner(a), inArray(pendingUpload.hash, hashes)));
+}
+export async function sweepUploads(db: Db) {
+  const stale = await db
+    .select()
+    .from(pendingUpload)
+    .where(lt(pendingUpload.createdAt, new Date(Date.now() - 86400000)))
+    .limit(32)
+    .for("update", { skipLocked: true });
+  for (const row of stale) {
+    await lockBlob(db, row.hash);
+    await consumeUploads(db, row, [row.hash]);
+    const remaining = await db
+      .select()
+      .from(pendingUpload)
+      .where(eq(pendingUpload.hash, row.hash));
+    if (!remaining.some((r) => r.userId === row.userId))
+      await attachmentBucket?.removeTemporary(row.userId, row.hash);
+    if (row.disposable && !remaining.length) {
+      const deleted = await db
+        .delete(blob)
+        .where(
+          and(
+            eq(blob.hash, row.hash),
+            sql`not exists(select 1 from ${skillVersionFile} where blob_hash=${blob.hash})`,
+            sql`not exists(select 1 from ${stackPluginFile} where blob_hash=${blob.hash})`,
+          ),
+        )
+        .returning({ storage: blob.storage });
+      if (deleted[0]?.storage === "s3")
+        await attachmentBucket?.removeBlob(row.hash);
+    }
+  }
+}
+export async function prepareUploads(
+  db: Db,
+  a: Access,
+  refs: { hash: string; size: number }[],
+) {
+  await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.id, a.userId))
+    .for("update");
+  const store = blobStore(db, a);
+  const stored = await store.has(refs.map((f) => f.hash));
+  const results = [];
+  for (const { hash, size } of refs) {
+    if (size > store.limits.attachment)
+      throw new SkillError(413, limitMessage("attachment", store.limits));
+    if (stored.get(hash) === size) {
+      results.push({ hash, stored: true });
+      continue;
+    }
+    const [existing] = await db
+      .select({ hash: blob.hash })
+      .from(blob)
+      .where(eq(blob.hash, hash));
+    const [prior] = await db
+      .select()
+      .from(pendingUpload)
+      .where(eq(pendingUpload.hash, hash));
+    await db
+      .insert(pendingUpload)
+      .values({ ...a, hash, size, disposable: prior?.disposable ?? !existing })
+      .onConflictDoUpdate({
+        target: [
+          pendingUpload.userId,
+          pendingUpload.workspaceId,
+          pendingUpload.hash,
+        ],
+        set: { size, verified: false, createdAt: new Date() },
+      });
+    results.push({ hash, target: await store.upload(hash, size) });
+  }
+  const [quota] = await db
+    .select({ bytes: sql<number>`sum(${pendingUpload.size})` })
+    .from(pendingUpload)
+    .where(eq(pendingUpload.userId, a.userId));
+  if (Number(quota.bytes) > 2 * store.limits.total)
+    throw new SkillError(413, "Pending upload limit reached.");
+  return results;
+}
+export async function receiveUpload(
+  db: Db,
+  a: Access,
+  hash: string,
+  bytes: Buffer,
+) {
+  const rows = await db
+    .update(pendingUpload)
+    .set({ verified: true })
+    .where(
+      and(
+        owner(a),
+        eq(pendingUpload.hash, hash),
+        eq(pendingUpload.size, bytes.length),
+        sql`created_at > now() - interval '24 hours'`,
+      ),
+    )
+    .returning();
+  if (!rows.length) throw new SkillError(400, "Prepare the upload first.");
+  await blobStore(db).put(hash, bytes);
+}
+export async function verifyUploads(
+  database: Db,
+  caller: Access,
+  hashes: string[],
+) {
+  const bucket = attachmentBucket;
+  if (!bucket || !hashes.length) return;
+  const pending = await database
+    .select({ hash: pendingUpload.hash })
+    .from(pendingUpload)
+    .where(
+      and(
+        owner(caller),
+        inArray(pendingUpload.hash, hashes),
+        eq(pendingUpload.verified, false),
+      ),
+    );
+  for (const { hash } of pending)
+    await database.transaction(async (db) => {
+      const [pending] = await db
+        .select()
+        .from(pendingUpload)
+        .where(
+          and(
+            owner(caller),
+            eq(pendingUpload.hash, hash),
+            eq(pendingUpload.verified, false),
+            sql`created_at > now() - interval '24 hours'`,
+          ),
+        )
+        .for("update");
+      if (!pending) return;
+      await lockBlob(db, hash);
+      const promoted = await bucket.promote(
+        caller.userId,
+        hash,
+        storageLimits,
+        pending.size,
+      );
+      if (!promoted) return;
+      const { size, text } = promoted;
+      await db
+        .insert(blob)
+        .values({
+          hash,
+          size,
+          binary: text === undefined,
+          storage: text === undefined ? "s3" : "db",
+          content: text ?? "",
+        })
+        .onConflictDoNothing();
+      await db
+        .update(pendingUpload)
+        .set({ verified: true })
+        .where(and(owner(caller), eq(pendingUpload.hash, hash)));
+      await promoted.remove();
+    });
+}
+export function blobStore(db: Db, caller?: Access): BlobStore {
   return {
     limits: storageLimits,
     async put(hash: string, bytes: Buffer) {
@@ -38,17 +233,25 @@ export function blobStore(db: Db, user?: string): BlobStore {
         throw new SkillError(400, "Attachment hash mismatch.");
       const text = fileText(bytes);
       const external = text === undefined && !!attachmentBucket;
-      if (external && attachmentBucket) await attachmentBucket.put(hash, bytes);
-      await db
-        .insert(blob)
-        .values({
-          hash,
-          size: bytes.length,
-          binary: text === undefined,
-          storage: external ? "s3" : "db",
-          content: external ? "" : (text ?? bytes.toString("base64")),
-        })
-        .onConflictDoNothing();
+      const insert = (db: Db) =>
+        db
+          .insert(blob)
+          .values({
+            hash,
+            size: bytes.length,
+            binary: text === undefined,
+            storage: external ? "s3" : "db",
+            content: external ? "" : (text ?? bytes.toString("base64")),
+          })
+          .onConflictDoNothing();
+      if (external && attachmentBucket) {
+        const bucket = attachmentBucket;
+        await db.transaction(async (tx) => {
+          await lockBlob(tx, hash);
+          await insert(tx);
+          await bucket.put(hash, bytes);
+        });
+      } else await insert(db);
     },
     async has(hashes: string[], binaryOnly = false) {
       const rows = await db
@@ -56,35 +259,12 @@ export function blobStore(db: Db, user?: string): BlobStore {
         .from(blob)
         .where(
           and(
+            caller ? visibleBlob(caller) : undefined,
             binaryOnly ? eq(blob.binary, true) : undefined,
             inArray(blob.hash, hashes),
           ),
         );
-      const sizes = new Map(rows.map((row) => [row.hash, row.size]));
-      if (user && attachmentBucket)
-        for (const hash of new Set(hashes)) {
-          if (sizes.has(hash)) continue;
-          const promoted = await attachmentBucket.promote(
-            user,
-            hash,
-            storageLimits,
-          );
-          if (!promoted) continue;
-          const { size, text } = promoted;
-          await db
-            .insert(blob)
-            .values({
-              hash,
-              size,
-              binary: text === undefined,
-              storage: text === undefined ? "s3" : "db",
-              content: text ?? "",
-            })
-            .onConflictDoNothing();
-          await promoted.remove();
-          if (!binaryOnly || text === undefined) sizes.set(hash, size);
-        }
-      return sizes;
+      return new Map(rows.map((row) => [row.hash, row.size]));
     },
     async get(hash: string) {
       return Buffer.from(await (await this.stream(hash)).arrayBuffer());
@@ -105,8 +285,9 @@ export function blobStore(db: Db, user?: string): BlobStore {
       }
       return new Response(Buffer.from(row.content, "base64"));
     },
-    upload(hash: string) {
-      if (user && attachmentBucket) return attachmentBucket.upload(user, hash);
+    upload(hash: string, size: number) {
+      if (caller && attachmentBucket)
+        return attachmentBucket.upload(caller.userId, hash, size);
       return {
         method: "PUT",
         url: "/api/blobs/" + hash,
@@ -147,6 +328,7 @@ export async function storeAttachments(
 export async function resolveText(
   db: Db,
   files: ({ path: string; content: string } | Attachment)[],
+  caller?: Access,
 ) {
   const refs = files.filter((f) => "hash" in f);
   if (!refs.length) return files.filter((f) => "content" in f);
@@ -160,6 +342,7 @@ export async function resolveText(
     .where(
       and(
         eq(blob.binary, false),
+        caller ? visibleBlob(caller) : undefined,
         or(
           ...refs.map((f) => and(eq(blob.hash, f.hash), eq(blob.size, f.size))),
         ),

@@ -1,4 +1,9 @@
-import { limitMessage, fileLimits, fileText } from "../shared/file-limits.js";
+import {
+  environmentFile,
+  limitMessage,
+  fileLimits,
+  fileText,
+} from "../shared/file-limits.js";
 import * as fs from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -31,15 +36,21 @@ export async function readFiles(
   root: string,
   limited = false,
   limits = fileLimits,
+  reportSkipped?: () => void,
 ) {
   const files: LocalFile[] = [];
   let total = 0;
+  let skippedEnvironment = false;
   async function walk(prefix: string) {
     if (!(await stat(join(root, prefix)))?.isDirectory())
       throw new Error("Expected a real skill folder.");
     for (const item of await fs.readdir(join(root, prefix), {
       withFileTypes: true,
     })) {
+      if (environmentFile(item.name)) {
+        skippedEnvironment = true;
+        continue;
+      }
       if (item.isFile() && item.name === ".DS_Store") continue;
       const path = prefix + item.name;
       if (item.isDirectory()) await walk(path + "/");
@@ -68,6 +79,7 @@ export async function readFiles(
     }
   }
   await walk("");
+  if (skippedEnvironment) reportSkipped?.();
   return files;
 }
 export function hash(
@@ -94,9 +106,18 @@ export function hash(
       .digest("hex")
   );
 }
-export async function current(root: string, alias = false) {
+export async function current(root: string, alias = false, replacing = false) {
   try {
-    return hash(await readFiles(alias ? await fs.realpath(root) : root));
+    let skipped = false;
+    const files = await readFiles(
+      alias ? await fs.realpath(root) : root,
+      false,
+      fileLimits,
+      () => {
+        skipped = true;
+      },
+    );
+    return replacing && skipped ? null : hash(files);
   } catch {
     return null;
   }

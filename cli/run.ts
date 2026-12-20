@@ -17,7 +17,7 @@ import { exchange, login, type Auth } from "./auth.js";
 import {
   directory,
   stat,
-  readFiles,
+  readFiles as readLocalFiles,
   current,
   hash,
   writeFolder,
@@ -73,7 +73,14 @@ export async function run(
   effects: Partial<typeof defaults> = {},
 ) {
   const io = { ...defaults, ...effects };
+  let reportedEnvironment = false;
+  const readFiles = (path: string, limited = false, limits = fileLimits) =>
+    readLocalFiles(path, limited, limits, () => {
+      if (!reportedEnvironment) io.write("Skipped environment files.");
+      reportedEnvironment = true;
+    });
   class Unavailable extends Error {}
+  class UnsupportedBlobRoute extends Error {}
   let quiet = false;
   try {
     const local = [
@@ -204,6 +211,8 @@ export async function run(
       const receivedLimits = res.headers.get("X-Skill-Limits");
       if (receivedLimits && path === "/api/skills")
         limits = limitsSchema.parse(JSON.parse(receivedLimits));
+      if (res.status === 404 && path === "/api/blobs/prepare")
+        throw new UnsupportedBlobRoute();
       if (res.status === 204) return;
       if (
         command === "import" &&
@@ -231,24 +240,40 @@ export async function run(
       return await connector(command, args.slice(1), request, io.write);
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
+    let supportsUploads = true;
+    function legacyManifest(files: LocalFile[]) {
+      if (files.some((f) => "bytes" in f))
+        io.write("Server does not support binary files yet. Skipped them.");
+      return { files: textFiles(files) };
+    }
     async function uploadManifest(files: LocalFile[]) {
-      return prepareFiles(
-        textFiles(files),
-        files.filter((f) => "bytes" in f),
-        (refs) =>
-          api("blobs/prepare", { method: "POST", body: JSON.stringify(refs) }),
-        async (target, bytes) => {
-          const init = {
-            method: target.method,
-            headers: target.headers,
-            body: new Uint8Array(bytes),
-          };
-          if (target.url.startsWith("/api/blobs/"))
-            await request(target.url, init);
-          else if (!(await io.fetch(target.url, init)).ok)
-            throw new Error("Attachment upload failed.");
-        },
-      );
+      if (!supportsUploads) return legacyManifest(files);
+      try {
+        return await prepareFiles(
+          textFiles(files),
+          files.filter((f) => "bytes" in f),
+          (refs) =>
+            api("blobs/prepare", {
+              method: "POST",
+              body: JSON.stringify(refs),
+            }),
+          async (target, bytes) => {
+            const init = {
+              method: target.method,
+              headers: target.headers,
+              body: new Uint8Array(bytes),
+            };
+            if (target.url.startsWith("/api/blobs/"))
+              await request(target.url, init);
+            else if (!(await io.fetch(target.url, init)).ok)
+              throw new Error("Attachment upload failed.");
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof UnsupportedBlobRoute)) throw error;
+        supportsUploads = false;
+        return legacyManifest(files);
+      }
     }
     const reportSync = () => api("sync", { method: "PUT" }).catch(() => {});
     if (command === "login") {
@@ -570,7 +595,14 @@ export async function run(
                 ).version
               : r.version!;
           try {
-            await record(r.n, version, digest, r.folder, r.alias);
+            await record(
+              r.n,
+              version,
+              digest,
+              r.folder,
+              r.alias,
+              supportsUploads ? undefined : hash(textFiles(files)),
+            );
           } catch (e) {
             throw new Error(
               (r.state === "new" ? "Uploaded" : "Already in Nimbase") +
@@ -586,13 +618,13 @@ export async function run(
             if (
               copy === r.folder ||
               !(await stat(copy))?.isDirectory() ||
-              (await current(copy)) !== digest
+              (await current(copy, false, true)) !== digest
             )
               continue;
             const backup = copy + "." + randomUUID();
             await fs.rename(copy, backup);
             try {
-              if ((await current(backup)) !== digest) {
+              if ((await current(backup, false, true)) !== digest) {
                 await fs.rename(backup, copy);
                 continue;
               }
@@ -716,13 +748,13 @@ export async function run(
       try {
         await writeFolder(stage, files);
         if (expected !== undefined) {
-          if ((await current(folder, r?.alias)) !== expected) {
+          if ((await current(folder, r?.alias, true)) !== expected) {
             return false;
           }
           const backup = folder + "." + randomUUID();
           await fs.rename(folder, backup);
           try {
-            if ((await current(backup, r?.alias)) !== expected)
+            if ((await current(backup, r?.alias, true)) !== expected)
               throw new Error("Local folder changed.");
             await fs.rename(stage, folder);
           } catch (e) {
@@ -819,6 +851,7 @@ export async function run(
         digest,
         folder,
         r?.alias && (await stat(folder))?.isSymbolicLink(),
+        supportsUploads ? undefined : hash(textFiles(files)),
       );
       await link(n, folder);
       for (const note of meta.notes) io.write(n + " · " + note);
@@ -932,7 +965,9 @@ export async function run(
     for (const { n, r, team, folder, state, prepared } of plan) {
       const target = other(n, folder);
       if (state === "removed") {
-        if ((await current(folder, r?.alias)) === (r!.teamHash ?? r!.hash)) {
+        if (
+          (await current(folder, r?.alias, true)) === (r!.teamHash ?? r!.hash)
+        ) {
           await fs.rm(folder, { recursive: true });
         } else if (await stat(folder)) io.write("Kept local folder " + n + ".");
         if (!(await stat(folder))) {

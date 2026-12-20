@@ -1,3 +1,4 @@
+import { AwsClient } from "aws4fetch";
 import { createServer } from "node:http";
 import { once } from "node:events";
 export async function fakeBucket() {
@@ -13,6 +14,35 @@ export async function fakeBucket() {
     }
     const path = url.pathname;
     const key = path + url.search;
+    if (req.method === "PUT" && url.searchParams.has("X-Amz-Signature")) {
+      const signed = new URL(req.url!, "http://" + req.headers.host);
+      const signature = signed.searchParams.get("X-Amz-Signature");
+      signed.searchParams.delete("X-Amz-Signature");
+      const client = new AwsClient({
+        accessKeyId: "fixture-access",
+        secretAccessKey: "fixture-secret-key",
+        service: "s3",
+        region: "auto",
+      });
+      const checked = await client.sign(signed, {
+        method: "PUT",
+        headers: {
+          "content-type": req.headers["content-type"] ?? "",
+          "content-length": req.headers["content-length"] ?? "",
+        },
+        aws: {
+          datetime: signed.searchParams.get("X-Amz-Date")!,
+          signQuery: true,
+          allHeaders: true,
+        },
+      });
+      if (
+        new URL(checked.url).searchParams.get("X-Amz-Signature") !== signature
+      ) {
+        res.writeHead(403).end();
+        return;
+      }
+    }
     if (req.method === "PUT") {
       const parts = [];
       for await (const part of req) parts.push(part);

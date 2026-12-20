@@ -112,7 +112,12 @@ export function bucket(settings: typeof env) {
     await init();
     return client.fetch(new URL(key, root), options);
   }
-  async function signed(key: string, method: string, filename?: string) {
+  async function signed(
+    key: string,
+    method: string,
+    filename?: string,
+    size?: number,
+  ) {
     await init();
     const url = new URL(key, root);
     url.searchParams.set("X-Amz-Expires", method === "PUT" ? "900" : "300");
@@ -127,6 +132,7 @@ export function bucket(settings: typeof env) {
       );
     const headers: Record<string, string> =
       method === "PUT" ? { "Content-Type": "application/octet-stream" } : {};
+    if (size !== undefined) headers["Content-Length"] = String(size);
     return {
       method,
       headers,
@@ -142,8 +148,8 @@ export function bucket(settings: typeof env) {
   const temporary = (user: string, hash: string) =>
     "uploads/" + encodeURIComponent(user) + "/" + hash;
   return {
-    upload: (user: string, hash: string) =>
-      signed(temporary(user, hash), "PUT"),
+    upload: (user: string, hash: string, size: number) =>
+      signed(temporary(user, hash), "PUT", undefined, size),
     download: async (hash: string, filename: string) =>
       Response.redirect(
         (await signed("blobs/" + hash, "GET", filename)).url,
@@ -157,7 +163,16 @@ export function bucket(settings: typeof env) {
           body: new Uint8Array(bytes),
         }),
       ),
-    async promote(user: string, hash: string, limits: typeof fileLimits) {
+    removeTemporary: async (user: string, hash: string) =>
+      checked(await request(temporary(user, hash), { method: "DELETE" })),
+    removeBlob: async (hash: string) =>
+      checked(await request("blobs/" + hash, { method: "DELETE" })),
+    async promote(
+      user: string,
+      hash: string,
+      limits: typeof fileLimits,
+      expectedSize?: number,
+    ) {
       const key = temporary(user, hash);
       const remove = async () =>
         checked(await request(key, { method: "DELETE" }));
@@ -185,6 +200,10 @@ export function bucket(settings: typeof env) {
         if (size > limits.attachment) await oversized();
         digest.update(part);
         if (size <= limits.text) chunks.push(Buffer.from(part));
+      }
+      if (expectedSize !== undefined && size !== expectedSize) {
+        await remove();
+        throw new SkillError(400, "Upload size mismatch.");
       }
       if (digest.digest("hex") !== hash) {
         await remove();

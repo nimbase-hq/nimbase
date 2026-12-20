@@ -3,7 +3,11 @@ import {
   storeAttachments,
   storageLimits,
 } from "./blob-store.js";
-import { fileText, limitMessage } from "../shared/file-limits.js";
+import {
+  environmentFile,
+  fileText,
+  limitMessage,
+} from "../shared/file-limits.js";
 import { saveIntoStack } from "./stacks.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { gunzipSync } from "node:zlib";
@@ -86,7 +90,7 @@ export function ignoredSkillFile(path: string) {
   const parts = path.split("/");
   const basename = parts.at(-1)!;
   return (
-    /^\.env(?:\.|$)/i.test(basename) ||
+    environmentFile(path) ||
     basename.startsWith("._") ||
     basename === ".DS_Store" ||
     parts.includes(".git")
