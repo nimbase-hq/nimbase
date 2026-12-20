@@ -29,6 +29,10 @@ Nimbase is where a team keeps its agent skills, grouped into stacks, for every a
 - Publish local edits back without an explicit command.
 - Create a personal version of a shared skill.
 
+## Shared instructions
+
+- Keep a team's `AGENTS.md` templates beside its skills.
+
 ## Other
 
 - Join multiple workspaces with one account.
