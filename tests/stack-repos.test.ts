@@ -469,6 +469,20 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       edits: 0,
       pr: null,
     });
+    const beforeDelete = files[path];
+    const beforeInstructions = (
+      await (await owner.request("skills/guide")).json()
+    ).instructions;
+    delete files[path];
+    await edit("Edited during deletion");
+    await action("/update", "POST");
+    expect((await action("/" + id)).skills[0].status).toBe("conflict");
+    expect(proposed()).toMatchObject({
+      content: expect.stringContaining("Edited during deletion"),
+    });
+    files[path] = beforeDelete;
+    await edit(beforeInstructions);
+    await action("/update", "POST");
     const iconPath = path.replace("SKILL.md", "icon");
     files[iconPath] = "\0changed";
     const snapshot = await (await owner.request("skills/guide")).json();
@@ -479,13 +493,11 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     });
     await action("/update", "POST");
     expect((await action("/" + id)).skills[0].status).toBe("conflict");
-    expect(changes.get(full)).toContainEqual({
-      path: iconPath,
-      type: "blob",
-      mode: "100644",
-      sha: null,
-    });
+    expect(changes.get(full)).not.toContainEqual(
+      expect.objectContaining({ path: iconPath, sha: null }),
+    );
     expect(files[iconPath]).toBe("\0changed");
+    await action("/" + id + "/skills/guide/reset", "POST");
     await accept();
     const sharedGuide = await (await owner.request("skills/guide")).json();
     files[path] =

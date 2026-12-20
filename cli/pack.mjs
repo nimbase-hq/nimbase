@@ -20,6 +20,7 @@ for (const file of [
   "skill-document.js",
 ])
   cpSync("dist/shared/" + file, "dist/npm/shared/" + file);
+cpSync("dist/shared/sync", "dist/npm/shared/sync", { recursive: true });
 cpSync("LICENSE", "dist/npm/LICENSE");
 cpSync("cli/README.md", "dist/npm/README.md");
 writeFileSync(
@@ -42,6 +43,7 @@ writeFileSync(
       bin: { nimbase: "cli/index.js" },
       engines: { node: ">=22" },
       dependencies: {
+        "node-diff3": root.dependencies["node-diff3"],
         yaml: root.dependencies.yaml,
         zod: root.dependencies.zod,
       },

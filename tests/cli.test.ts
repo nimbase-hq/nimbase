@@ -153,12 +153,12 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     for (const line of [
       "1 up to date.",
       "update   update  v1 → v2",
-      "changed in both   both  v1 → v2",
+      "can be merged   both  v1 → v2",
       "changed here   changed",
       "removed   keep",
       "blocked   blocked",
       "changed here: nimbase publish <name>",
-      "changed in both: nimbase publish <name> --force keeps yours. Delete the folder and run nimbase sync to take the team's.",
+      "can be merged: nimbase sync",
       "blocked: a folder with this name already exists. Remove it, then run nimbase sync.",
       "new   fresh",
     ])
@@ -168,7 +168,7 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await fs.readFile(join(root, "keep", "local"), "utf8")).toBe("edit");
     expect(await fs.stat(join(root, "gone")).catch(() => null)).toBeNull();
     expect(await fs.readlink(join(links, "fresh"))).toBe(join(root, "fresh"));
-    expect(output).toContain("4 skills synced.");
+    expect(output).toContain("5 skills synced.");
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(output).toContain("Nothing to sync.");
     expect(reports).toBe(4);
@@ -178,10 +178,26 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await fs.readFile(join(root, "same", "SKILL.md"), "utf8")).toContain(
       "Second",
     );
-    await fs.writeFile(join(root, "fresh", "edit"), "local");
-    await update("fresh");
     expect(await command(["status"])).toBe(0);
-    expect(output).toContain("changed in both   fresh  v1 → v2");
+    expect(output).toContain("changed here   both");
+    expect(await fs.readFile(join(root, "both", "SKILL.md"), "utf8")).toContain(
+      "Second",
+    );
+    await fs.writeFile(join(root, "fresh", "edit"), "local");
+    const freshDoc = join(root, "fresh", "SKILL.md");
+    const editedDoc = (await fs.readFile(freshDoc, "utf8")).replace(
+      "First",
+      "Laptop",
+    );
+    await fs.writeFile(freshDoc, editedDoc);
+    await update("fresh");
+    expect(await command(["sync", "--quiet"])).toBe(0);
+    expect(output).toEqual([]);
+    expect(await fs.readFile(freshDoc, "utf8")).toBe(editedDoc);
+    expect(await command(["publish", "fresh"])).toBe(1);
+    expect(output.join(" ")).toContain("SKILL.md");
+    expect(await command(["status"])).toBe(0);
+    expect(output).toContain("needs a decision   fresh  v1 → v2  SKILL.md");
     await fs.rm(join(root, "fresh"), { recursive: true });
     expect(await command(["status"])).toBe(0);
     expect(output.some((s) => s.startsWith("new   fresh"))).toBe(true);
@@ -218,13 +234,20 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     await fs.writeFile(join(folder, "image"), Buffer.from([1, 0, 255]));
     expect(await command(["status"])).toBe(0);
     expect(output).toContain("changed here   native");
-    await fs.writeFile(join(folder, "image"), binary);
     await update("native");
+    enter.mockImplementationOnce(async () =>
+      fs.writeFile(join(folder, "during-sync"), "keep"),
+    );
+    expect(await command(["sync"])).toBe(0);
+    expect(output).toContain("Skipped changed folder native.");
+    expect(await fs.readFile(join(folder, "during-sync"), "utf8")).toBe("keep");
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(await fs.readFile(join(folder, "SKILL.md"), "utf8")).toContain(
       "Second",
     );
-    expect(await fs.readFile(join(folder, "image"))).toEqual(binary);
+    expect(await fs.readFile(join(folder, "image"))).toEqual(
+      Buffer.from([1, 0, 255]),
+    );
     expect(await fs.readFile(join(folder, ".notes"), "utf8")).toBe("notes");
     await fs.writeFile(
       join(links, "blocked", "SKILL.md"),
@@ -236,8 +259,18 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     );
     expect(await command(["publish", "blocked", "--force"])).toBe(0);
     expect(output).toContain("Published blocked v2.");
-    expect(await command(["publish", "both"])).toBe(1);
-    expect(output.join(" ")).toContain("--force");
+    await owner.request("skills/both", "PUT", {
+      description: "Guide",
+      instructions: "Third",
+    });
+    expect(await command(["publish", "both"])).toBe(0);
+    expect(output).toContain("Published both v4.");
+    expect(await fs.readFile(join(root, "both", "SKILL.md"), "utf8")).toContain(
+      "Third",
+    );
+    expect(
+      (await (await owner.request("skills/both")).json()).files,
+    ).toContainEqual({ path: "local", content: "edit" });
     expect(await command(["publish", "both", "--force"])).toBe(0);
     await fs.mkdir(join(root, "local"));
     await fs.writeFile(
@@ -911,9 +944,17 @@ test("quiet sync reports success silently and surfaces local failures", async ()
     await fs.writeFile(file, "edit");
     send
       .mockResolvedValueOnce(Response.json([{ name: "sample", version: 2 }]))
+      .mockResolvedValueOnce(
+        Response.json({
+          version: 2,
+          files: [...files, { path: "notes", content: "team" }],
+        }),
+      )
+      .mockResolvedValueOnce(Response.json({ files }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
     expect(await sync()).toBe(0);
     expect(await fs.readFile(file, "utf8")).toBe("edit");
+    expect(await fs.readFile(join(file, "../notes"), "utf8")).toBe("team");
     expect(write).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
     expect(enter).not.toHaveBeenCalled();

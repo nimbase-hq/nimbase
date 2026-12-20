@@ -1,3 +1,5 @@
+import { planItem } from "../shared/sync/plan.js";
+import type { Copy } from "../shared/sync/merge.js";
 import { fileLimits, limitsSchema } from "../shared/file-limits.js";
 import { prepareFiles } from "../shared/file-transfer.js";
 import { importDocument } from "../shared/skill-document.js";
@@ -64,6 +66,7 @@ type RecordEntry = {
   hash: string;
   path?: string;
   alias?: boolean;
+  teamHash?: string;
 };
 export async function run(
   args: string[],
@@ -220,7 +223,7 @@ export async function run(
           throw new Error(
             "The team's copy changed since the last sync. --force publishes this copy on top while the other version stays in history.",
           );
-        throw new Error(data.message);
+        throw new Error(data.message, { cause: res.status });
       }
       return data;
     }
@@ -335,6 +338,7 @@ export async function run(
       digest: string,
       path: string,
       alias?: boolean,
+      teamHash?: string,
     ) {
       const next = [...records];
       const i = records.findIndex((r) => r.name === n);
@@ -343,6 +347,7 @@ export async function run(
         version,
         hash: digest,
         path,
+        ...(teamHash && teamHash !== digest ? { teamHash } : {}),
         ...(alias ? { alias: true } : {}),
       });
       await save(index, next);
@@ -637,6 +642,115 @@ export async function run(
       );
       return failed ? 1 : 0;
     }
+    async function teamCopy(n: string, version: number): Promise<Copy> {
+      const detail = await api("skills/" + n);
+      if (detail.version !== version)
+        throw new Error("The team's copy changed. Run nimbase sync again.");
+      return [
+        ...detail.files.filter(
+          (file: File) => file.path.split("/").at(-1) !== ".DS_Store",
+        ),
+        ...(detail.attachments ?? []),
+      ];
+    }
+    async function materialize(n: string, copy: Copy, local: LocalFile[]) {
+      const files: LocalFile[] = [];
+      for (const file of copy) {
+        if ("content" in file) {
+          files.push(file);
+          continue;
+        }
+        const cached = local.find((f) => "hash" in f && f.hash === file.hash);
+        const bytes: Buffer =
+          cached && "bytes" in cached
+            ? cached.bytes
+            : await api("skills/" + n + "/attachments/" + file.hash);
+        if (
+          bytes.length !== file.size ||
+          createHash("sha256").update(bytes).digest("hex") !== file.hash
+        )
+          throw new Error("Attachment hash mismatch.");
+        files.push({ ...file, bytes });
+      }
+      return files;
+    }
+    const resolution =
+      "nimbase publish <name> --force keeps yours. Delete the folder and run nimbase sync to take the team's.";
+    async function prepare(
+      n: string,
+      version: number,
+      r: RecordEntry,
+      local: LocalFile[],
+    ) {
+      const team = await teamCopy(n, version);
+      const base = await api("skills/" + n + "/versions/" + r.version).catch(
+        (e) => {
+          if (e.cause === 404) return null;
+          throw e;
+        },
+      );
+      const plan = base
+        ? planItem(
+            [...base.files, ...(base.attachments ?? [])],
+            team,
+            local,
+            "write",
+          )
+        : {
+            kind: "conflict" as const,
+            files: local,
+            paths: ["base version unavailable"],
+          };
+      return { team, plan, local, digest: hash(local) };
+    }
+    async function install(
+      folder: string,
+      r: RecordEntry | undefined,
+      target: string | null,
+      files: LocalFile[],
+      expected?: string,
+    ) {
+      await directory(dirname(dirname(folder)));
+      await directory(dirname(folder));
+      const stage = await fs.mkdtemp(join(dirname(folder), ".sync-"));
+      try {
+        await writeFolder(stage, files);
+        if (expected !== undefined) {
+          if ((await current(folder, r?.alias)) !== expected) {
+            return false;
+          }
+          const backup = folder + "." + randomUUID();
+          await fs.rename(folder, backup);
+          try {
+            if ((await current(backup, r?.alias)) !== expected)
+              throw new Error("Local folder changed.");
+            await fs.rename(stage, folder);
+          } catch (e) {
+            await fs.rename(backup, folder);
+            throw e;
+          }
+          await fs.rm(backup, { recursive: true });
+        } else {
+          if (
+            (target &&
+              (await stat(target)) &&
+              !(r && (await ownsLink(target, folder)))) ||
+            (await stat(folder))
+          )
+            return false;
+          await fs.mkdir(folder);
+          try {
+            await fs.rename(stage, folder);
+          } catch (e) {
+            await fs.rmdir(folder);
+            throw e;
+          }
+        }
+        return true;
+      } finally {
+        await fs.rm(stage, { recursive: true, force: true });
+      }
+    }
     if (command === "publish") {
       const requested = arg;
       if (
@@ -655,11 +769,30 @@ export async function run(
             n +
             " in ~/.agents/skills or ~/.claude/skills.",
         );
-      const files = await readFiles(
+      let files = await readFiles(
         r?.alias ? await fs.realpath(folder) : folder,
         true,
         limits,
       );
+      let base = r?.version;
+      const latest = remote.find((skill) => skill.name === n)?.version;
+      if (!values.force && r && latest !== undefined && latest !== base) {
+        const prepared = await prepare(n, latest, r, files);
+        if (prepared.plan.kind === "conflict")
+          throw new Error(
+            n +
+              " needs a decision: " +
+              prepared.plan.paths.join(", ") +
+              ". " +
+              resolution,
+          );
+        files = await materialize(n, prepared.plan.files, files);
+        if (
+          !(await install(folder, r, other(n, folder), files, prepared.digest))
+        )
+          throw new Error("Skipped changed folder " + n + ".");
+        base = latest;
+      }
       if (!files.some((f) => f.path === "SKILL.md"))
         throw new Error("SKILL.md is required.");
       const digest = hash(files);
@@ -677,10 +810,16 @@ export async function run(
         body: JSON.stringify({
           ...(await uploadManifest(files)),
           message: values.message ?? "Publish from the CLI",
-          base: values.force ? undefined : r?.version,
+          base: values.force ? undefined : base,
         }),
       });
-      await record(n, result.version, digest, folder, r?.alias);
+      await record(
+        n,
+        result.version,
+        digest,
+        folder,
+        r?.alias && (await stat(folder))?.isSymbolicLink(),
+      );
       await link(n, folder);
       for (const note of meta.notes) io.write(n + " · " + note);
       io.write(
@@ -698,7 +837,19 @@ export async function run(
         folder = r?.path ?? join(root, n),
         exists = await stat(folder),
         target = other(n, folder),
-        changed = r && exists && (await current(folder, r?.alias)) !== r.hash;
+        changed =
+          r &&
+          exists &&
+          (await current(folder, r?.alias)) !== (r.teamHash ?? r.hash);
+      const prepared =
+        changed && team && r && team.version !== r.version
+          ? await prepare(
+              n,
+              team.version,
+              r,
+              await readFiles(r.alias ? await fs.realpath(folder) : folder),
+            )
+          : undefined;
       const state = !team
         ? "removed"
         : !r || !exists
@@ -710,17 +861,19 @@ export async function run(
             : "new"
           : changed
             ? team.version !== r.version
-              ? "changed in both"
+              ? prepared?.plan.kind === "conflict"
+                ? "needs a decision"
+                : "can be merged"
               : "changed here"
             : team.version !== r.version
               ? "update"
               : "up to date";
-      rows.push({ n, r, team, folder, state });
+      rows.push({ n, r, team, folder, state, prepared });
     }
     rows.sort(
       (a, b) => a.state.localeCompare(b.state) || a.n.localeCompare(b.n),
     );
-    for (const { n, r, team, state } of rows.filter(
+    for (const { n, r, team, state, prepared } of rows.filter(
       (x) => x.state !== "up to date",
     ))
       io.write(
@@ -729,8 +882,16 @@ export async function run(
           n +
           (r && team && r.version !== team.version
             ? "  v" + r.version + " → v" + team.version
+            : "") +
+          (prepared?.plan.kind === "conflict"
+            ? "  " + prepared.plan.paths.join(", ")
             : ""),
       );
+    if (
+      command === "sync" &&
+      rows.some((row) => row.state === "needs a decision")
+    )
+      io.write(resolution);
     if (command === "status") {
       io.write(
         rows.filter((x) => x.state === "up to date").length + " up to date.",
@@ -738,8 +899,8 @@ export async function run(
       for (const state of new Set(rows.map((x) => x.state))) {
         const hint = {
           "changed here": "nimbase publish <name>",
-          "changed in both":
-            "nimbase publish <name> --force keeps yours. Delete the folder and run nimbase sync to take the team's.",
+          "needs a decision": resolution,
+          "can be merged": "nimbase sync",
           blocked:
             "a folder with this name already exists. Remove it, then run nimbase sync.",
           new: "nimbase sync",
@@ -751,7 +912,7 @@ export async function run(
       return 0;
     }
     const plan = rows.filter((x) =>
-      ["new", "removed", "update"].includes(x.state),
+      ["new", "removed", "update", "can be merged"].includes(x.state),
     );
     if (!plan.length) {
       io.write(
@@ -768,10 +929,10 @@ export async function run(
       await io.enter();
     }
     let count = 0;
-    for (const { n, r, team, folder, state } of plan) {
+    for (const { n, r, team, folder, state, prepared } of plan) {
       const target = other(n, folder);
       if (state === "removed") {
-        if ((await current(folder, r?.alias)) === r!.hash) {
+        if ((await current(folder, r?.alias)) === (r!.teamHash ?? r!.hash)) {
           await fs.rm(folder, { recursive: true });
         } else if (await stat(folder)) io.write("Kept local folder " + n + ".");
         if (!(await stat(folder))) {
@@ -785,70 +946,35 @@ export async function run(
         count++;
         continue;
       }
-      const detail: {
-        version: number;
-        files: File[];
-        attachments?: { path: string; hash: string; size: number }[];
-      } = await api("skills/" + n);
-      if (detail.version !== team!.version)
-        throw new Error("The team's copy changed. Run nimbase sync again.");
-      await directory(dirname(dirname(folder)));
-      await directory(dirname(folder));
-      const stage = await fs.mkdtemp(join(dirname(folder), ".sync-"));
-      try {
-        const files: LocalFile[] = detail.files.filter(
-          (file) => file.path.split("/").at(-1) !== ".DS_Store",
-        );
-        for (const file of detail.attachments ?? []) {
-          const bytes: Buffer = await api(
-            "skills/" + n + "/attachments/" + file.hash,
-          );
-          if (
-            bytes.length !== file.size ||
-            createHash("sha256").update(bytes).digest("hex") !== file.hash
-          )
-            throw new Error("Attachment hash mismatch.");
-          files.push({ ...file, bytes });
-        }
-        await writeFolder(stage, files);
-        if (r && state === "update") {
-          if ((await current(folder, r?.alias)) !== r.hash) {
-            io.write("Skipped changed folder " + n + ".");
-            continue;
-          }
-          const backup = folder + "." + randomUUID();
-          await fs.rename(folder, backup);
-          try {
-            if ((await current(backup, r?.alias)) !== r.hash)
-              throw new Error("Local folder changed.");
-            await fs.rename(stage, folder);
-          } catch (e) {
-            await fs.rename(backup, folder);
-            throw e;
-          }
-          await fs.rm(backup, { recursive: true });
-        } else {
-          if (
-            (target &&
-              (await stat(target)) &&
-              !(r && (await ownsLink(target, folder)))) ||
-            (await stat(folder))
-          )
-            continue;
-          await fs.mkdir(folder);
-          try {
-            await fs.rename(stage, folder);
-          } catch (e) {
-            await fs.rmdir(folder);
-            throw e;
-          }
-        }
-        await record(n, detail.version, hash(files), folder);
-        await link(n, folder);
-        count++;
-      } finally {
-        await fs.rm(stage, { recursive: true, force: true });
+      const detail = prepared?.team ?? (await teamCopy(n, team!.version));
+      const files = await materialize(
+        n,
+        prepared?.plan.files ?? detail,
+        prepared?.local ?? [],
+      );
+      if (
+        !(await install(
+          folder,
+          r,
+          target,
+          files,
+          prepared?.digest ??
+            (state === "update" ? (r!.teamHash ?? r!.hash) : undefined),
+        ))
+      ) {
+        io.write("Skipped changed folder " + n + ".");
+        continue;
       }
+      await record(
+        n,
+        team!.version,
+        hash(files),
+        folder,
+        undefined,
+        hash(detail),
+      );
+      await link(n, folder);
+      count++;
     }
     if (count === plan.length) await reportSync();
     io.write(count + (count === 1 ? " skill synced." : " skills synced."));

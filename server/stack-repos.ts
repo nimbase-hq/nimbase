@@ -1,7 +1,13 @@
+import { planItem } from "../shared/sync/plan.js";
 import { memberContext } from "./people.js";
 import { z } from "zod";
 import { and, eq, desc } from "drizzle-orm";
-import { merge } from "node-diff3";
+import {
+  fileKey,
+  sameCopy,
+  mergeCopy,
+  withoutEnding,
+} from "../shared/sync/merge.js";
 import { createPatch } from "diff";
 import {
   githubInstallation,
@@ -94,93 +100,6 @@ async function copy(client: Client, repo: Repo, scan: Scan, name: string) {
   }
   return files;
 }
-function withoutEnding(content: string) {
-  return content.endsWith("\n") ? content.slice(0, -1) : content;
-}
-function fileKey(f: RepoFile | undefined) {
-  return !f
-    ? undefined
-    : "hash" in f
-      ? "binary:" + f.hash
-      : "text:" + withoutEnding(f.content);
-}
-function sameCopies(a: RepoFile[], b: RepoFile[]) {
-  return (
-    a.length === b.length &&
-    a.every((f) => fileKey(f) === fileKey(b.find((g) => g.path === f.path)))
-  );
-}
-function mergeCopies(
-  base: RepoFile[],
-  ours: RepoFile[],
-  theirs: RepoFile[],
-  repo: string,
-  name: string,
-) {
-  const opaque = new Set(
-    [...base, ...ours, ...theirs].filter((f) => "hash" in f).map((f) => f.path),
-  );
-  const text = (list: RepoFile[]) =>
-    list.filter((f) => "content" in f).filter((f) => !opaque.has(f.path));
-  const merged = mergeFiles(text(base), text(ours), text(theirs), repo, name);
-  const files: RepoFile[] = [...merged.files];
-  let conflict = merged.conflict;
-  for (const path of opaque) {
-    const before = base.find((f) => f.path === path),
-      local = ours.find((f) => f.path === path),
-      remote = theirs.find((f) => f.path === path);
-    const changed = fileKey(local) !== fileKey(before);
-    const overlap =
-      changed &&
-      fileKey(remote) !== fileKey(before) &&
-      fileKey(local) !== fileKey(remote);
-    conflict ||= overlap;
-    const chosen = changed && !overlap ? local : remote;
-    if (chosen) files.push(chosen);
-  }
-  return { files, conflict };
-}
-export function mergeFiles(
-  base: Files,
-  ours: Files,
-  theirs: Files,
-  repo: string,
-  name: string,
-) {
-  const files: Files = [];
-  let conflict = false;
-  for (const path of new Set([...ours, ...theirs].map((f) => f.path))) {
-    const at = (list: Files) => list.find((f) => f.path === path)?.content;
-    const original = at(ours) ?? at(theirs)!;
-    const normalized = (list: Files) => {
-      const content = at(list);
-      return content === undefined ? undefined : withoutEnding(content);
-    };
-    const a = normalized(ours),
-      o = normalized(base),
-      b = normalized(theirs);
-    if (a === undefined && o !== undefined) continue;
-    if (a === o || a === b) {
-      if (b !== undefined) files.push({ path, content: at(theirs)! });
-      continue;
-    }
-    if (o === b) {
-      if (a !== undefined) files.push({ path, content: at(ours)! });
-      continue;
-    }
-    const lines = (s: string | undefined) =>
-      s === undefined ? [] : s.split("\n");
-    const result = merge(lines(a), lines(o), lines(b), {
-      label: { a: repo, b: name },
-    });
-    conflict ||= result.conflict;
-    files.push({
-      path,
-      content: result.result.join("\n") + (original.endsWith("\n") ? "\n" : ""),
-    });
-  }
-  return { files, conflict };
-}
 const running = new Map<string, Promise<void>>();
 export async function deliver(
   db: Db,
@@ -266,21 +185,21 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
         ? latest
         : await versionCopy(db, m.skillId, row.base);
     row.resetting ||= replace === m.name;
-    row.edited = ours.length > 0 && !sameCopies(ours, base);
+    row.edited = ours.length > 0 && !sameCopy(ours, base);
     row.pending = null;
     row.conflict = false;
-    let target: RepoFile[] = ours;
-    if (row.resetting || !ours.length) target = latest;
-    else if (row.base !== m.latest) {
-      const result = row.edited
-        ? mergeCopies(base, ours, latest, full, name)
-        : { files: latest, conflict: false };
-      target = result.files;
-      row.conflict = result.conflict;
-    }
+    const plan = planItem(
+      base,
+      latest,
+      row.resetting || !ours.length ? undefined : ours,
+      "write",
+      { remote: full, nimbase: name },
+    );
+    const target: RepoFile[] = plan.files;
+    row.conflict = plan.kind === "conflict";
     if (row.edited && !row.resetting) kept.push(m.name);
     if (row.conflict) conflicts.push(m.name);
-    if (!sameCopies(target, ours)) {
+    if (!sameCopy(target, ours)) {
       row.pending = m.latest;
       updated.push(m.name);
       const prefix = repo.folder + "/" + m.name + "/";
@@ -328,10 +247,10 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
               }),
         });
       }
-    } else {
+    } else if (!row.conflict) {
       row.resetting = false;
       row.base = m.latest;
-      row.edited = !sameCopies(ours, latest);
+      row.edited = !sameCopy(ours, latest);
     }
     const link = ".claude/skills/" + m.name;
     if (
@@ -443,7 +362,7 @@ async function describe(
         const ours = displayFiles(files);
         const shared = await versionCopy(db, m.skillId, row.base);
         const base = displayFiles(shared);
-        edited = ours.length > 0 && !sameCopies(files, shared);
+        edited = ours.length > 0 && !sameCopy(files, shared);
         if (edited || row.conflict) {
           const paths = live.allFiles
             ? new Set([...base, ...ours].map((f) => f.path))
@@ -556,14 +475,17 @@ export async function promote(
     if (row && row.base < m.latest) {
       const base = await versionCopy(tx, m.skillId, row.base);
       const latest = await versionCopy(tx, m.skillId, m.latest);
-      const merged = mergeCopies(base, files, latest, repo.fullName, name);
+      const merged = mergeCopy(base, latest, files, {
+        remote: repo.fullName,
+        nimbase: name,
+      });
       if (merged.conflict)
         throw new SkillError(
           409,
           "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
         );
       target = merged.files;
-      edited = !sameCopies(files, base);
+      edited = !sameCopy(files, base);
     }
     const attachments = target.filter((f) => "hash" in f);
     for (const f of attachments)
@@ -575,7 +497,7 @@ export async function promote(
       attachments,
       message: "From " + repo.fullName,
     });
-    const needsUpdate = !sameCopies(files, target);
+    const needsUpdate = !sameCopy(files, target);
     const fields = {
       base: needsUpdate && row ? row.base : saved.version,
       edited: needsUpdate && edited,

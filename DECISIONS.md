@@ -89,10 +89,10 @@ Where the product and the infrastructure stand.
 - Import finds user-level skill folders, uploads new skills privately, adopts identical registry copies in place and links identical Agents and Claude copies.
 - Commands: login, logout, status, sync, auto-sync, import and publish. Every connector tool is also a command with the same name, read from the server when it runs, so the two cannot drift.
 - Skills are written to `~/.agents/skills` and linked into `~/.claude/skills`.
-- By default sync shows what will change and waits for Enter. It never overwrites a local edit.
+- By default sync shows what will change and waits for Enter. It merges independent edits and leaves conflicting folders untouched. Local edits stay unpublished.
 - Auto-sync adds a session-start hook that runs sync --quiet without prompting or printing on success. Auto-sync --off removes it.
 - A coding agent is told when the laptop is behind and offers to sync their skill files and mentions automatic updates.
-- Publish sends a local skill up as a new version. If the team's copy changed since the last sync, it stops unless forced.
+- Publish sends a local skill up as a new version. It merges team changes first and stops on conflicts unless forced.
 - Deleting a local folder and syncing takes the team's copy.
 - The CLI signs in through the browser like an agent, and shows in the list of connected agents.
 

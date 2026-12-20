@@ -225,6 +225,7 @@ export function createApp(
         /^\/api\/skills\/[^/]+\/attachments\/[a-f0-9]{64}$/.test(c.req.path)) ||
       (c.req.method === "GET" &&
         (c.req.path === "/api/session" ||
+          /^\/api\/skills\/[^/]+\/versions\/[1-9]\d*$/.test(c.req.path) ||
           /^\/api\/skills(?:\/[^/]+)?$/.test(c.req.path))) ||
       (c.req.method === "PUT" &&
         (c.req.path === "/api/import" ||
@@ -2091,6 +2092,8 @@ export function createApp(
             tx,
             c.get("access"),
             c.req.param("name"),
+            skill,
+            !!c.get("connector"),
           );
           return historyVersion(
             tx,
