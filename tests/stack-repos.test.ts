@@ -95,7 +95,8 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     const branches = new Set<number>();
     let ledgerPull = 0;
     let failBranchDelete = false;
-    const server = createApp(db, auth, null, async (input, init) => {
+    const tasks: Promise<void>[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
       const p = new URL(String(input)).pathname;
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (p.endsWith("access_tokens"))
@@ -200,6 +201,9 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         });
       }
       throw Error(route);
+    };
+    const server = createApp(db, auth, null, fetcher, (task) => {
+      tasks.push(task);
     });
     const call = await connector(owner.cookie, server);
     const req = (
@@ -277,6 +281,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
           })
         ).status,
       ).toBe(204);
+      await Promise.all(tasks.splice(0));
     }
     async function accept() {
       for (const f of changes.get(full)!)

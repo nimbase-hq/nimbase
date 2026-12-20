@@ -8,6 +8,7 @@ import {
   needsPaths,
   readNeeds,
   stackStatus,
+  stackCreatorCanEdit,
   lockWorkspace,
   requireEdit,
   requireLocal,
@@ -103,7 +104,7 @@ export async function stackDetail(
       published: sql<boolean>`exists(select 1 from ${marketplace} join ${stackGrant}
         on ${stackGrant.subjectId} = ${marketplace.workspaceId}
         where ${stackGrant.kind} = 'workspace' and ${stackGrant.stackId} = ${stack.id}
-        and ${marketplace.workspaceId} = ${stack.workspaceId})`,
+        and ${marketplace.enabled} and ${marketplace.workspaceId} = ${stack.workspaceId})`,
     })
     .from(stack)
     .leftJoin(user, eq(user.id, stack.createdBy))
@@ -272,12 +273,18 @@ export async function editableStack(db: Db, a: Access, name: string) {
   requireEdit(p.level);
   return p;
 }
-export async function stackMembers(db: Db, id: string) {
+export async function stackMembers(db: Db, id: string, publish = false) {
   return db
     .select({ name: skill.name, skillId: skill.id, folder: stackSkill.folder })
     .from(stackSkill)
     .innerJoin(skill, eq(skill.id, stackSkill.skillId))
-    .where(eq(stackSkill.stackId, id))
+    .innerJoin(stack, eq(stack.id, stackSkill.stackId))
+    .where(
+      and(
+        eq(stackSkill.stackId, id),
+        publish ? stackCreatorCanEdit : undefined,
+      ),
+    )
     .orderBy(stackSkill.position);
 }
 export async function appendSkill(db: Db, a: Access, id: string, name: string) {

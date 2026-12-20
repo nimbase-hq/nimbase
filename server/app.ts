@@ -145,6 +145,9 @@ export function createApp(
   authentication?: ReturnType<typeof createAuth>,
   sender: Sender | null = sendEmail,
   fetcher: typeof fetch = fetch,
+  waitUntil: (task: Promise<void>) => void = (task) => {
+    void task.catch(console.error);
+  },
 ) {
   const auth = authentication ?? createAuth(database, undefined, sender);
   const db: Db = database.client;
@@ -258,6 +261,7 @@ export function createApp(
     }
     return next();
   });
+  const scheduled = new Map<string, Promise<void>>();
   const client = github(fetcher);
   app.use("*", async (c, next) => {
     await next();
@@ -273,18 +277,15 @@ export function createApp(
       c.get("webhookWorkspace") ??
       (uid ? (await currentWorkspace(uid))?.id : null);
     if (!workspaceId) return;
-    const [pending] = await db
-      .select({ id: marketplace.workspaceId })
-      .from(marketplace)
-      .where(
-        and(
-          eq(marketplace.workspaceId, workspaceId),
-          eq(marketplace.dirty, true),
-        ),
-      );
-    if (pending) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      await refreshMarketplace(db, client, workspaceId).catch(() => {});
+    if (!scheduled.has(workspaceId)) {
+      const task = new Promise<void>((resolve) =>
+        setTimeout(resolve, 100),
+      ).then(async () => {
+        scheduled.delete(workspaceId);
+        await refreshMarketplace(db, client, workspaceId);
+      });
+      scheduled.set(workspaceId, task);
+      waitUntil(task);
     }
   });
   app.post("/api/github/webhook", async (c) => {
@@ -337,6 +338,18 @@ export function createApp(
               and(
                 eq(marketplace.installationId, installationId),
                 inArray(marketplace.repoId, removed),
+              ),
+            );
+      }
+      if (event === "repository" && payload.action === "renamed") {
+        for (const table of [marketplace, stackRepo])
+          await tx
+            .update(table)
+            .set({ fullName: payload.repository.full_name })
+            .where(
+              and(
+                eq(table.installationId, installationId),
+                eq(table.repoId, String(payload.repository.id)),
               ),
             );
       }
@@ -409,9 +422,21 @@ export function createApp(
           .delete(githubInstallation)
           .where(eq(githubInstallation.id, installationId));
     });
-    for (const repo of pending)
-      await syncRepo(db, client, repo.id, repo.workspaceId);
-    await Promise.all(outbound.map((id) => deliveries.deliver(db, client, id)));
+    if (pending.length || outbound.length)
+      waitUntil(
+        new Promise<void>((resolve) => setTimeout(resolve, 0)).then(
+          async () => {
+            for (const repo of pending)
+              await syncRepo(db, client, repo.id, repo.workspaceId);
+            await Promise.all(
+              outbound.map((id) => deliveries.deliver(db, client, id)),
+            );
+            const workspaceId = c.get("webhookWorkspace");
+            if (pending.length && workspaceId)
+              await refreshMarketplace(db, client, workspaceId);
+          },
+        ),
+      );
     return c.body(null, 204);
   });
   app.get("/api/downloads/:token", async (c) => {
@@ -838,10 +863,15 @@ export function createApp(
   );
   app.get("/api/marketplace/available", async (c) =>
     c.json({
-      repos: await deliveries.availableRepos(db, client, {
-        ...(await marketplaceAdmin(c.get("userId"))),
-        stackId: "",
-      }),
+      repos: await deliveries.availableRepos(
+        db,
+        client,
+        {
+          ...(await marketplaceAdmin(c.get("userId"))),
+          stackId: "",
+        },
+        true,
+      ),
     }),
   );
   app.put("/api/marketplace", async (c) => {
@@ -1094,6 +1124,20 @@ export function createApp(
           ? await previewRepo(client, visible.fullName, installation.id)
           : null;
       if (c.req.path.endsWith("/preview")) return c.json(preview);
+      if (
+        (
+          await db
+            .select()
+            .from(marketplace)
+            .where(
+              and(
+                eq(marketplace.repoId, input.repoId),
+                eq(marketplace.enabled, true),
+              ),
+            )
+        ).length
+      )
+        throw new SkillError(409, "This repo is the workspace marketplace.");
       if (!input.choices && !visible.legacy)
         throw new SkillError(400, "Choose which skills to connect.");
       if (preview && preview.sha !== input.sha)
@@ -1111,6 +1155,17 @@ export function createApp(
           );
         if (!linked || now.workspaceId !== member.workspaceId)
           throw new SkillError(404, "Installation not found.");
+        const [market] = await tx
+          .select()
+          .from(marketplace)
+          .where(
+            and(
+              eq(marketplace.repoId, input.repoId),
+              eq(marketplace.enabled, true),
+            ),
+          );
+        if (market)
+          throw new SkillError(409, "This repo is the workspace marketplace.");
         if (!input.choices) {
           if (!visible.id) throw new SkillError(404, "Repository not found.");
           return { id: visible.id };
@@ -1927,6 +1982,7 @@ export function createApp(
     );
     return db.transaction(async (tx) => {
       const a = c.get("access");
+      await lockWorkspace(tx, a.workspaceId);
       const files = await resolveText(tx, input.files, a);
       const { notes } = importedMetadata(files, name);
       const saved = await saveSkill(tx, c.get("access"), name, {

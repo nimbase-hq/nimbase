@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { blobStore } from "../server/blob-store.js";
+import { sql, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { test, expect } from "vitest";
 import { blob, pendingUpload } from "../server/db/schema.js";
@@ -13,6 +14,13 @@ test("versions, links and workspace copies retain attachment bytes until their l
   const bytes = new Uint8Array([0, 255, 254, 9]);
   const hash = createHash("sha256").update(bytes).digest("hex");
   const ref = { path: "icon.bin", hash, size: bytes.length };
+  await db.client.transaction(async (tx) => {
+    await blobStore(tx).has([hash], true);
+    const held = await tx.execute(
+      sql`select 1 from pg_locks where locktype='advisory' and pid=pg_backend_pid() and granted`,
+    );
+    expect(held.rows).toHaveLength(1);
+  });
   const files = [
     {
       path: "SKILL.md",

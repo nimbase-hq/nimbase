@@ -551,6 +551,7 @@ export const stackSkill = pgTable(
   (t) => [
     primaryKey({ columns: [t.stackId, t.skillId] }),
     unique().on(t.stackId, t.position),
+    index().on(t.skillId),
   ],
 );
 export const skillUse = pgTable(
@@ -577,6 +578,12 @@ export const marketplace = pgTable("marketplace", {
   prUrl: text("pr_url"),
   owned: jsonb().$type<string[]>().notNull().default([]),
   pending: jsonb().$type<string[]>().notNull().default([]),
+  enabled: boolean().notNull().default(true),
+  branchHead: text("branch_head"),
+  leaseUntil: time("lease_until"),
+  lastError: text("last_error"),
+  retryAfter: time("retry_after"),
+  failures: integer().notNull().default(0),
   dirty: boolean().notNull().default(true),
 });
 export const stackRepo = pgTable(

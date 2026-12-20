@@ -55,7 +55,7 @@ async function versionCopy(
 type Repo = typeof stackRepo.$inferSelect;
 async function members(db: Db, id: string) {
   return Promise.all(
-    (await stackMembers(db, id)).map(async (m) => {
+    (await stackMembers(db, id, true)).map(async (m) => {
       const [v] = await db
         .select({ latest: skillVersion.number })
         .from(skillVersion)
@@ -95,28 +95,60 @@ async function copy(
   repo: Repo,
   scan: Scan,
   member: { name: string; folder?: string | null },
+  skipped?: string[],
+  inputs?: Pick<
+    Awaited<ReturnType<typeof publicationMembers>>,
+    "allMembers" | "pluginFiles"
+  >,
 ) {
   const prefix = skillPrefix(repo, member);
   const excluded = new Set<string>();
   if (repo.marketplaceId && member.folder === "") {
-    for (const f of await storedPluginFiles(db, repo.stackId))
+    for (const f of inputs?.pluginFiles ??
+      (await storedPluginFiles(db, repo.stackId)))
       excluded.add(prefix + f.path);
     for (const path of ["plugin.json", ".claude-plugin/plugin.json"])
       excluded.add(prefix + path);
   }
+  const nested =
+    repo.marketplaceId && member.folder === ""
+      ? (inputs?.allMembers ?? (await stackMembers(db, repo.stackId)))
+          .filter((m) => m.folder !== "")
+          .map((m) => skillPrefix(repo, m))
+      : [];
   const entries = scan.tree.tree.filter(
     (e) =>
-      e.type === "blob" && e.path.startsWith(prefix) && !excluded.has(e.path),
+      e.type === "blob" &&
+      e.path.startsWith(prefix) &&
+      !excluded.has(e.path) &&
+      !nested.some((p) => e.path.startsWith(p)),
   );
-  if (entries.length > storageLimits.files)
+  if (!repo.marketplaceId && entries.length > storageLimits.files)
     throw new SkillError(400, limitMessage("files", storageLimits));
   const files: RepoFile[] = [];
   let total = 0;
   for (const e of entries) {
+    if (
+      repo.marketplaceId &&
+      (e.mode === "120000" ||
+        (e.size ?? 0) > storageLimits.attachment ||
+        files.length >= storageLimits.files)
+    ) {
+      skipped?.push("Skipped: " + e.path);
+      continue;
+    }
     if (e.mode === "120000") throw new Error("The skill contains a link.");
     if ((e.size ?? 0) > storageLimits.attachment)
       throw new SkillError(413, limitMessage("attachment", storageLimits));
     const bytes = await client.blob(repo.fullName, e.sha, scan.token);
+    if (
+      repo.marketplaceId &&
+      (bytes.length > storageLimits.attachment ||
+        total + bytes.length > storageLimits.total)
+    ) {
+      skipped?.push("Skipped: " + e.path);
+      continue;
+    }
     total += bytes.length;
     if (total > storageLimits.total)
       throw new SkillError(413, limitMessage("total", storageLimits));
@@ -219,21 +251,17 @@ export async function pullState(
   if (!repo.prNumber) return "none";
   const pull = await client.pull(repo.fullName, scan.token, repo.prNumber);
   if (!pull.merged && pull.state === "open") return "open";
-  if (pull.merged && branch !== scan.branch)
+  if (pull.merged && branch !== scan.branch && !("branchHead" in repo))
     await client.deleteBranch(repo.fullName, scan.token, branch);
   repo.prNumber = null;
   repo.prUrl = null;
   return pull.merged ? "merged" : "closed";
 }
 type Tracking = typeof stackRepoSkill.$inferSelect;
-export async function planStack(
+export async function publicationMembers(
   db: Db,
-  client: Client,
   repo: Repo,
-  scan: Scan,
-  name: string,
   state: Awaited<ReturnType<typeof pullState>>,
-  replace?: string,
 ) {
   const previous: Tracking[] = await db
     .select()
@@ -246,9 +274,37 @@ export async function planStack(
       row.resetting = false;
       row.conflict = false;
     }
+  const allMembers = await stackMembers(db, repo.stackId);
+  const published = await members(db, repo.stackId);
+  const versions = await Promise.all(
+    published.map(async (m) => {
+      const row = previous.find((r) => r.skillId === m.skillId);
+      const latest = await versionCopy(db, m.skillId, m.latest);
+      const base =
+        row && row.base !== m.latest
+          ? await versionCopy(db, m.skillId, row.base)
+          : latest;
+      return { member: m, latest, base };
+    }),
+  );
+  const pluginFiles = repo.marketplaceId
+    ? await storedPluginFiles(db, repo.stackId)
+    : [];
+  return { previous, allMembers, versions, pluginFiles };
+}
+export async function planStack(
+  db: Db,
+  client: Client,
+  repo: Repo,
+  scan: Scan,
+  name: string,
+  state: Awaited<ReturnType<typeof pullState>>,
+  replace?: string,
+  snapshot?: Awaited<ReturnType<typeof publicationMembers>>,
+) {
+  const inputs = snapshot ?? (await publicationMembers(db, repo, state));
+  const { previous, allMembers } = inputs;
   const skipped: string[] = [];
-  const bundleMembers: { name: string; folder: string | null; files: Files }[] =
-    [];
   const full = repo.fullName,
     id = repo.id;
   const changes: TreeChange[] = [],
@@ -262,7 +318,12 @@ export async function planStack(
     scan.tree.tree.some(
       (e) => e.mode === "120000" && /^\.claude\/skills\/[^/]+$/.test(e.path),
     );
-  for (const m of await members(db, repo.stackId)) {
+  const keep = new Set<string>();
+  for (const {
+    member: m,
+    latest: latestFiles,
+    base: baseFiles,
+  } of inputs.versions) {
     const old = previous.find((r) => r.skillId === m.skillId);
     const row = old ?? {
       stackRepoId: id,
@@ -273,7 +334,7 @@ export async function planStack(
       pending: null,
       resetting: false,
     };
-    const ours = await copy(db, client, repo, scan, m);
+    const ours = await copy(db, client, repo, scan, m, skipped, inputs);
     const permitted = (file: RepoFile) => {
       if (!repo.marketplaceId) return true;
       if (credentialFile(file.path)) return false;
@@ -282,7 +343,7 @@ export async function planStack(
         100 * 1024 * 1024
       )
         return true;
-      skipped.push(skillPrefix(repo, m) + file.path);
+      skipped.push("File too large: " + skillPrefix(repo, m) + file.path);
       return false;
     };
     const publishable = (files: RepoFile[]): RepoFile[] =>
@@ -295,13 +356,8 @@ export async function planStack(
               : [];
           })
         : files;
-    const latest = publishable(await versionCopy(db, m.skillId, m.latest));
-    if (repo.marketplaceId)
-      bundleMembers.push({ ...m, files: latest.filter((f) => "content" in f) });
-    const base =
-      row.base === m.latest
-        ? latest
-        : publishable(await versionCopy(db, m.skillId, row.base));
+    const latest = publishable(latestFiles);
+    const base = row.base === m.latest ? latest : publishable(baseFiles);
     row.resetting ||= replace === m.name;
     row.edited = ours.length > 0 && !sameCopy(ours, base);
     row.pending = null;
@@ -314,6 +370,7 @@ export async function planStack(
       { remote: full, nimbase: name },
     );
     const target = publishable(plan.files);
+    for (const file of target) keep.add(skillPrefix(repo, m) + file.path);
     row.conflict = plan.kind === "conflict";
     if (row.edited && !row.resetting) kept.push(m.name);
     if (row.conflict) conflicts.push(m.name);
@@ -352,7 +409,7 @@ export async function planStack(
           "100644";
         changes.push({
           path: prefix + path,
-          mode,
+          mode: repo.marketplaceId && mode === "120000" ? "100644" : mode,
           type: "blob",
           ...(content === undefined
             ? { sha: null }
@@ -394,7 +451,12 @@ export async function planStack(
     kept,
     conflicts,
     skipped,
-    bundleMembers,
+    keep,
+    removed: previous
+      .filter((p) => !rows.some((r) => r.skillId === p.skillId))
+      .flatMap((p) =>
+        allMembers.filter((m) => m.skillId === p.skillId).map((m) => m.name),
+      ),
   };
 }
 export async function publishPull(
@@ -407,12 +469,16 @@ export async function publishPull(
   changes: TreeChange[],
   title: string,
   body: string,
+  previousHead?: string | null,
 ) {
+  let branchHead: string | null = null;
   if ((changes.length || pr) && branch === scan.branch)
     throw new SkillError(409, "The delivery branch is the default branch.");
   if (!changes.length && pr) {
     await client.closePull(full, scan.token, pr);
-    await client.deleteBranch(full, scan.token, branch);
+    if (previousHead === undefined)
+      await client.deleteBranch(full, scan.token, branch);
+    else await client.deleteBranchAt(full, scan.token, branch, previousHead);
     pr = null;
     url = null;
   } else if (changes.length) {
@@ -431,6 +497,7 @@ export async function publishPull(
         scan.head.sha,
       )
     ).sha;
+    branchHead = head;
     await client.pointBranch(full, scan.token, branch, head, !!pr);
     if (pr) await client.updatePull(full, scan.token, pr, title, body);
     else {
@@ -446,7 +513,7 @@ export async function publishPull(
       url = pull.html_url;
     }
   }
-  return { pr, url };
+  return { pr, url, branchHead };
 }
 function displayFiles(files: RepoFile[]) {
   return files
@@ -761,7 +828,12 @@ export async function addRepos(
             await tx
               .select()
               .from(marketplace)
-              .where(eq(marketplace.repoId, r.repoId))
+              .where(
+                and(
+                  eq(marketplace.repoId, r.repoId),
+                  eq(marketplace.enabled, true),
+                ),
+              )
           ).length
         )
           throw new SkillError(

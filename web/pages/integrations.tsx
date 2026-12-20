@@ -89,17 +89,13 @@ function GitHubAccounts() {
   const [connecting, setConnecting] = useState<RepoTarget>();
   const [revision, refresh] = useState(0);
   const { data, error } = useResource("github/repos", installations, revision);
-  const connected = data?.some((i) => i.repos.length);
+
   const choices = useResource(
-    connected ? "marketplace/available" : null,
+    "marketplace/available",
     marketplaceChoices,
     revision,
   );
-  const market = useResource(
-    connected ? "marketplace" : null,
-    marketplaceState,
-    revision,
-  );
+  const market = useResource("marketplace", marketplaceState, revision);
   const [selected, select] = useState<{
     id: string;
     name: string;
@@ -302,10 +298,10 @@ function GitHubAccounts() {
           </Table>
         </Card>
       ))}
-      {connected && choices.data?.repos.length && market.data ? (
+      {market.data && (market.data.fullName || choices.data?.repos.length) ? (
         <Marketplace
           data={market.data}
-          repos={choices.data.repos}
+          repos={choices.data?.repos ?? []}
           changed={market.setData}
         />
       ) : null}

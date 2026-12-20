@@ -71,7 +71,8 @@ test("verifies installations, imports and reconciles skills through signed pushe
       clash: "local",
       invalid: "invalid",
     };
-    const server = createApp(db, auth, null, async (input, init) => {
+    const tasks: Promise<void>[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
       const url = new URL(String(input)),
         path = url.pathname;
       if (path.endsWith("/oauth/access_token"))
@@ -156,6 +157,9 @@ test("verifies installations, imports and reconciles skills through signed pushe
         });
       }
       throw new Error(path);
+    };
+    const server = createApp(db, auth, null, fetcher, (task) => {
+      tasks.push(task);
     });
     const request = (
       path: string,
@@ -262,7 +266,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       const result = await owner.request("skills/" + path, method, body);
       expect(result.status).toBe(409);
     }
-    const webhook = (
+    const webhook = async (
       event: string,
       valid = true,
       fields: Record<string, unknown> = {},
@@ -274,7 +278,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
         ref: "refs/heads/main",
         ...fields,
       });
-      return server.request("/api/github/webhook", {
+      const response = await server.request("/api/github/webhook", {
         method: "POST",
         body,
         headers: {
@@ -286,6 +290,8 @@ test("verifies installations, imports and reconciles skills through signed pushe
               : "bad"),
         },
       });
+      await Promise.all(tasks.splice(0));
+      return response;
     };
     expect((await webhook("push", false)).status).toBe(401);
     expect((await webhook("push")).status).toBe(204);

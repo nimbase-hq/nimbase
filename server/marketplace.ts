@@ -1,6 +1,8 @@
-import { and, eq, isNull, notInArray, or } from "drizzle-orm";
+import { gt, and, eq, isNull, notInArray, or } from "drizzle-orm";
 import {
   marketplace,
+  githubRepo,
+  importRun,
   workspace,
   skill as skillTable,
   stack,
@@ -10,6 +12,7 @@ import {
 } from "./db/schema.js";
 import {
   planStack,
+  publicationMembers,
   publishPull,
   pullState,
   availableRepos,
@@ -19,13 +22,23 @@ import { type github, type TreeChange } from "./github.js";
 import { readTree } from "./github-sync.js";
 import { pluginBundle, pluginBytes, credentialFile } from "./plugin-files.js";
 import { blobStore } from "./blob-store.js";
-import { catalog, catalogs, connections } from "./marketplace-catalog.js";
+import {
+  readCatalog,
+  catalog,
+  catalogs,
+  connections,
+} from "./marketplace-catalog.js";
 type Client = ReturnType<typeof github>;
 export async function marketplaceState(db: Db, workspaceId: string) {
   const [repo] = await db
     .select()
     .from(marketplace)
-    .where(eq(marketplace.workspaceId, workspaceId));
+    .where(
+      and(
+        eq(marketplace.workspaceId, workspaceId),
+        eq(marketplace.enabled, true),
+      ),
+    );
   const stacks = repo
     ? await db
         .select({ name: stack.name, id: stackRepo.id })
@@ -59,10 +72,11 @@ export async function marketplaceState(db: Db, workspaceId: string) {
   return {
     stacks,
     reviews,
+    error: repo?.lastError ?? null,
     fullName: repo?.fullName ?? null,
     status: !repo
       ? "not set up"
-      : reviews.length || repo.dirty
+      : reviews.length || repo.lastError || repo.dirty
         ? "needs review"
         : repo.prNumber
           ? "pull request open"
@@ -83,25 +97,101 @@ export async function chooseMarketplace(
       ).find((r) => r.fullName === fullName)
     : null;
   if (fullName && !found) throw new SkillError(404, "Repo unavailable.");
-  await db.transaction(async (tx) => {
-    await lockWorkspace(tx, workspaceId);
-    const [prior] = await tx
-      .select()
-      .from(marketplace)
-      .where(eq(marketplace.workspaceId, workspaceId));
-    if (prior && prior.repoId !== found?.repoId)
-      await tx
-        .delete(marketplace)
-        .where(eq(marketplace.workspaceId, workspaceId));
-    if (found && prior?.repoId !== found.repoId)
-      await tx.insert(marketplace).values({
-        workspaceId,
-        installationId: found.installationId,
-        repoId: found.repoId,
-        fullName: found.fullName,
-      });
-    if (found) await refreshMarketplace(tx, client, workspaceId, true);
-  });
+  const key = eq(marketplace.workspaceId, workspaceId);
+  const lease = new Date(Date.now() + 5 * 60_000);
+  const configure = (cleaned = false) =>
+    db.transaction(async (tx) => {
+      await lockWorkspace(tx, workspaceId);
+      const [prior] = await tx
+        .select()
+        .from(marketplace)
+        .where(eq(marketplace.workspaceId, workspaceId))
+        .for("update");
+      if (
+        found &&
+        (
+          await tx
+            .select()
+            .from(githubRepo)
+            .where(eq(githubRepo.repoId, found.repoId))
+        ).length
+      )
+        throw new SkillError(409, "This repo is a connected source.");
+      if (cleaned && prior?.leaseUntil?.getTime() !== lease.getTime())
+        throw new SkillError(409, "Marketplace settings changed. Try again.");
+      if (
+        !cleaned &&
+        prior?.leaseUntil &&
+        prior.leaseUntil > new Date() &&
+        prior.repoId !== found?.repoId
+      )
+        throw new SkillError(
+          409,
+          "Marketplace refresh in progress. Try again shortly.",
+        );
+      if (!cleaned && prior?.prNumber && prior.repoId !== found?.repoId) {
+        await tx.update(marketplace).set({ leaseUntil: lease }).where(key);
+        return prior;
+      }
+      if (prior)
+        await tx
+          .update(marketplace)
+          .set({
+            enabled: !!found,
+            dirty: !!found,
+            ...(cleaned && {
+              leaseUntil: null,
+              prNumber: null,
+              prUrl: null,
+              branchHead: null,
+            }),
+          })
+          .where(eq(marketplace.workspaceId, workspaceId));
+      if (prior && !found)
+        await tx
+          .delete(stackRepo)
+          .where(eq(stackRepo.marketplaceId, workspaceId));
+      if (found && prior && prior.repoId !== found.repoId)
+        await tx
+          .delete(marketplace)
+          .where(eq(marketplace.workspaceId, workspaceId));
+      if (found && prior?.repoId !== found.repoId)
+        await tx.insert(marketplace).values({
+          workspaceId,
+          installationId: found.installationId,
+          repoId: found.repoId,
+          fullName: found.fullName,
+        });
+      return null;
+    });
+  const old = await configure();
+  if (old?.prNumber) {
+    try {
+      const token = await client.token(old.installationId);
+      const pull = await client.pull(old.fullName, token, old.prNumber);
+      if (pull.state === "open")
+        await client.closePull(old.fullName, token, old.prNumber);
+      await client.deleteBranchAt(
+        old.fullName,
+        token,
+        "nimbase/marketplace",
+        old.branchHead,
+      );
+    } catch {
+      await db
+        .update(marketplace)
+        .set({ leaseUntil: null, ...(!found && { enabled: false }) })
+        .where(and(key, eq(marketplace.leaseUntil, lease)));
+      throw new SkillError(
+        409,
+        "Could not clean up " +
+          old.fullName +
+          ". Check GitHub access and retry.",
+      );
+    }
+    await configure(true);
+  }
+  if (found) await refreshMarketplace(db, client, workspaceId, true);
   return marketplaceState(db, workspaceId);
 }
 export async function refreshMarketplace(
@@ -111,42 +201,89 @@ export async function refreshMarketplace(
   force = false,
   reset?: { id: string; skill: string },
 ) {
-  await db.transaction(async (tx) => {
-    await lockWorkspace(tx, workspaceId);
-    const [repo] = await tx
-      .select()
-      .from(marketplace)
-      .where(eq(marketplace.workspaceId, workspaceId))
-      .for("update");
-    if (!repo || (!force && !repo.dirty)) return;
-    const [ws] = await tx
-      .select()
-      .from(workspace)
-      .where(eq(workspace.id, workspaceId));
-    const stacks = await tx
-      .select({ stack })
-      .from(stack)
-      .innerJoin(stackGrant, eq(stackGrant.stackId, stack.id))
-      .where(
-        and(
-          eq(stack.workspaceId, workspaceId),
-          eq(stackGrant.kind, "workspace"),
-          eq(stackGrant.subjectId, workspaceId),
-        ),
-      )
-      .orderBy(stack.name);
+  const key = eq(marketplace.workspaceId, workspaceId);
+  const until = new Date(Date.now() + 5 * 60_000);
+  const claimed = await db.transaction(async (tx) => {
+    const [r] = await tx.select().from(marketplace).where(key).for("update");
+    if (!r?.enabled) return;
+    if (
+      !force &&
+      (
+        await tx
+          .select({ id: importRun.userId })
+          .from(importRun)
+          .where(
+            and(
+              eq(importRun.workspaceId, workspaceId),
+              isNull(importRun.finishedAt),
+              gt(importRun.updatedAt, new Date(Date.now() - 5 * 60_000)),
+            ),
+          )
+          .limit(1)
+      ).length
+    )
+      return;
+    if (r.leaseUntil && r.leaseUntil > new Date()) {
+      if (reset)
+        throw new SkillError(
+          409,
+          "Marketplace refresh in progress. Retry the reset shortly.",
+        );
+      if (force)
+        await tx
+          .update(marketplace)
+          .set({ dirty: true, retryAfter: null })
+          .where(key);
+      return;
+    }
+    if (
+      !force &&
+      ((!r.dirty && !r.leaseUntil) ||
+        (r.retryAfter && r.retryAfter > new Date()))
+    )
+      return;
+    await tx
+      .update(marketplace)
+      .set({ leaseUntil: until, dirty: false })
+      .where(key);
+    return r;
+  });
+  if (!claimed) return;
+  const repo = claimed;
+  let claim = and(key, eq(marketplace.leaseUntil, until));
+  try {
+    const { ws, stacks, collision } = await db.transaction(async (tx) => {
+      const [ws] = await tx
+        .select()
+        .from(workspace)
+        .where(eq(workspace.id, workspaceId));
+      const stacks = await tx
+        .select({ stack })
+        .from(stack)
+        .innerJoin(stackGrant, eq(stackGrant.stackId, stack.id))
+        .where(
+          and(
+            eq(stack.workspaceId, workspaceId),
+            eq(stackGrant.kind, "workspace"),
+            eq(stackGrant.subjectId, workspaceId),
+          ),
+        )
+        .orderBy(stack.name);
+
+      const [collision] = await tx
+        .select({ id: stackRepo.id })
+        .from(stackRepo)
+        .innerJoin(stack, eq(stack.id, stackRepo.stackId))
+        .where(
+          and(
+            eq(stackRepo.repoId, repo.repoId),
+            eq(stack.name, "marketplace"),
+            isNull(stackRepo.marketplaceId),
+          ),
+        );
+      return { ws, stacks, collision };
+    });
     const names = stacks.map((s) => s.stack.name);
-    const [collision] = await tx
-      .select({ id: stackRepo.id })
-      .from(stackRepo)
-      .innerJoin(stack, eq(stack.id, stackRepo.stackId))
-      .where(
-        and(
-          eq(stackRepo.repoId, repo.repoId),
-          eq(stack.name, "marketplace"),
-          isNull(stackRepo.marketplaceId),
-        ),
-      );
     if (collision)
       throw new SkillError(
         409,
@@ -161,10 +298,34 @@ export async function refreshMarketplace(
       );
     const state = await pullState(client, repo, scan, branch);
     if (state === "merged") repo.owned = repo.pending;
+    const indexes = new Map<string, string | undefined>();
+    for (const path of catalogs) {
+      const entry = scan.tree.tree.find((e) => e.path === path);
+      if (entry && (entry.type !== "blob" || entry.mode === "120000"))
+        throw new SkillError(409, "Invalid marketplace file: " + path);
+      const existing = entry
+        ? (await client.blob(repo.fullName, entry.sha, scan.token)).toString()
+        : undefined;
+      indexes.set(path, existing);
+      for (const item of readCatalog(path, existing).plugins) {
+        const source =
+          typeof item.source === "string"
+            ? item.source
+            : item.source?.source === "local"
+              ? item.source.path
+              : null;
+        if (
+          names.includes(item.name) &&
+          source === "./plugins/" + item.name &&
+          !repo.owned.includes(item.name)
+        )
+          repo.owned.push(item.name);
+      }
+    }
     const changes: TreeChange[] = [],
       body: string[] = [],
       keep = new Set<string>(),
-      skillFolders: string[] = [];
+      planned = new Set<string>();
     async function write(path: string, content: Buffer, binary = false) {
       keep.add(path);
       const entry = scan.tree.tree.find((e) => e.path === path);
@@ -185,64 +346,81 @@ export async function refreshMarketplace(
           : { content: content.toString() }),
       });
     }
-    for (const { stack: s } of stacks) {
-      const folder = "plugins/" + s.name;
-      if (
-        !repo.owned.includes(s.name) &&
-        scan.tree.tree.some(
-          (e) => e.path === folder || e.path.startsWith(folder + "/"),
-        )
-      )
-        throw new SkillError(
-          409,
-          "Marketplace folder already exists: " + folder,
-        );
-      await tx
-        .insert(stackRepo)
-        .values({
-          stackId: s.id,
-          marketplaceId: workspaceId,
-          repoId: repo.repoId,
-          installationId: repo.installationId,
-          fullName: repo.fullName,
-          folder,
-          defaultBranch: scan.branch,
-        })
-        .onConflictDoNothing();
-      const [target] = await tx
-        .select()
-        .from(stackRepo)
-        .where(
-          and(
-            eq(stackRepo.stackId, s.id),
-            eq(stackRepo.marketplaceId, workspaceId),
-          ),
-        );
+    const tracking: {
+      id: string;
+      rows: (typeof stackRepoSkill.$inferInsert)[];
+    }[] = [];
+    const publications = await db.transaction(
+      async (tx) => {
+        const result = [];
+        for (const { stack: s } of stacks) {
+          const folder = "plugins/" + s.name;
+          if (
+            !repo.owned.includes(s.name) &&
+            scan.tree.tree.some(
+              (e) => e.path === folder || e.path.startsWith(folder + "/"),
+            )
+          )
+            throw new SkillError(
+              409,
+              "Marketplace folder already exists: " + folder,
+            );
+          await tx
+            .insert(stackRepo)
+            .values({
+              stackId: s.id,
+              marketplaceId: workspaceId,
+              repoId: repo.repoId,
+              installationId: repo.installationId,
+              fullName: repo.fullName,
+              folder,
+              defaultBranch: scan.branch,
+            })
+            .onConflictDoNothing();
+          const [target] = await tx
+            .select()
+            .from(stackRepo)
+            .where(
+              and(
+                eq(stackRepo.stackId, s.id),
+                eq(stackRepo.marketplaceId, workspaceId),
+              ),
+            );
+          const inputs = await publicationMembers(tx, target, state);
+          const bundleMembers = inputs.versions.map(({ member, latest }) => ({
+            ...member,
+            files: latest
+              .filter((f) => "content" in f)
+              .filter((f) => !credentialFile(f.path)),
+          }));
+          const [plugin] = await pluginBundle(tx, s, bundleMembers, folder);
+          result.push({ s, target, inputs, plugin, folder });
+        }
+        return result;
+      },
+      { isolationLevel: "repeatable read" },
+    );
+    for (const { s, target, inputs, plugin, folder } of publications) {
       const plan = await planStack(
-        tx,
+        db,
         client,
         target,
         scan,
         s.name,
         state,
         reset?.id === target.id ? reset.skill : undefined,
+        inputs,
       );
       changes.push(...plan.changes);
       for (const skill of new Set([...plan.kept, ...plan.conflicts]))
         body.push("Review: " + s.name + "/" + skill);
-      for (const path of new Set(plan.skipped))
-        body.push("File too large: " + path);
-      await tx
-        .delete(stackRepoSkill)
-        .where(eq(stackRepoSkill.stackRepoId, target.id));
-      if (plan.rows.length) await tx.insert(stackRepoSkill).values(plan.rows);
-      const [plugin, ...skills] = await pluginBundle(
-        tx,
-        s,
-        plan.bundleMembers,
-        folder,
-      );
-      for (const skill of skills) skillFolders.push(skill.name + "/");
+      for (const path of new Set(plan.skipped)) body.push(path);
+      tracking.push({ id: target.id, rows: plan.rows });
+      for (const name of plan.removed)
+        body.push("Removed: " + s.name + "/" + name);
+
+      for (const path of plan.keep) keep.add(path);
+      for (const change of plan.changes) planned.add(change.path);
       const declared = new Set<string>();
       async function writePluginFile(
         path: string,
@@ -269,7 +447,7 @@ export async function refreshMarketplace(
       for (const f of files)
         await writePluginFile(f.path, Buffer.from(f.content), false);
       for (const f of plugin.attachments ?? [])
-        await writePluginFile(f.path, await blobStore(tx).get(f.hash), true);
+        await writePluginFile(f.path, await blobStore(db).get(f.hash), true);
       if (!repo.owned.includes(s.name)) body.push("Added: " + s.name);
     }
     const owned = new Set([...repo.owned, ...names]);
@@ -280,7 +458,7 @@ export async function refreshMarketplace(
         owned.has(name) &&
         e.type === "blob" &&
         !keep.has(e.path) &&
-        !skillFolders.some((prefix) => e.path.startsWith(prefix))
+        !planned.has(e.path)
       )
         changes.push({
           path: e.path,
@@ -299,11 +477,7 @@ export async function refreshMarketplace(
     }
     for (const name of repo.owned.filter((n) => !names.includes(n)))
       body.push("Removed: " + name);
-    for (const path of catalogs) {
-      const entry = scan.tree.tree.find((e) => e.path === path);
-      const existing = entry
-        ? (await client.blob(repo.fullName, entry.sha, scan.token)).toString()
-        : undefined;
+    for (const [path, existing] of indexes) {
       await write(
         path,
         Buffer.from(
@@ -319,7 +493,20 @@ export async function refreshMarketplace(
       );
     }
     for (const name of updated) body.push("Updated: " + name);
-    const { pr, url } = await publishPull(
+    const renewed = new Date(Date.now() + 5 * 60_000);
+    const [latest] = await db
+      .update(marketplace)
+      .set({ leaseUntil: renewed })
+      .where(claim)
+      .returning({ dirty: marketplace.dirty });
+    if (!latest) return;
+    claim = and(key, eq(marketplace.leaseUntil, renewed));
+    if (latest.dirty && !reset) {
+      await db.update(marketplace).set({ leaseUntil: null }).where(claim);
+      await refreshMarketplace(db, client, workspaceId);
+      return;
+    }
+    const { pr, url, branchHead } = await publishPull(
       client,
       repo.fullName,
       scan,
@@ -329,31 +516,69 @@ export async function refreshMarketplace(
       changes,
       "Update workspace marketplace",
       body.join("\n"),
+      repo.branchHead,
     );
-    await tx.delete(stackRepo).where(
-      and(
-        eq(stackRepo.marketplaceId, workspaceId),
-        stacks.length
-          ? notInArray(
-              stackRepo.stackId,
-              stacks.map((s) => s.stack.id),
-            )
-          : undefined,
-      ),
-    );
-    await tx
-      .update(stackRepo)
-      .set({ prNumber: pr, prUrl: url, checkedAt: new Date() })
-      .where(eq(stackRepo.marketplaceId, workspaceId));
-    await tx
+    const again = await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(marketplace)
+        .where(claim)
+        .for("update");
+      if (!current) return false;
+      for (const target of tracking) {
+        await tx
+          .delete(stackRepoSkill)
+          .where(eq(stackRepoSkill.stackRepoId, target.id));
+        if (target.rows.length)
+          await tx.insert(stackRepoSkill).values(target.rows);
+      }
+      await tx.delete(stackRepo).where(
+        and(
+          eq(stackRepo.marketplaceId, workspaceId),
+          stacks.length
+            ? notInArray(
+                stackRepo.stackId,
+                stacks.map((s) => s.stack.id),
+              )
+            : undefined,
+        ),
+      );
+      await tx
+        .update(stackRepo)
+        .set({ prNumber: pr, prUrl: url, checkedAt: new Date() })
+        .where(eq(stackRepo.marketplaceId, workspaceId));
+      await tx
+        .update(marketplace)
+        .set({
+          leaseUntil: null,
+          lastError: null,
+          retryAfter: null,
+          failures: 0,
+          branchHead,
+          prNumber: pr,
+          prUrl: url,
+          owned: pr ? repo.owned : names,
+          pending: names,
+        })
+        .where(eq(marketplace.workspaceId, workspaceId));
+      return current.dirty;
+    });
+    if (again) await refreshMarketplace(db, client, workspaceId);
+  } catch (error) {
+    const message = (error instanceof Error ? error.message : "Refresh failed.")
+      .split("\n")[0]
+      .slice(0, 240);
+    await db
       .update(marketplace)
       .set({
-        dirty: false,
-        prNumber: pr,
-        prUrl: url,
-        owned: pr ? repo.owned : names,
-        pending: names,
+        dirty: true,
+        leaseUntil: null,
+        failures: repo.failures + 1,
+        lastError: message + " Check the repo and refresh.",
+        retryAfter: new Date(
+          Date.now() + Math.min(60, 2 ** repo.failures) * 60_000,
+        ),
       })
-      .where(eq(marketplace.workspaceId, workspaceId));
-  });
+      .where(claim);
+  }
 }

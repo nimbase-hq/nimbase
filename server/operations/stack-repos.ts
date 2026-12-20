@@ -147,7 +147,7 @@ export const repoOperations = [
         const m = await marketplaceState(db, a.workspaceId);
         return [
           m.fullName,
-          m.status,
+          m.error ?? m.status,
           m.prUrl,
           ...m.reviews.map((r) => r.stack + "/" + r.skill + " · needs review"),
           available
@@ -210,7 +210,7 @@ export const repoOperations = [
           throw new SkillError(400, "Choose one marketplace repo.");
         const m = await chooseMarketplace(db, client, a.workspaceId, repos[0]);
         return [
-          m.fullName + " · " + m.status,
+          m.fullName + " · " + (m.error ?? m.status),
           m.prUrl,
           "Merge the pull request, then connect your platform.",
           ...m.connections.map(
@@ -273,7 +273,10 @@ export const repoOperations = [
           return "Marketplace turned off. Use add_stack_to_repos to set it up again.";
         }
         await refreshMarketplace(db, client, a.workspaceId, true);
-        return "Marketplace checked. Use list_stack_repos to inspect it.";
+        return (
+          (await marketplaceState(db, a.workspaceId)).error ??
+          "Marketplace checked. Use list_stack_repos to inspect it."
+        );
       }
       if (!a.stackId) throw new SkillError(400, "Choose a stack.");
       if (remove) {

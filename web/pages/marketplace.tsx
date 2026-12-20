@@ -14,6 +14,7 @@ import { PullRequest } from "./stack-repos";
 
 export const marketplaceState = z.object({
   fullName: z.string().nullable(),
+  error: z.string().nullable().optional(),
   status: z.enum([
     "not set up",
     "pull request open",
@@ -77,7 +78,7 @@ export function Marketplace({
               <span className="flex-1 font-mono">{data.fullName}</span>
               <span>
                 {data.status === "needs review"
-                  ? "Needs a look"
+                  ? (data.error ?? "Needs a look")
                   : data.status === "pull request open"
                     ? "Update open"
                     : "Up to date"}
@@ -91,20 +92,19 @@ export function Marketplace({
                   }}
                 />
               )}
-              {data.reviews.length ? (
+              {data.reviews.length > 0 && (
                 <Button asChild>
                   <Link to="/integrations/marketplace">Review</Link>
                 </Button>
-              ) : (
-                <>
-                  <Button variant="bare" onClick={picker}>
-                    Change
-                  </Button>
-                  <Button variant="bare" onClick={() => show("off")}>
-                    Turn off
-                  </Button>
-                </>
               )}
+              {repos.length > 0 && (
+                <Button variant="bare" onClick={picker}>
+                  Change
+                </Button>
+              )}
+              <Button variant="bare" onClick={() => show("off")}>
+                Turn off
+              </Button>
             </div>
             <div className="border-line-soft flex gap-4 border-t px-4 py-3">
               <span className="text-ink-faint w-14">Stacks</span>

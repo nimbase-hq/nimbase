@@ -36,6 +36,7 @@ export function validState(state: string, access: Access) {
 }
 const repo = z.object({
   id: z.number(),
+  node_id: z.string().optional(),
   full_name: z.string(),
   default_branch: z.string(),
   private: z.boolean(),
@@ -151,7 +152,11 @@ export function github(fetcher: typeof fetch) {
       return result;
     },
     repo: (full: string, token: string) =>
-      api("/repos/" + full, token, repo.pick({ default_branch: true })),
+      api(
+        "/repos/" + full,
+        token,
+        repo.pick({ default_branch: true, node_id: true }),
+      ),
     tree: (full: string, branch: string, token: string) =>
       api(
         "/repos/" +
@@ -229,6 +234,52 @@ export function github(fetcher: typeof fetch) {
       api("/repos/" + full + "/pulls/" + number, token, z.unknown(), "PATCH", {
         state: "closed",
       }),
+    async deleteBranchAt(
+      full: string,
+      token: string,
+      branch: string,
+      head: string | null,
+    ) {
+      if (!head) return;
+      const info = await api(
+        "/repos/" + full,
+        token,
+        repo.pick({ default_branch: true, node_id: true }),
+      );
+      if (info.default_branch === branch || !info.node_id) return;
+      await api(
+        "/graphql",
+        token,
+        z.object({
+          data: z
+            .object({
+              updateRefs: z
+                .object({ clientMutationId: z.string().nullable() })
+                .nullable(),
+            })
+            .nullable()
+            .optional(),
+          errors: z.array(z.unknown()).optional(),
+        }),
+        "POST",
+        {
+          query:
+            "mutation DeleteBranch($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }",
+          variables: {
+            input: {
+              repositoryId: info.node_id,
+              refUpdates: [
+                {
+                  name: "refs/heads/" + branch,
+                  beforeOid: head,
+                  afterOid: "0".repeat(40),
+                },
+              ],
+            },
+          },
+        },
+      );
+    },
     async deleteBranch(full: string, token: string, branch: string) {
       try {
         await api(

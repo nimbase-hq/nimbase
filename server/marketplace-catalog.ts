@@ -5,6 +5,22 @@ export const catalogs = [
   ".agents/plugins/marketplace.json",
   ".cursor-plugin/marketplace.json",
 ];
+export function readCatalog(path: string, existing: string | undefined) {
+  let value;
+  try {
+    value = existing === undefined ? { plugins: [] } : JSON.parse(existing);
+  } catch {
+    throw new SkillError(409, "Invalid marketplace file: " + path);
+  }
+  if (
+    !Array.isArray(value?.plugins) ||
+    value.plugins.some(
+      (p: { name?: unknown } | null) => typeof p?.name !== "string",
+    )
+  )
+    throw new SkillError(409, "Invalid marketplace file: " + path);
+  return value;
+}
 export function catalog(
   path: string,
   existing: string | undefined,
@@ -14,13 +30,18 @@ export function catalog(
   updated: Set<string>,
 ) {
   const codex = path === catalogs[1];
-  const value = existing === undefined ? { plugins: [] } : JSON.parse(existing);
-  if (!Array.isArray(value.plugins))
-    throw new SkillError(409, "Invalid marketplace file: " + path);
+  const value = readCatalog(path, existing);
   const plugins = value.plugins.filter(
-    (entry: { name: string; source?: string | { path?: string } }) => {
+    (entry: {
+      name: string;
+      source?: string | { source?: string; path?: string };
+    }) => {
       const source =
-        typeof entry.source === "string" ? entry.source : entry.source?.path;
+        typeof entry.source === "string"
+          ? entry.source
+          : entry.source?.source === "local"
+            ? entry.source.path
+            : undefined;
       return (
         !owned.includes(entry.name) || source !== "./plugins/" + entry.name
       );
@@ -65,10 +86,12 @@ export function catalog(
     JSON.stringify(
       {
         ...value,
-        name,
-        ...(codex
-          ? { interface: { ...value.interface, displayName: workspace } }
-          : { owner: { ...value.owner, name: workspace } }),
+        ...(existing === undefined && {
+          name,
+          ...(codex
+            ? { interface: { ...value.interface, displayName: workspace } }
+            : { owner: { ...value.owner, name: workspace } }),
+        }),
         plugins,
       },
       null,

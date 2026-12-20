@@ -104,7 +104,7 @@ test("workspace tools follow membership and describe the caller's directory", as
     expect(await client.call("get_workspace")).toBe(
       [
         "Workspace: Fenmere · you are " + who + " · public links allowed",
-        "Marketplace · not set up",
+        ...(client === admin ? ["Marketplace · not set up"] : []),
         "People:",
         "- Aster · " + email + " · member · teams: Design",
         "- Rowan · rowan@fenmere.example · admin",
@@ -202,6 +202,7 @@ test("team and workspace patches are atomic and deleting a team removes its gran
   expect(
     await admin.call("update_workspace", { name: "Vale", public_links: false }),
   ).toBe("Renamed the workspace to Vale. Public links are now blocked.");
+  expect(await member.call("get_workspace")).not.toContain("Marketplace");
   expect(await member.call("get_workspace")).toContain(
     "Workspace: Vale · you are Aster (member) · public links blocked",
   );

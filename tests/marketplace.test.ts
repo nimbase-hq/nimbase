@@ -11,6 +11,10 @@ import {
   skill,
   stack,
   stackSkill,
+  membership,
+  skillGrant,
+  marketplace,
+  githubRepo,
   stackRepo,
 } from "../server/db/schema.js";
 import { replacePluginFiles } from "../server/plugin-files.js";
@@ -32,23 +36,45 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
   });
   const repos = ["vale/library", "vale/archive"].map((full_name, id) => ({
     id: id + 1,
+    node_id: "node-" + id,
     full_name,
     default_branch: "main",
     private: true,
   }));
   const foreign = { name: "outside", source: "./other" };
   const main: Record<string, string> = {
-    [catalogs[0]]: JSON.stringify({ plugins: [foreign] }),
+    [catalogs[0]]: JSON.stringify({
+      name: "original",
+      owner: { name: "Original" },
+      plugins: [foreign],
+    }),
     "other/readme": "keep",
   };
   let proposal = { ...main },
     merged = false,
+    truncated = false,
+    branchTip = "proposal",
+    closed = 0,
+    deleted = 0,
+    treeWrites = 0,
     updates = 0,
     opened = 0,
     lastBody = "";
+  let beforeTree: (() => Promise<void>) | undefined;
   const fetcher: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname,
       body = JSON.parse(String(init?.body ?? "{}"));
+    if (path === "/graphql") {
+      const [ref] = body.variables.input.refUpdates;
+      expect(ref.name).toBe("refs/heads/nimbase/marketplace");
+      expect(ref.afterOid).toBe("0".repeat(40));
+      if (ref.beforeOid !== branchTip)
+        return Response.json({ errors: [{ message: "Reference changed" }] });
+      deleted++;
+      return Response.json({
+        data: { updateRefs: { clientMutationId: null } },
+      });
+    }
     if (path.endsWith("access_tokens")) return Response.json({ token: "ok" });
     if (path === "/installation/repositories")
       return Response.json({ repositories: repos, total_count: 2 });
@@ -57,7 +83,11 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     if (route === "/commits")
       return Response.json([
         {
-          sha: "head",
+          sha:
+            new URL(String(input)).searchParams.get("sha") ===
+            "nimbase/marketplace"
+              ? branchTip
+              : "head",
           commit: {
             tree: { sha: "tree" },
             message: "Update",
@@ -65,17 +95,19 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
           },
         },
       ]);
-    if (route === "/git/trees/tree")
+    if (route === "/git/trees/tree") {
+      await beforeTree?.();
       return Response.json({
         sha: "tree",
-        truncated: false,
+        truncated,
         tree: Object.keys(main).map((path) => ({
           path,
           sha: Buffer.from(path).toString("hex"),
-          mode: "100644",
+          mode: path.endsWith("/link") ? "120000" : "100644",
           type: "blob",
         })),
       });
+    }
     if (route.startsWith("/git/blobs/"))
       return Response.json({
         encoding: "base64",
@@ -84,6 +116,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         ).toString("base64"),
       });
     if (route === "/git/trees") {
+      treeWrites++;
       proposal = { ...main };
       for (const change of body.tree as TreeChange[]) {
         if ("content" in change) proposal[change.path] = change.content;
@@ -96,8 +129,10 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       expect(body.ref).toBe("refs/heads/nimbase/marketplace");
       return Response.json({});
     }
-    if (route === "/git/refs/heads/nimbase/marketplace")
+    if (route === "/git/refs/heads/nimbase/marketplace") {
+      if (init?.method === "DELETE") deleted++;
       return Response.json({});
+    }
     if (route === "/pulls") {
       expect(body.base).toBe("main");
       expect(body.head).toBe("nimbase/marketplace");
@@ -110,6 +145,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     }
     if (route.startsWith("/pulls/")) {
       if (init?.method === "PATCH") {
+        if (body.state === "closed") closed++;
         updates++;
         lastBody = body.body;
         return Response.json({});
@@ -123,8 +159,12 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     }
     throw Error(route);
   };
-  const server = createApp(db, auth, null, fetcher),
-    second = createApp(db, auth, null, fetcher);
+  const tasks: Promise<void>[] = [];
+  const wait = (task: Promise<void>) => {
+    tasks.push(task);
+  };
+  const server = createApp(db, auth, null, fetcher, wait),
+    second = createApp(db, auth, null, fetcher, wait);
   const request = async (
     path: string,
     method = "GET",
@@ -136,6 +176,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       headers: { cookie: owner.cookie, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+    await Promise.all(tasks);
     const value = await res.text();
     expect(res.ok, value).toBe(true);
     return value ? JSON.parse(value) : null;
@@ -159,7 +200,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         .privateKey.export({ type: "pkcs8", format: "pem" })
         .toString(),
     });
-    for (const name of ["guide", "notes", "loose"])
+    for (const name of ["guide", "notes", "loose", "entry"])
       await request("skills", "POST", {
         name,
         description: "Notes",
@@ -182,6 +223,16 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       .update(stackSkill)
       .set({ folder: "extras/notes" })
       .where(eq(stackSkill.stackId, imported.id));
+    const [root] = await db.client
+      .select()
+      .from(skill)
+      .where(eq(skill.name, "entry"));
+    await db.client.insert(stackSkill).values({
+      stackId: imported.id,
+      skillId: root.id,
+      folder: "",
+      position: 10,
+    });
     const [version] = await db.client
       .select({ id: skillVersion.id })
       .from(skillVersion)
@@ -241,7 +292,11 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     expect(Object.keys(proposal).join(" ")).not.toContain("loose");
     for (const catalog of catalogs) {
       const parsed = JSON.parse(proposal[catalog]);
-      expect(parsed.name).toBe("vale-workshop");
+      expect(parsed.name).toBe(
+        catalog === catalogs[0] ? "original" : "vale-workshop",
+      );
+      if (catalog === catalogs[0])
+        expect(parsed.owner).toEqual({ name: "Original" });
       const entries = parsed.plugins;
       if (catalog === catalogs[0]) expect(entries.shift()).toEqual(foreign);
       expect(entries.map((e: { name: string }) => e.name)).toEqual([
@@ -268,7 +323,42 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         },
         instance,
       );
-    await save("Fourth");
+    let enter!: () => void, resume!: () => void;
+    const entered = new Promise<void>((done) => {
+      enter = done;
+    });
+    const release = new Promise<void>((done) => {
+      resume = done;
+    });
+    beforeTree = () => {
+      enter();
+      return release;
+    };
+    try {
+      const first = await server.request("/api/skills/guide/files", {
+        method: "PUT",
+        headers: { cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          files: saved.files.map((f: { path: string; content: string }) => ({
+            ...f,
+            content: f.content.replace("Last", "Fourth"),
+          })),
+          message: "Fourth",
+        }),
+      });
+      expect(first.ok).toBe(true);
+      await entered;
+      const current = await db.client.select().from(marketplace);
+      expect(current[0].leaseUntil!.getTime()).toBeGreaterThan(Date.now());
+      await db.client
+        .update(marketplace)
+        .set({ dirty: true })
+        .where(eq(marketplace.workspaceId, ws.id));
+    } finally {
+      beforeTree = undefined;
+      resume();
+    }
+    await Promise.all(tasks);
     expect(updates).toBe(1);
     await Promise.all([save("Fifth"), save("Sixth", second)]);
     expect(updates).toBe(2);
@@ -277,6 +367,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     );
     merge();
     main[path] = main[path].replace("First", "Repo edit");
+    main["plugins/imported/extras/notes/link"] = "elsewhere";
     const payload = JSON.stringify({
       installation: { id: 91 },
       ref: "refs/heads/main",
@@ -297,6 +388,8 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       ).status,
     ).toBe(204);
     expect((await request("marketplace")).status).toBe("needs review");
+    expect(lastBody).toContain("Skipped: plugins/imported/extras/notes/link");
+    expect(proposal["plugins/imported/extras/notes/link"]).toBeUndefined();
     await save("Seventh");
     expect(proposal[path]).toContain("Repo edit");
     expect(proposal[path]).toContain("Seventh");
@@ -335,12 +428,192 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         (p: { name: string }) => p.name,
       ),
     ).toEqual(["outside", "imported"]);
+    merge();
+    const maker = await person("Ash", "ash@vale.example");
+    await db.client
+      .insert(membership)
+      .values({ userId: maker.userId, workspaceId: ws.id, role: "admin" });
+    await db.client
+      .update(stack)
+      .set({ createdBy: maker.userId })
+      .where(eq(stack.id, imported.id));
+    await db.client.insert(skillGrant).values({
+      kind: "user",
+      subjectId: maker.userId,
+      level: "edit",
+      skillId: root.id,
+    });
+    await db.client
+      .update(membership)
+      .set({ role: "member" })
+      .where(eq(membership.userId, maker.userId));
+    await request("marketplace", "PUT", { fullName: repos[0].full_name });
+    expect(proposal["plugins/imported/SKILL.md"]).toBeDefined();
+    expect(proposal["plugins/imported/extras/notes/SKILL.md"]).toBeUndefined();
+    expect(lastBody).toContain("Removed: imported/notes");
+    expect(lastBody).not.toContain("Review: imported/entry");
+    merge();
+    await db.client
+      .delete(skillGrant)
+      .where(eq(skillGrant.subjectId, maker.userId));
+    expect((await db.client.select().from(marketplace))[0].dirty).toBe(true);
+    const counts = {
+      found: 300,
+      total: 300,
+      imported: 0,
+      skipped: 0,
+      folders: [],
+      done: false,
+    };
+    await request("import", "PUT", counts);
+    const before = treeWrites;
+    for (let offset = 0; offset < 300; offset += 25) {
+      await Promise.all(
+        Array.from({ length: 25 }, async (_, n) => {
+          const response = await server.request("/api/skills", {
+            method: "POST",
+            headers: {
+              cookie: owner.cookie,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              name: "import-" + (offset + n),
+              description: "Imported",
+              instructions: "Instructions",
+            }),
+          });
+          expect(response.status).toBe(201);
+        }),
+      );
+      await Promise.all(tasks);
+      expect(treeWrites).toBe(before);
+    }
+    await request("import", "PUT", { ...counts, imported: 300, done: true });
+    expect(treeWrites - before).toBe(1);
+    expect(proposal["plugins/imported/SKILL.md"]).toBeUndefined();
+    expect(lastBody).toContain("Removed: imported/entry");
+    const previousIndex = main[catalogs[0]];
+    main[catalogs[0]] = JSON.stringify({
+      plugins: [{ name: "imported", source: "./foreign" }],
+    });
+    expect(
+      (await request("marketplace", "PUT", { fullName: repos[0].full_name }))
+        .error,
+    ).toContain("Marketplace entry already exists: imported");
+    main[catalogs[0]] = previousIndex;
+    main[catalogs[0]] = "{";
+    const broken = await request("marketplace", "PUT", {
+      fullName: repos[0].full_name,
+    });
+    expect(broken.error).toContain(catalogs[0]);
+    const failed = (await db.client.select().from(marketplace))[0];
+    expect(failed.retryAfter!.getTime()).toBeGreaterThan(Date.now());
+    await request("import", "PUT", { ...counts, done: true });
+    expect((await db.client.select().from(marketplace))[0].failures).toBe(2);
+    merge();
+    const fixed = await request("marketplace", "PUT", {
+      fullName: repos[0].full_name,
+    });
+    expect(fixed.error).toBeNull();
+    truncated = true;
+    expect(
+      (await request("marketplace", "PUT", { fullName: repos[0].full_name }))
+        .error,
+    ).toContain("truncated");
+    truncated = false;
+    branchTip = "someone-elses-commit";
+    const retained = deleted;
+    await request("marketplace", "PUT", { fullName: null });
+    expect(deleted).toBe(retained);
+    branchTip = "proposal";
+    const resumed = await request("marketplace", "PUT", {
+      fullName: repos[0].full_name,
+    });
+    expect(resumed.error).toBeNull();
+    const catalogCopies = catalogs.map((path) => main[path]);
+    for (const path of catalogs) main[path] = JSON.stringify({ plugins: [] });
+    await db.client
+      .update(marketplace)
+      .set({ owned: [], pending: [], prNumber: null });
+    expect(
+      (await request("marketplace", "PUT", { fullName: repos[0].full_name }))
+        .error,
+    ).toContain("Marketplace folder already exists: plugins/imported");
+    catalogs.forEach((path, i) => {
+      main[path] = catalogCopies[i];
+    });
+    expect(
+      (await request("marketplace", "PUT", { fullName: repos[0].full_name }))
+        .error,
+    ).toBeNull();
+    const source = await server.request("/api/github/repos", {
+      method: "POST",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ installationId: "91", repoId: "1" }),
+    });
+    expect(await source.text()).toContain("workspace marketplace");
+    await db.client.insert(githubRepo).values({
+      workspaceId: ws.id,
+      installationId: "91",
+      repoId: "2",
+      fullName: repos[1].full_name,
+      defaultBranch: "main",
+      connectedBy: owner.userId,
+    });
+    const blocked = await server.request("/api/marketplace", {
+      method: "PUT",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({ fullName: repos[1].full_name }),
+    });
+    expect(await blocked.text()).toContain("connected source");
+    await db.client.delete(githubRepo).where(eq(githubRepo.repoId, "2"));
+    const rename = async (full_name: string) => {
+      const body = JSON.stringify({
+        action: "renamed",
+        installation: { id: 91 },
+        repository: { ...repos[0], full_name },
+      });
+      const response = await server.request("/api/github/webhook", {
+        method: "POST",
+        headers: {
+          "x-github-event": "repository",
+          "x-hub-signature-256":
+            "sha256=" +
+            createHmac("sha256", "test-hook").update(body).digest("hex"),
+        },
+        body,
+      });
+      expect(response.status).toBe(204);
+    };
+    await rename("vale/renamed");
+    expect((await request("marketplace")).fullName).toBe("vale/renamed");
+    expect(
+      (
+        await db.client
+          .select()
+          .from(stackRepo)
+          .where(eq(stackRepo.marketplaceId, ws.id))
+      ).every((r) => r.fullName === "vale/renamed"),
+    ).toBe(true);
+    await rename(repos[0].full_name);
+    await db.client
+      .update(marketplace)
+      .set({ dirty: false, leaseUntil: new Date(0) })
+      .where(eq(marketplace.workspaceId, ws.id));
+    await request("import", "PUT", { ...counts, done: true });
+    expect(
+      (await db.client.select().from(marketplace))[0].leaseUntil,
+    ).toBeNull();
     await request("stacks/imported", "DELETE");
     expect(
       Object.keys(proposal).some((p) => p.startsWith("plugins/imported/")),
     ).toBe(false);
     expect(main["other/readme"]).toBe("keep");
+    const previousDeletes = deleted,
+      previousClosed = closed;
     await request("marketplace", "PUT", { fullName: repos[1].full_name });
+    expect(deleted).toBe(previousDeletes + 1);
+    expect(closed).toBe(previousClosed + 1);
     expect((await request("marketplace")).fullName).toBe(repos[1].full_name);
     await request("marketplace", "PUT", { fullName: null });
     const count = updates + opened;
@@ -350,4 +623,4 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
   } finally {
     Object.assign(env, settings);
   }
-});
+}, 30000);

@@ -122,12 +122,13 @@ function open({
         ]
       : [],
     "marketplace/available": {
-      repos: writable
-        ? [
-            { fullName: "brackenmoor/tools", public: false },
-            { fullName, public: true },
-          ]
-        : [],
+      repos:
+        connected && writable
+          ? [
+              { fullName: "brackenmoor/tools", public: false },
+              { fullName, public: true },
+            ]
+          : [],
     },
     marketplace: { ...chosen, ...state },
   };
@@ -230,9 +231,13 @@ test.each([
   { connected: false, marker: "Connect GitHub" },
   { writable: false, marker: "Not connected" },
 ])("hides marketplace for %o", async (opts) => {
-  open(opts);
+  open({ ...opts, state: empty });
   await screen.findByText(opts.marker);
   expect(screen.queryByText("Plugin marketplace")).toBeNull();
+});
+test("configured marketplace stays available without selectable repos", async () => {
+  open({ connected: false, writable: false });
+  expect(await screen.findByText("Turn off")).toBeTruthy();
 });
 test.each([true, false])("stack publication %s", async (published) => {
   open({

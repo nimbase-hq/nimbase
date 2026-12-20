@@ -35,7 +35,8 @@ export async function readTree(
   const { default_branch: branch } = await client.repo(full, token);
   const head = await client.commit(full, branch, "", token);
   const tree = await client.tree(full, head.commit.tree.sha, token);
-  if (tree.truncated) throw new Error("This repo is too large to scan.");
+  if (tree.truncated)
+    throw new Error("GitHub returned a truncated repository tree.");
   return { token, branch, head, tree };
 }
 async function detect(

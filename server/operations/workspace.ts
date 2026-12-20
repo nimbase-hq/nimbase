@@ -46,12 +46,22 @@ export const workspaceOperations = [
           .where(eq(workspace.id, m.workspaceId));
         const { people, teams } = await directory(tx, ws.id);
         const me = people.find((p) => p.id === m.userId)!;
-        const market = await marketplaceState(tx, ws.id);
+        const market =
+          m.role === "admin" ? await marketplaceState(tx, ws.id) : null;
         const lines = [
           `Workspace: ${ws.name} · you are ${me.name} (${me.role}) · public links ${ws.publicLinks ? "allowed" : "blocked"}`,
-          ["Marketplace", market.fullName, market.status, market.prUrl]
-            .filter(Boolean)
-            .join(" · "),
+          ...(market
+            ? [
+                [
+                  "Marketplace",
+                  market.fullName,
+                  market.error ?? market.status,
+                  market.prUrl,
+                ]
+                  .filter(Boolean)
+                  .join(" · "),
+              ]
+            : []),
           ...block(
             "People",
             people.map((p) =>

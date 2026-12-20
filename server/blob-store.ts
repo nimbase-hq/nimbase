@@ -68,18 +68,28 @@ export async function sweepUploads(db: Db) {
     .select()
     .from(pendingUpload)
     .where(lt(pendingUpload.createdAt, new Date(Date.now() - 86400000)))
-    .limit(32)
-    .for("update", { skipLocked: true });
+    .orderBy(pendingUpload.hash)
+    .limit(32);
   for (const row of stale) {
     await lockBlob(db, row.hash);
-    await consumeUploads(db, row, [row.hash]);
+    const expired = await db
+      .delete(pendingUpload)
+      .where(
+        and(
+          owner(row),
+          eq(pendingUpload.hash, row.hash),
+          lt(pendingUpload.createdAt, new Date(Date.now() - 86400000)),
+        ),
+      )
+      .returning();
+    if (!expired.length) continue;
     const remaining = await db
       .select()
       .from(pendingUpload)
       .where(eq(pendingUpload.hash, row.hash));
     if (!remaining.some((r) => r.userId === row.userId))
       await attachmentBucket?.removeTemporary(row.userId, row.hash);
-    if (row.disposable && !remaining.length) {
+    if (expired[0].disposable && !remaining.length) {
       const deleted = await db
         .delete(blob)
         .where(
@@ -150,6 +160,7 @@ export async function receiveUpload(
   hash: string,
   bytes: Buffer,
 ) {
+  await lockBlob(db, hash);
   const rows = await db
     .update(pendingUpload)
     .set({ verified: true })
@@ -184,6 +195,7 @@ export async function verifyUploads(
     );
   for (const { hash } of pending)
     await database.transaction(async (db) => {
+      await lockBlob(db, hash);
       const [pending] = await db
         .select()
         .from(pendingUpload)
@@ -197,7 +209,6 @@ export async function verifyUploads(
         )
         .for("update");
       if (!pending) return;
-      await lockBlob(db, hash);
       const promoted = await bucket.promote(
         caller.userId,
         hash,
@@ -254,6 +265,9 @@ export function blobStore(db: Db, caller?: Access): BlobStore {
       } else await insert(db);
     },
     async has(hashes: string[], binaryOnly = false) {
+      if (binaryOnly)
+        for (const hash of [...new Set(hashes)].sort())
+          await lockBlob(db, hash);
       const rows = await db
         .select({ hash: blob.hash, size: blob.size })
         .from(blob)
@@ -336,6 +350,9 @@ export async function resolveText(
     throw new SkillError(400, limitMessage("files", storageLimits));
   if (refs.reduce((sum, f) => sum + f.size, 0) > blobStore(db).limits.total)
     throw new SkillError(413, limitMessage("total", storageLimits));
+  if (caller)
+    for (const hash of [...new Set(refs.map((f) => f.hash))].sort())
+      await lockBlob(db, hash);
   const rows = await db
     .select({ hash: blob.hash, content: blob.content, size: blob.size })
     .from(blob)
