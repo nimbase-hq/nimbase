@@ -158,7 +158,7 @@ function Detail({ name }: { name: string }) {
               </TabsPanel>
               <TabsPanel value="Files" className="py-5">
                 <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-                  <Files data={data} />
+                  <Files data={data} source={"skills/" + data.name} />
                   <aside className="min-w-0 lg:w-72 [&>section]:mb-6">
                     <Needs needs={data.needs} />
                     <section>
@@ -331,11 +331,17 @@ export const publicSkill = skillDetail.pick({
   createdAt: true,
   instructions: true,
   files: true,
+  attachments: true,
 });
 export function Files({
   data,
+  source,
 }: {
-  data: Pick<z.infer<typeof publicSkill>, "instructions" | "files">;
+  source: string;
+  data: Pick<
+    z.infer<typeof publicSkill>,
+    "instructions" | "files" | "attachments"
+  >;
 }) {
   const [path, setPath] = useState("SKILL.md");
   const shown = data?.files.find((f) => f.path === path)?.content ?? "";
@@ -357,6 +363,15 @@ export function Files({
           >
             <span className="min-w-0 truncate">{f.path}</span>
           </Button>
+        ))}
+        {data.attachments?.map((f) => (
+          <a
+            download={f.path.split("/").at(-1)}
+            key={f.path}
+            href={"/api/" + source + "/attachments/" + f.hash}
+          >
+            {f.path} · {f.size} bytes · Download
+          </a>
         ))}
       </nav>
       <Card className="min-w-0 flex-1 p-6">
@@ -411,7 +426,7 @@ function PublicDetail({ token }: { token: string }) {
           </a>
         </Button>
         <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-          <Files data={data} />
+          <Files data={data} source={path} />
         </div>
       </main>
     </>

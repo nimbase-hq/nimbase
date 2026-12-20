@@ -175,7 +175,7 @@ function Member({ path, position }: { path: string; position: string }) {
             <Download path={path} />
           </div>
           <div className="grid gap-3">
-            <Files data={data} />
+            <Files data={data} source={path} />
           </div>
         </>
       );

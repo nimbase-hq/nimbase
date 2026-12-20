@@ -47,22 +47,21 @@ test("groups outer folders, ignores resource files and validates each skill", as
 });
 test.each([
   [
-    "200 files",
+    "500 files",
     Object.fromEntries(
-      Array.from({ length: 200 }, (_, i) => [String(i), new Uint8Array()]),
+      Array.from({ length: 500 }, (_, i) => [String(i), new Uint8Array()]),
     ),
   ],
-  ["1 MB", { big: new Uint8Array(1048577).fill(32) }],
+  ["3 MB", { big: new Uint8Array(3 * 1048576 + 1).fill(32) }],
   [
-    "4 MB",
+    "25 MB",
     Object.fromEntries(
-      Array.from({ length: 4 }, (_, i) => [
+      Array.from({ length: 25 }, (_, i) => [
         String(i),
         new Uint8Array(1048576).fill(32),
       ]),
     ),
   ],
-  ["UTF-8", { binary: new Uint8Array([255]) }],
 ] as const)("rejects a skill exceeding %s", async (reason, extra) => {
   const rows = await archive({
     "bad/SKILL.md": doc("bad"),
@@ -76,8 +75,8 @@ test.each([
 });
 test("bounds archive expansion", async () => {
   await expect(
-    archive({ huge: new Uint8Array(16 * 1048576 + 1) }),
-  ).rejects.toThrow("16 MB");
+    archive({ huge: new Uint8Array(26 * 1048576 + 1) }),
+  ).rejects.toThrow("26 MB");
 });
 
 test.each(["", "bundle/"])(

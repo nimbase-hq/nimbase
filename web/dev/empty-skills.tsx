@@ -25,7 +25,6 @@ const rows: ArchiveSkill[] = [
       checked,
       status: checked ? "New" : "Name taken",
       files: [],
-      skipped: [],
     };
   });
 export default function EmptyPreview() {

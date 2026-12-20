@@ -1,3 +1,4 @@
+import { fileLimits } from "../../shared/file-limits";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, test, vi } from "vitest";
 import {
@@ -129,6 +130,14 @@ function serve(
   unsent: string[] = [],
 ) {
   const fetch = vi.fn(async (path: string, options: RequestInit) => {
+    if (path === "/api/blobs/limits") return Response.json(fileLimits);
+    if (path === "/api/blobs/prepare")
+      return Response.json(
+        JSON.parse(String(options.body)).map((ref: { hash: string }) => ({
+          ...ref,
+          stored: true,
+        })),
+      );
     if (path === "/api/skills/notes/files") return Response.json(detail);
     if (path === "/api/people")
       return Response.json([{ ...session.user, role: "admin" }]);
@@ -696,9 +705,7 @@ test("uploads one zipped skill folder and reports binary files", async () => {
   });
   const file = new File([new Uint8Array(bytes)], "notes.skill");
   await user.upload(screen.getByLabelText("Upload a file"), file);
-  expect(
-    await screen.findByText(/Skipped \(not text\): notes\/icon/),
-  ).toBeTruthy();
+  expect(await screen.findByText(/Imported notes/)).toBeTruthy();
   expect(fetch).toHaveBeenCalledWith(
     "/api/skills/notes/files",
     expect.objectContaining({ method: "PUT" }),

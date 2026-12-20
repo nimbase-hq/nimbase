@@ -1,6 +1,11 @@
+import {
+  rawAttachment,
+  storeAttachments,
+  storageLimits,
+} from "./blob-store.js";
+import { fileText, limitMessage } from "../shared/file-limits.js";
 import { saveIntoStack } from "./stacks.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { isUtf8 } from "node:buffer";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import {
@@ -11,9 +16,9 @@ import {
   type Db,
 } from "./skills.js";
 
-function signature(secret: string, payload: string) {
+function signature(secret: string, payload: string, purpose = "upload") {
   return createHmac("sha256", secret)
-    .update("upload:" + payload)
+    .update(purpose + ":" + payload)
     .digest("base64url");
 }
 export function uploadToken(
@@ -86,9 +91,6 @@ export function ignoredSkillFile(path: string) {
     parts.includes(".git")
   );
 }
-export function isSkillText(data: Buffer) {
-  return isUtf8(data) && !data.includes(0);
-}
 export function* tarEntries(tar: Buffer, onGlobal?: (data: Buffer) => void) {
   let nextPath: string | undefined, globalPath: string | undefined;
   for (let i = 0; i < tar.length;) {
@@ -136,21 +138,19 @@ export function* tarEntries(tar: Buffer, onGlobal?: (data: Buffer) => void) {
 }
 function unpack(tar: Buffer) {
   const files: { path: string; content: string }[] = [];
-  const skipped: string[] = [];
+  const attachments: ReturnType<typeof rawAttachment>[] = [];
   for (const { path, data } of tarEntries(tar)) {
     const size = data.length;
     if (ignoredSkillFile(path)) continue;
-    if (!isSkillText(data)) {
-      skipped.push(path.replace(/[\r\n]/g, " "));
-      continue;
-    }
-    if (size > 1024 * 1024)
-      throw new SkillError(400, "Keep each file within 1 MB.");
-    if (files.length >= 200)
-      throw new SkillError(400, "Use at most 200 files.");
-    files.push({ path, content: data.toString() });
+    if (size > storageLimits.attachment)
+      throw new SkillError(413, limitMessage("attachment", storageLimits));
+    if (files.length + attachments.length >= storageLimits.files)
+      throw new SkillError(400, limitMessage("files", storageLimits));
+    const content = fileText(data);
+    if (content === undefined) attachments.push(rawAttachment(path, data));
+    else files.push({ path, content });
   }
-  return { files, skipped };
+  return { files, attachments };
 }
 async function archive(request: Request) {
   const reader = request.body?.getReader();
@@ -163,7 +163,10 @@ async function archive(request: Request) {
     size += value.length;
     if (size > 4 * 1024 * 1024) {
       await reader.cancel();
-      throw new SkillError(413, "Keep the archive within 4 MB.");
+      throw new SkillError(
+        413,
+        "Keep the archive within 4 MB. Use the CLI for larger skills.",
+      );
     }
     chunks.push(value);
   }
@@ -174,7 +177,10 @@ async function archive(request: Request) {
   } catch (e) {
     if (e instanceof SkillError) throw e;
     if (e instanceof Error && "code" in e && e.code === "ERR_BUFFER_TOO_LARGE")
-      throw new SkillError(413, "Keep the unpacked archive within 16 MB.");
+      throw new SkillError(
+        413,
+        "Keep the unpacked archive within 16 MB. Use the CLI for larger skills.",
+      );
     invalid();
   }
 }
@@ -187,7 +193,7 @@ export async function upload(
 ) {
   try {
     const { userId, workspaceId, agent, stack } = credential(secret, token);
-    const { files, skipped } = await archive(request);
+    const { files, attachments } = await archive(request);
     const { name, notes } = importedMetadata(
       files,
       request.headers.get("x-folder") ?? "",
@@ -198,13 +204,14 @@ export async function upload(
       { userId, workspaceId },
       name,
       stack,
-      (tx) =>
+      async (tx) =>
         saveSkill(
           tx,
           { userId, workspaceId },
           name,
           {
             kind: "files",
+            attachments: await storeAttachments(tx, attachments),
             files,
             message:
               Buffer.from(request.headers.get("x-message") ?? "", "latin1")
@@ -225,12 +232,46 @@ export async function upload(
         (added
           ? (unchanged ? " Added to " : " and added to ") + stack + "."
           : "") +
-        (notes.length ? "\n" + notes.join(". ") : "") +
-        (skipped.length ? "\nSkipped (not text): " + skipped.join(", ") : ""),
+        (notes.length ? "\n" + notes.join(". ") : ""),
     );
   } catch (e) {
     return e instanceof SkillError
       ? new Response(e.message, { status: e.status })
       : new Response("Upload failed.", { status: 500 });
   }
+}
+
+const downloadClaims = z.object({
+  userId: z.string(),
+  workspaceId: z.string(),
+  name: z.string(),
+  skillId: z.string(),
+  version: z.number(),
+  hash: z.string(),
+  expires: z.number(),
+});
+export function downloadToken(
+  secret: string,
+  claims: Omit<z.infer<typeof downloadClaims>, "expires">,
+) {
+  const payload = Buffer.from(
+    JSON.stringify({ ...claims, expires: Date.now() + 600000 }),
+  ).toString("base64url");
+  return payload + "." + signature(secret, payload, "download");
+}
+export function downloadCredential(secret: string, token: string) {
+  const match = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if (
+    match &&
+    timingSafeEqual(
+      Buffer.from(match[2]),
+      Buffer.from(signature(secret, match[1], "download")),
+    )
+  ) {
+    const claims = downloadClaims.parse(
+      JSON.parse(Buffer.from(match[1], "base64url").toString()),
+    );
+    if (claims.expires > Date.now()) return claims;
+  }
+  throw new SkillError(404, "Invalid or expired download link.");
 }

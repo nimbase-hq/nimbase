@@ -1,6 +1,6 @@
 import { test, expect } from "vitest";
-import { createHmac, generateKeyPairSync } from "node:crypto";
-import { db, auth, person, connector } from "./app.js";
+import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
+import { app, db, auth, person, connector } from "./app.js";
 import { createApp } from "../server/app.js";
 import { env } from "../server/env.js";
 import {
@@ -52,6 +52,27 @@ test("delivers and reconciles stack copies through pull requests", async () => {
           })
         ).status,
       ).toBe(201);
+    const bytes = Buffer.from([0, 127, 255]);
+    const hash = createHash("sha256").update(bytes).digest("hex");
+    expect(
+      (
+        await app.request("/api/blobs/" + hash, {
+          method: "PUT",
+          headers: { cookie: owner.cookie },
+          body: bytes,
+        })
+      ).status,
+    ).toBe(204);
+    const firstGuide = await (await owner.request("skills/guide")).json();
+    expect(
+      (
+        await owner.request("skills/guide/files", "PUT", {
+          files: firstGuide.files,
+          attachments: [{ path: "icon", hash, size: bytes.length }],
+          message: "Add icon",
+        })
+      ).status,
+    ).toBe(200);
     await owner.request("stacks", "POST", { name: "kit", description: "Kit" });
     await owner.request("stacks/kit", "PUT", { skills: ["guide", "notes"] });
     const repos = ["ledger-api", "archive", "broken"].map((name, i) => ({
@@ -107,11 +128,19 @@ test("delivers and reconciles stack copies through pull requests", async () => {
             mode: path === ".claude/skills/guide" ? "120000" : "100644",
           })),
         });
+      if (route === "/git/blobs") {
+        expect(body).toEqual({
+          content: bytes.toString("base64"),
+          encoding: "base64",
+        });
+        return Response.json({ sha: hash });
+      }
       if (route.startsWith("/git/blobs/"))
         return Response.json({
           encoding: "base64",
           content: Buffer.from(
             store[Buffer.from(route.slice(11), "hex").toString()],
+            "latin1",
           ).toString("base64"),
         });
       if (route === "/git/trees") {
@@ -213,7 +242,10 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         .sort(),
     ).toEqual(
       ["guide", "notes"].flatMap((n) =>
-        ["SKILL.md", "example.txt"].map((p) => ".claude/skills/" + n + "/" + p),
+        (n === "guide"
+          ? ["SKILL.md", "example.txt", "icon"]
+          : ["SKILL.md", "example.txt"]
+        ).map((p) => ".claude/skills/" + n + "/" + p),
       ),
     );
     expect(
@@ -246,6 +278,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     async function accept() {
       for (const f of changes.get(full)!)
         if ("content" in f) files[f.path] = f.content;
+        else if (f.sha === hash) files[f.path] = bytes.toString("latin1");
         else delete files[f.path];
       mergedPulls.add(ledgerPull);
       await push();
@@ -343,7 +376,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       message:
         "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
     });
-    expect((await action("/" + id)).skills[0].latest).toBe(4);
+    expect((await action("/" + id)).skills[0].latest).toBe(5);
     const conflictPr = (await status()).pr;
     await edit(
       instructions.replace("First", "Newest").replace("Last", "Latest"),
@@ -397,7 +430,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         skill: "guide",
         action: "use_everywhere",
       }),
-    ).toContain("latest 6");
+    ).toContain("latest 7");
     expect(writes).toEqual([
       "PATCH /pulls/" + ledgerPull,
       "DELETE /git/refs/heads/nimbase/kit",
@@ -406,8 +439,8 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     expect((await status()).pr).toBeNull();
     const promoted = stackRepoDetail.parse(await action("/" + id));
     expect(promoted.skills[0]).toMatchObject({
-      base: 6,
-      latest: 6,
+      base: 7,
+      latest: 7,
       status: "current",
     });
     expect(
@@ -436,6 +469,24 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       edits: 0,
       pr: null,
     });
+    const iconPath = path.replace("SKILL.md", "icon");
+    files[iconPath] = "\0changed";
+    const snapshot = await (await owner.request("skills/guide")).json();
+    await owner.request("skills/guide/files", "PUT", {
+      files: snapshot.files,
+      attachments: [],
+      message: "Remove icon",
+    });
+    await action("/update", "POST");
+    expect((await action("/" + id)).skills[0].status).toBe("conflict");
+    expect(changes.get(full)).toContainEqual({
+      path: iconPath,
+      type: "blob",
+      mode: "100644",
+      sha: null,
+    });
+    expect(files[iconPath]).toBe("\0changed");
+    await accept();
     const sharedGuide = await (await owner.request("skills/guide")).json();
     files[path] =
       files[path].trimEnd().replace("Repo note", "Repo ending") + "\n";

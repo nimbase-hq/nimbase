@@ -119,6 +119,20 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(reports).toBe(2);
     expect(enter).toHaveBeenCalledOnce();
     expect(await fs.stat(links).catch(() => null)).toBeNull();
+    const index = join(home, ".nimbase", "skills.json");
+    const records = JSON.parse(await fs.readFile(index, "utf8"));
+    const same = records.find((r: { name: string }) => r.name === "same");
+    same.hash = createHash("sha256")
+      .update(
+        JSON.stringify([
+          [
+            "SKILL.md",
+            await fs.readFile(join(root, "same", "SKILL.md"), "utf8"),
+          ],
+        ]),
+      )
+      .digest("hex");
+    await fs.writeFile(index, JSON.stringify(records));
     await fs.writeFile(join(root, "same", ".DS_Store"), Buffer.from([255]));
     for (const n of ["changed", "both", "keep"])
       await fs.writeFile(join(root, n, "local"), "edit");
@@ -130,6 +144,11 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     await create("blocked");
     await create("fresh");
     expect(await command(["status"])).toBe(0);
+    expect(
+      JSON.parse(await fs.readFile(index, "utf8")).find(
+        (r: { name: string }) => r.name === "same",
+      ).hash,
+    ).toMatch(/^v2:/);
     expect(reports).toBe(2);
     for (const line of [
       "1 up to date.",
@@ -181,6 +200,10 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       "---\nname: native\ndescription: Guide\n---\nFirst",
     );
     await fs.writeFile(join(folder, ".notes"), "notes");
+    const binary = Buffer.from([0, 255, 128, 13, 10]);
+    await fs.writeFile(join(folder, "image"), binary);
+    for (let i = 0; i < 5; i++)
+      await fs.writeFile(join(folder, "text-" + i), String(i).repeat(1048576));
     const beforePublish = reports;
     expect(await command(["publish", "native"])).toBe(0);
     expect(reports).toBe(beforePublish + 1);
@@ -192,11 +215,16 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await fs.readlink(join(root, "native"))).toBe(folder);
     expect(await command(["status"])).toBe(0);
     expect(output.some((line) => line.includes("native"))).toBe(false);
+    await fs.writeFile(join(folder, "image"), Buffer.from([1, 0, 255]));
+    expect(await command(["status"])).toBe(0);
+    expect(output).toContain("changed here   native");
+    await fs.writeFile(join(folder, "image"), binary);
     await update("native");
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(await fs.readFile(join(folder, "SKILL.md"), "utf8")).toContain(
       "Second",
     );
+    expect(await fs.readFile(join(folder, "image"))).toEqual(binary);
     expect(await fs.readFile(join(folder, ".notes"), "utf8")).toBe("notes");
     await fs.writeFile(
       join(links, "blocked", "SKILL.md"),

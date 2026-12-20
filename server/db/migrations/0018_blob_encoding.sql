@@ -1,0 +1,1 @@
+ALTER TABLE "blob" ADD COLUMN "binary" boolean DEFAULT false NOT NULL;

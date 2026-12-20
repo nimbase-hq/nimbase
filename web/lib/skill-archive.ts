@@ -1,4 +1,10 @@
 import {
+  megabyte,
+  limitMessage,
+  fileText,
+  fileLimits,
+} from "../../shared/file-limits";
+import {
   omitCopies,
   join,
   repoShape,
@@ -9,16 +15,21 @@ export type ArchiveSkill = {
   folder: string;
   name: string;
   files: { path: string; content: string }[];
+  attachments?: { path: string; bytes: Uint8Array }[];
   status: "New" | "Invalid" | "Name taken" | "Imported" | "Failed";
   reason?: string;
   notes?: string[];
-  skipped: string[];
   checked: boolean;
 };
 
-export async function readArchive(file: File, visible: readonly string[]) {
-  const limit = 16 * 1048576;
-  if (file.size > limit) throw new Error("Keep the archive within 16 MB.");
+export async function readArchive(
+  file: File,
+  visible: readonly string[],
+  limits = fileLimits,
+) {
+  const limit = limits.total + megabyte;
+  if (file.size > limit)
+    throw new Error("Keep the archive within " + limit / megabyte + " MB.");
   const [{ unzipSync }, { importDocument }, { pluginNeedsFile }] =
     await Promise.all([
       import("fflate"),
@@ -45,7 +56,9 @@ export async function readArchive(file: File, visible: readonly string[]) {
           ? Math.max(entry.size, entry.originalSize)
           : entry.originalSize;
       if (unpacked > limit)
-        throw new Error("Keep the unpacked archive within 16 MB.");
+        throw new Error(
+          "Keep the unpacked archive within " + limit / megabyte + " MB.",
+        );
       return true;
     },
   });
@@ -107,41 +120,36 @@ export async function readArchive(file: File, visible: readonly string[]) {
       folder,
       name: basename || "SKILL.md",
       files: [],
-      skipped: [],
       checked: false,
       status: "Invalid",
     };
     try {
       let total = 0;
       for (const [path, bytes] of entries) {
-        let content;
-        try {
-          content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-          if (content.includes("\0")) throw new Error();
-        } catch {
-          if (groups.size > 1) throw new Error(path + " is not UTF-8 text.");
-          row.skipped.push(folder + path);
-          continue;
-        }
         total += bytes.length;
-        if (bytes.length > 1048576)
-          throw new Error("Keep each file within 1 MB.");
-        if (total > 4 * 1048576)
-          throw new Error("Keep each skill within 4 MB.");
-        if (row.files.length >= 200) throw new Error("Use at most 200 files.");
-        row.files.push({ path, content });
+        if (total > limits.total)
+          throw new Error(limitMessage("total", limits));
+        if (row.files.length + (row.attachments?.length ?? 0) >= limits.files)
+          throw new Error(limitMessage("files", limits));
+        if (bytes.length > limits.attachment)
+          throw new Error(limitMessage("attachment", limits));
+        const content = fileText(bytes);
+        if (content === undefined)
+          (row.attachments ??= []).push({ path, bytes });
+        else row.files.push({ path, content });
       }
       const inherited = pluginNeedsFile(
         row.files,
         inheritedByFolder.get(folder),
       );
       if (inherited) {
-        if (row.files.length >= 200) throw new Error("Use at most 200 files.");
+        if (row.files.length + (row.attachments?.length ?? 0) >= limits.files)
+          throw new Error(limitMessage("files", limits));
         if (
           total + new TextEncoder().encode(inherited.content).length >
-          4 * 1048576
+          limits.total
         )
-          throw new Error("Keep each skill within 4 MB.");
+          throw new Error(limitMessage("total", limits));
         row.files.push(inherited);
       }
       const fields = importDocument(

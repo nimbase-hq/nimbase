@@ -1,3 +1,6 @@
+import { limitsSchema } from "../../shared/file-limits";
+import { prepareFiles } from "../../shared/file-transfer";
+import { z } from "zod";
 import { useRef, useState } from "react";
 import { summary } from "../../shared/skills";
 import { request, RequestError } from "../lib/api";
@@ -9,9 +12,26 @@ import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { Tooltip } from "./ui/tooltip";
 
-function upload(row: ArchiveSkill) {
+async function upload(row: ArchiveSkill) {
+  const manifest = await prepareFiles(
+    row.files,
+    row.attachments ?? [],
+    (refs) => request("blobs/prepare", z.unknown(), "POST", refs),
+    async (target, bytes) => {
+      if (
+        !(
+          await fetch(target.url, {
+            method: target.method,
+            headers: target.headers,
+            body: new Uint8Array(bytes),
+          })
+        ).ok
+      )
+        throw new Error("Attachment upload failed.");
+    },
+  );
   return request("skills/" + row.name + "/files", summary, "PUT", {
-    files: row.files,
+    ...manifest,
     createOnly: true,
     message: "Upload skill folder",
   });
@@ -34,7 +54,11 @@ export function ZipImport({
   const action = useAction();
   const selected = archive?.rows.filter((row) => row.checked) ?? [];
   async function choose(file: File) {
-    const rows = await readArchive(file, visible);
+    const rows = await readArchive(
+      file,
+      visible,
+      await request("blobs/limits", limitsSchema),
+    );
     if (rows.length === 1) {
       const row = rows[0];
       if (row.reason) throw new Error(row.reason);
@@ -43,10 +67,7 @@ export function ZipImport({
         "Imported " +
           row.name +
           "." +
-          (row.notes?.length ? " " + row.notes.join(". ") : "") +
-          (row.skipped.length
-            ? " Skipped (not text): " + row.skipped.join(", ")
-            : ""),
+          (row.notes?.length ? " " + row.notes.join(". ") : ""),
       );
       close();
     } else setArchive({ filename: file.name, rows });

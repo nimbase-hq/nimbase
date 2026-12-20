@@ -1,8 +1,10 @@
+import { rawAttachment, storageLimits } from "./blob-store.js";
+import { fileText, megabyte } from "../shared/file-limits.js";
 import { omitCopies } from "../shared/repo-shape.js";
 import { pluginNeedsFile } from "../shared/import-needs.js";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
-import { tarEntries, isSkillText } from "./uploads.js";
+import { tarEntries } from "./uploads.js";
 import { SkillError, importedMetadata, validate } from "./skills.js";
 import { groupSkills, repoShape, join } from "./repo-shape.js";
 
@@ -132,30 +134,37 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
   const skills = Array.from(groupSkills(selected), ([folder, blobs]) => {
     const files: { path: string; content: string }[] = [],
       skipped: string[] = [];
+    const attachments: ReturnType<typeof rawAttachment>[] = [];
     let notes: string[] = [];
     let name = folder.split("/").pop() || repo.split("/")[1],
       description = "",
       reason: string | undefined;
     try {
-      if (blobs.length > 400)
-        throw new SkillError(400, "Use at most 400 candidate files.");
+      if (blobs.length > storageLimits.files * 2)
+        throw new SkillError(
+          400,
+          "Use at most " + storageLimits.files * 2 + " candidate files.",
+        );
       for (const blob of blobs) {
-        if (blob.data.length > 1048576 || !isSkillText(blob.data)) {
-          if (
-            blob.data.length > 1048576 &&
-            blob.path === join(folder, "SKILL.md")
-          )
-            throw new SkillError(400, "Keep each file within 1 MB.");
+        const path = blob.path.slice(folder ? folder.length + 1 : 0);
+        if (path === "SKILL.md" && blob.data.length > storageLimits.text)
+          throw new SkillError(
+            413,
+            "Keep SKILL.md within " + storageLimits.text / megabyte + " MB.",
+          );
+        if (blob.data.length > storageLimits.attachment) {
           skipped.push(
             blob.path +
-              (blob.data.length > 1048576 ? " exceeds 1 MB." : " is not text."),
+              " exceeds " +
+              storageLimits.attachment / megabyte +
+              " MB.",
           );
           continue;
         }
-        files.push({
-          path: blob.path.slice(folder ? folder.length + 1 : 0),
-          content: blob.data.toString(),
-        });
+        const content = fileText(blob.data);
+        if (content === undefined)
+          attachments.push(rawAttachment(path, blob.data));
+        else files.push({ path, content });
       }
       const inherited = pluginNeedsFile(files, pluginNeeds);
       if (inherited) files.push(inherited);
@@ -164,7 +173,7 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
         name,
         repo.split("/")[1],
       ));
-      validate(name, files, true);
+      validate(name, files, true, attachments);
     } catch (e) {
       if (!(e instanceof SkillError)) throw e;
       reason = e.message;
@@ -174,6 +183,7 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       name,
       description,
       files,
+      attachments,
       skipped,
       notes,
       reason,

@@ -45,6 +45,12 @@ export const needs = z
       items.length,
     "Give each need a unique name.",
   );
+export const blobRef = z.object({
+  hash: z.string().regex(/^[a-f0-9]{64}$/),
+  size: z.number().int().nonnegative(),
+});
+export const attachment = blobRef.extend({ path: z.string() });
+export type Attachment = z.infer<typeof attachment>;
 export const file = z.object({ path: z.string(), content: z.string() });
 export const createSkill = z.object({
   name: skillName,
@@ -123,6 +129,7 @@ export const skillDetail = summary.extend({
   instructions: z.string(),
   message: z.string(),
   files: z.array(file),
+  attachments: z.array(attachment).optional(),
 });
 export const named = z.object({
   name: z.string("Add a name.").trim().min(1, "Add a name."),

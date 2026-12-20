@@ -1,6 +1,12 @@
+import {
+  rawAttachment,
+  storeAttachments,
+  storageLimits,
+} from "./blob-store.js";
+import { fileText, limitMessage, megabyte } from "../shared/file-limits.js";
 import { folderOrder } from "../shared/repo-shape.js";
 import { and, eq, sql } from "drizzle-orm";
-import { isSkillText } from "./uploads.js";
+
 import { groupSkills, skillDocument, repoShape } from "./repo-shape.js";
 import { connectionChoice, connectionPreview } from "../shared/skills.js";
 import type { z } from "zod";
@@ -135,6 +141,7 @@ export async function syncRepo(
       problems: { folder: string; reason: string }[] = [];
     try {
       const changes: {
+        attachments: ReturnType<typeof rawAttachment>[];
         folder: string;
         files: { path: string; content: string }[];
         name: string;
@@ -199,17 +206,25 @@ export async function syncRepo(
             continue;
           }
           const candidates = grouped.get(folder)!;
-          if (candidates.length > 400)
-            throw new SkillError(400, "Use at most 400 candidate files.");
+          if (candidates.length > storageLimits.files * 2)
+            throw new SkillError(
+              400,
+              "Use at most " + storageLimits.files * 2 + " candidate files.",
+            );
           const blobs = candidates.filter((e) => {
-            if ((e.size ?? 0) <= 1048576) return true;
-            const warning = e.path + " exceeds 1 MB.";
+            if ((e.size ?? 0) <= storageLimits.attachment) return true;
+            const warning =
+              e.path +
+              " exceeds " +
+              storageLimits.attachment / megabyte +
+              " MB.";
             if (config) throw new SkillError(400, warning);
             warnings.push(warning);
             skipped.push(warning);
             return false;
           });
           const files: { path: string; content: string }[] = [];
+          const attachments: ReturnType<typeof rawAttachment>[] = [];
           let total = 0;
           for (let i = 0; i < blobs.length; i += 4) {
             const batch = blobs.slice(i, i + 4);
@@ -218,30 +233,18 @@ export async function syncRepo(
             );
             for (const [j, data] of chunks.entries()) {
               const path = batch[j].path;
-              if (!isSkillText(data)) {
-                const warning = path + " is not text.";
-                warnings.push(warning);
-                skipped.push(warning);
-                continue;
-              }
-              if (data.length > 1048576)
-                throw new SkillError(400, "Keep each file within 1 MB.");
               total += data.length;
-              if (total > 4194304)
-                throw new SkillError(413, "Keep each version within 4 MB.");
-              files.push({
-                path: path.slice(prefix.length),
-                content: data.toString(),
-              });
-              if (!config && files.length > 200)
-                throw new SkillError(400, "Use at most 200 files.");
+              if (total > storageLimits.total)
+                throw new SkillError(413, limitMessage("total", storageLimits));
+              const content = fileText(data);
+              const relative = path.slice(prefix.length);
+              if (content === undefined)
+                attachments.push(rawAttachment(relative, data));
+              else files.push({ path: relative, content });
             }
           }
-          if (config && files.length > 200)
-            throw new SkillError(
-              400,
-              files.length + " files. The limit is 200.",
-            );
+          if (files.length + attachments.length > storageLimits.files)
+            throw new SkillError(400, limitMessage("files", storageLimits));
           const { name, notes: repairs } = importedMetadata(
             files,
             folder.split("/").pop() ?? "",
@@ -262,7 +265,15 @@ export async function syncRepo(
           const commit = folder
             ? await client.commit(full, head.sha, folder, token)
             : head;
-          changes.push({ folder, files, name, old, treeSha, commit });
+          changes.push({
+            folder,
+            files,
+            attachments,
+            name,
+            old,
+            treeSha,
+            commit,
+          });
         } catch (error) {
           if (!(error instanceof SkillError)) throw error;
           problems.push({ folder: folder || ".", reason: error.message });
@@ -287,7 +298,15 @@ export async function syncRepo(
             (s) => !included.has(s.folder ?? ""),
           ))
             await scan.delete(skill).where(eq(skill.id, removed.id));
-        for (const { folder, files, name, old, treeSha, commit } of changes) {
+        for (const {
+          folder,
+          files,
+          attachments,
+          name,
+          old,
+          treeSha,
+          commit,
+        } of changes) {
           try {
             await scan.transaction(async (tx) => {
               const previous = existing.find(
@@ -324,6 +343,7 @@ export async function syncRepo(
                 name,
                 {
                   kind: "files",
+                  attachments: await storeAttachments(tx, attachments),
                   files,
                   message:
                     commit.commit.message

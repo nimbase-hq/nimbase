@@ -13,7 +13,12 @@ mkdirSync("dist/npm/cli", { recursive: true });
 for (const file of readdirSync("dist/cli"))
   if (file.endsWith(".js")) cpSync("dist/cli/" + file, "dist/npm/cli/" + file);
 mkdirSync("dist/npm/shared", { recursive: true });
-for (const file of ["skills.js", "skill-document.js"])
+for (const file of [
+  "file-transfer.js",
+  "file-limits.js",
+  "skills.js",
+  "skill-document.js",
+])
   cpSync("dist/shared/" + file, "dist/npm/shared/" + file);
 cpSync("LICENSE", "dist/npm/LICENSE");
 cpSync("cli/README.md", "dist/npm/README.md");

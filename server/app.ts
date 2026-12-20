@@ -1,3 +1,6 @@
+import { downloadCredential } from "./uploads.js";
+import { blobStore, resolveText } from "./blob-store.js";
+import { limitMessage, fileLimits } from "../shared/file-limits.js";
 import {
   billingEnabled,
   manualOrganization,
@@ -53,7 +56,7 @@ import { upload } from "./uploads.js";
 import { env } from "./env.js";
 import { sendEmail, type Sender } from "./email.js";
 import { createHmac } from "node:crypto";
-import { zipSync, strToU8 } from "fflate";
+import { Zip, ZipPassThrough, strToU8 } from "fflate";
 import { bodyLimit } from "hono/body-limit";
 import { Hono, type Context } from "hono";
 import { connector, connectorRoutes } from "./mcp/routes.js";
@@ -84,6 +87,7 @@ import {
   publicSkill,
   linkedFiles,
   versionFiles,
+  versionAttachments,
   linkedStack,
   setPublicLink,
   checkGrantLevels,
@@ -203,6 +207,11 @@ export function createApp(
   app.use("/api/*", async (c, next) => {
     if (!/^Bearer /i.test(c.req.header("authorization") ?? "")) return next();
     const allowed =
+      (c.req.method === "POST" && c.req.path === "/api/blobs/prepare") ||
+      (c.req.method === "PUT" &&
+        /^\/api\/blobs\/[a-f0-9]{64}$/.test(c.req.path)) ||
+      (c.req.method === "GET" &&
+        /^\/api\/skills\/[^/]+\/attachments\/[a-f0-9]{64}$/.test(c.req.path)) ||
       (c.req.method === "GET" &&
         (c.req.path === "/api/session" ||
           /^\/api\/skills(?:\/[^/]+)?$/.test(c.req.path))) ||
@@ -320,6 +329,20 @@ export function createApp(
     await Promise.all(outbound.map((id) => deliveries.deliver(db, client, id)));
     return c.body(null, 204);
   });
+  app.get("/api/downloads/:token", async (c) => {
+    const claims = downloadCredential(
+      auth.options.secret,
+      c.req.param("token"),
+    );
+    const workspace = await currentWorkspace(claims.userId);
+    if (workspace?.id !== claims.workspaceId)
+      throw new SkillError(404, "Skill not found.");
+    const live = await readSkill(db, claims, claims.name);
+    if (live.skillId !== claims.skillId)
+      throw new SkillError(404, "Skill not found.");
+    const version = await historyVersion(db, live.skillId, claims.version);
+    return attachmentDownload(version.attachments, claims.hash);
+  });
   app.post("/api/uploads/:token", (c) =>
     upload(
       db,
@@ -394,28 +417,82 @@ export function createApp(
   }
   function archive(
     filename: string,
-    skills: { name: string; files: { path: string; content: string }[] }[],
+    skills: {
+      name: string;
+      files: { path: string; content: string }[];
+      attachments?: api.Attachment[];
+    }[],
   ) {
-    const archive = zipSync(
-      Object.fromEntries(
-        skills.flatMap((value) =>
-          value.files.map((f) => [
-            value.name + "/" + f.path,
-            strToU8(f.content),
-          ]),
-        ),
-      ),
-      { level: 0 },
-    );
-    return new Response(new Uint8Array(archive), {
-      headers: {
-        "Content-Type": "application/zip",
-        "Content-Disposition": 'attachment; filename="' + filename + '.zip"',
+    async function* chunks() {
+      let pending: Uint8Array[] = [];
+      const zip = new Zip((error, bytes) => {
+        if (error) throw error;
+        pending.push(bytes);
+      });
+      for (const skill of skills) {
+        for (const file of [...skill.files, ...(skill.attachments ?? [])]) {
+          const entry = new ZipPassThrough(skill.name + "/" + file.path);
+          zip.add(entry);
+          entry.push(
+            "content" in file
+              ? strToU8(file.content)
+              : await blobStore(db).get(file.hash),
+            true,
+          );
+          yield* pending;
+          pending = [];
+        }
+      }
+      zip.end();
+      yield* pending;
+    }
+    const iterator = chunks();
+    return new Response(
+      new ReadableStream({
+        async pull(controller) {
+          const chunk = await iterator.next();
+          if (chunk.done) controller.close();
+          else controller.enqueue(chunk.value);
+        },
+        async cancel() {
+          await iterator.return(undefined);
+        },
+      }),
+      {
+        headers: {
+          "Content-Type": "application/zip",
+          "Content-Disposition": 'attachment; filename="' + filename + '.zip"',
+        },
       },
-    });
+    );
   }
+  async function attachmentDownload(files: api.Attachment[], hash: string) {
+    if (!files.some((f) => f.hash === hash))
+      throw new SkillError(404, "Attachment not found.");
+    return blobStore(db).download(hash);
+  }
+  app.get("/api/public/skills/:token/attachments/:hash", async (c) =>
+    attachmentDownload(
+      (await publicSkill(db, c.req.param("token"))).attachments,
+      c.req.param("hash"),
+    ),
+  );
+  app.get(
+    "/api/public/stacks/:token/skills/:member/attachments/:hash",
+    async (c) => {
+      const source = await linkedStack(db, c.req.param("token"));
+      const member = source.members.find(
+        (m) => m.name === c.req.param("member"),
+      );
+      if (!member) throw new SkillError(404, "Skill not found.");
+      return attachmentDownload(
+        await versionAttachments(db, member.id),
+        c.req.param("hash"),
+      );
+    },
+  );
   app.get("/api/public/skills/:token", async (c) =>
-    c.json(await publicSkill(db, c.req.param("token"))),
+    streamedJson(await publicSkill(db, c.req.param("token"))),
   );
   app.get("/api/public/skills/:token/download", async (c) =>
     download(await publicSkill(db, c.req.param("token"))),
@@ -444,7 +521,7 @@ export function createApp(
             };
             return suffix.endsWith("/download")
               ? download(value)
-              : c.json(value);
+              : streamedJson(value);
           }
           if (suffix)
             return archive(
@@ -453,6 +530,7 @@ export function createApp(
                 members.map(async (m) => ({
                   name: m.name,
                   files: await versionFiles(tx, m.id),
+                  attachments: await versionAttachments(tx, m.id),
                 })),
               ),
             );
@@ -1379,6 +1457,7 @@ export function createApp(
   for (const path of [
     "/api/usage",
     "/api/skills/*",
+    "/api/blobs/*",
     "/api/stacks/*",
     "/api/imports/*",
   ])
@@ -1467,6 +1546,7 @@ export function createApp(
           await saveSkill(tx, a, m.name, {
             kind: "files",
             files,
+            attachments: await versionAttachments(tx, m.id),
             createOnly: true,
             message: "Copied from " + source.workspace + " / " + source.name,
           });
@@ -1514,8 +1594,10 @@ export function createApp(
     const { message } = await updateSkillFromSource(db, a, name, fetcher);
     return c.json({ message });
   });
-  app.get("/api/skills", async (c) =>
-    c.json(
+  app.get("/api/blobs/limits", (c) => c.json(blobStore(db).limits));
+  app.get("/api/skills", async (c) => {
+    c.header("X-Skill-Limits", JSON.stringify(blobStore(db).limits));
+    return c.json(
       await listSkills(
         db,
         c.get("access"),
@@ -1523,8 +1605,8 @@ export function createApp(
         c.req.query("shared") === "me",
         !!c.get("connector"),
       ),
-    ),
-  );
+    );
+  });
   app.post("/api/skills", async (c) => {
     const input = await body(c, api.createSkill);
     return c.json(
@@ -1546,8 +1628,13 @@ export function createApp(
       ),
     ),
   );
+  function streamedJson(value: unknown) {
+    return new Response(new Blob([JSON.stringify(value)]).stream(), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }
   app.get("/api/skills/:name", async (c) =>
-    c.json(
+    streamedJson(
       api.skillDetail.parse(
         await readSkill(
           db,
@@ -1559,26 +1646,65 @@ export function createApp(
       ),
     ),
   );
+  app.post("/api/blobs/prepare", async (c) => {
+    const refs = await body(c, z.array(api.blobRef).max(fileLimits.files));
+    const store = blobStore(db);
+    const stored = await store.has(refs.map((f) => f.hash));
+    return c.json(
+      await Promise.all(
+        refs.map(async ({ hash, size }) => {
+          if (size > store.limits.attachment)
+            throw new SkillError(413, limitMessage("attachment", store.limits));
+          return stored.get(hash) === size
+            ? { hash, stored: true }
+            : { hash, target: await store.upload(hash, size) };
+        }),
+      ),
+    );
+  });
+  app.put("/api/blobs/:hash", async (c) => {
+    await blobStore(db).put(
+      c.req.param("hash"),
+      Buffer.from(await c.req.arrayBuffer()),
+    );
+    return c.body(null, 204);
+  });
+  app.get("/api/skills/:name/attachments/:hash", async (c) =>
+    attachmentDownload(
+      (
+        await readSkill(
+          db,
+          c.get("access"),
+          c.req.param("name"),
+          !!c.get("connector"),
+        )
+      ).attachments,
+      c.req.param("hash"),
+    ),
+  );
   app.put("/api/skills/:name/files", async (c) => {
     const input = await body(
       c,
       z.object({
-        files: z.array(api.file),
+        files: z.array(z.union([api.file, api.attachment])),
+        attachments: z.array(api.attachment).optional(),
         message: api.agentSave.shape.message,
         base: z.number().int().positive().optional(),
         createOnly: z.boolean().optional(),
       }),
     );
     const name = c.req.param("name");
-    const { notes } = importedMetadata(input.files, name);
+    const files = await resolveText(db, input.files);
+    const { notes } = importedMetadata(files, name);
     const saved = await saveSkill(db, c.get("access"), name, {
       kind: "files",
       ...input,
+      files,
     });
     return c.json({ ...api.summary.parse(saved), notes });
   });
   app.put("/api/skills/:name", async (c) =>
-    c.json(
+    streamedJson(
       await saveSkill(db, c.get("access"), c.req.param("name"), {
         kind: "update",
         input: await body(c, api.updateSkill),
@@ -1829,7 +1955,7 @@ export function createApp(
     c.json(await history(db, c.get("access"), c.req.param("name"))),
   );
   app.get("/api/skills/:name/versions/:number", async (c) =>
-    c.json(
+    streamedJson(
       await db.transaction(
         async (tx) => {
           const { id } = await skillPermission(
@@ -1848,7 +1974,7 @@ export function createApp(
     ),
   );
   app.post("/api/skills/:name/restore", async (c) =>
-    c.json(
+    streamedJson(
       await saveSkill(db, c.get("access"), c.req.param("name"), {
         kind: "restore",
         ...(await body(c, z.object({ version: z.number().int().positive() }))),

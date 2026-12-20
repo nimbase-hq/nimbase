@@ -1,7 +1,13 @@
+import { limitMessage, fileLimits, fileText } from "../shared/file-limits.js";
 import * as fs from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 export type File = { path: string; content: string };
+export type LocalFile =
+  File | { path: string; bytes: Buffer; hash: string; size: number };
+export function textFiles(files: LocalFile[]) {
+  return files.filter((f) => "content" in f);
+}
 export async function stat(path: string) {
   try {
     return await fs.lstat(path);
@@ -21,8 +27,12 @@ export function name(value: string) {
     throw new Error("Invalid skill name.");
   return value;
 }
-export async function readFiles(root: string, limited = false) {
-  const files: File[] = [];
+export async function readFiles(
+  root: string,
+  limited = false,
+  limits = fileLimits,
+) {
+  const files: LocalFile[] = [];
   let total = 0;
   async function walk(prefix: string) {
     if (!(await stat(join(root, prefix)))?.isDirectory())
@@ -35,43 +45,54 @@ export async function readFiles(root: string, limited = false) {
       if (item.isDirectory()) await walk(path + "/");
       else if (item.isFile()) {
         if (limited) {
-          if (files.length >= 200) throw new Error("Use at most 200 files.");
+          if (files.length >= limits.files)
+            throw new Error(limitMessage("files", limits));
           const size = (await fs.stat(join(root, path))).size;
           total += size;
-          if (size > 1024 * 1024)
-            throw new Error("Keep each file within 1 MB.");
-          if (total > 4 * 1024 * 1024)
-            throw new Error("Keep each version within 4 MB.");
+          if (size > limits.attachment)
+            throw new Error(limitMessage("attachment", limits));
+          if (total > limits.total)
+            throw new Error(limitMessage("total", limits));
         }
         const bytes = await fs.readFile(join(root, path));
-        let content: string;
-        try {
-          content = new TextDecoder("utf-8", {
-            fatal: true,
-            ignoreBOM: true,
-          }).decode(bytes);
-        } catch {
-          throw new Error(path + " is not valid UTF-8 text.");
-        }
-        if (limited && content.includes("\0"))
-          throw new Error(path + " contains null characters.");
-        files.push({ path, content });
+        const content = fileText(bytes);
+        if (content === undefined)
+          files.push({
+            path,
+            bytes,
+            size: bytes.length,
+            hash: createHash("sha256").update(bytes).digest("hex"),
+          });
+        else files.push({ path, content });
       } else throw new Error("Unsupported file: " + path);
     }
   }
   await walk("");
   return files;
 }
-export function hash(files: File[]) {
-  return createHash("sha256")
-    .update(
-      JSON.stringify(
-        files
-          .map((f) => [f.path, f.content])
-          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-      ),
-    )
-    .digest("hex");
+export function hash(
+  files: (File | { path: string; hash: string })[],
+  legacy = false,
+) {
+  return (
+    (legacy ? "" : "v2:") +
+    createHash("sha256")
+      .update(
+        JSON.stringify(
+          files
+            .map((f) => [
+              f.path,
+              "hash" in f
+                ? f.hash
+                : legacy
+                  ? f.content
+                  : createHash("sha256").update(f.content).digest("hex"),
+            ])
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        ),
+      )
+      .digest("hex")
+  );
 }
 export async function current(root: string, alias = false) {
   try {
@@ -80,8 +101,9 @@ export async function current(root: string, alias = false) {
     return null;
   }
 }
-export async function writeFolder(root: string, files: File[]) {
-  for (const { path, content } of files) {
+export async function writeFolder(root: string, files: LocalFile[]) {
+  for (const file of files) {
+    const { path } = file;
     if (
       win32.isAbsolute(path) ||
       path.includes("\\") ||
@@ -91,7 +113,9 @@ export async function writeFolder(root: string, files: File[]) {
       throw new Error("Unsafe skill file path: " + path);
     const target = join(root, path);
     await fs.mkdir(dirname(target), { recursive: true });
-    await fs.writeFile(target, content, { flag: "wx" });
+    await fs.writeFile(target, "content" in file ? file.content : file.bytes, {
+      flag: "wx",
+    });
   }
 }
 export async function save(path: string, data: unknown) {

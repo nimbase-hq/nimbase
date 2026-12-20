@@ -45,7 +45,7 @@ const installation = z.object({
   account: z.object({ login: z.string() }),
 });
 export type TreeChange = { path: string; mode: string; type: "blob" } & (
-  { content: string } | { sha: null }
+  { content: string } | { sha: string | null }
 );
 const sha = z.object({ sha: z.string() });
 const pull = z.object({
@@ -273,6 +273,14 @@ export function github(fetcher: typeof fetch) {
         "POST",
         { head, base, title, body },
       ),
+    async createBlob(full: string, bytes: Buffer, token: string) {
+      return (
+        await api("/repos/" + full + "/git/blobs", token, sha, "POST", {
+          content: bytes.toString("base64"),
+          encoding: "base64",
+        })
+      ).sha;
+    },
     async blob(full: string, sha: string, token: string) {
       const data = await api(
         "/repos/" + full + "/git/blobs/" + sha,

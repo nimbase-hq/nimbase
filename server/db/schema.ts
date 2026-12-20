@@ -210,6 +210,7 @@ export const skillVersion = pgTable(
 );
 export const blob = pgTable("blob", {
   hash: text().primaryKey(),
+  binary: boolean().default(false).notNull(),
   content: text().notNull(),
   size: integer().notNull(),
 });

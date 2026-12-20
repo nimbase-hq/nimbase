@@ -51,7 +51,10 @@ export async function stackNeeds(
       skillVersionFile,
       eq(skillVersionFile.versionId, skillVersion.id),
     )
-    .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))
+    .innerJoin(
+      blob,
+      and(eq(blob.hash, skillVersionFile.blobHash), eq(blob.binary, false)),
+    )
     .where(
       and(
         eq(skill.workspaceId, a.workspaceId),

@@ -550,7 +550,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     (
       await post([
         ...entries,
-        ...Array.from({ length: 4 }, (_, i): [string, string] => [
+        ...Array.from({ length: 25 }, (_, i): [string, string] => [
           String(i),
           large,
         ]),
@@ -561,9 +561,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   const uploaded = await post(entries);
   expect(uploaded.status).toBe(200);
   expect(await uploaded.text()).toBe(
-    "Saved folder v1 at " +
-      new URL(url).origin +
-      "/skills/folder\nSkipped (not text): assets/logo.png",
+    "Saved folder v1 at " + new URL(url).origin + "/skills/folder",
   );
   expect(await (await post(entries)).text()).toContain(
     "folder is already up to date (v1).",
@@ -578,10 +576,31 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
       { path: "notes/info", content: "Notes" },
     ],
   });
+  expect(
+    (
+      await owner.request("skills/folder/files", "PUT", {
+        files: detail.files,
+        message: "Save text",
+        base: 1,
+      })
+    ).status,
+  ).toBe(200);
+  expect(
+    (await (await owner.request("skills/folder")).json()).attachments,
+  ).toEqual(detail.attachments);
+  expect(
+    (
+      await app.request("/api/blobs/" + detail.attachments[0].hash, {
+        method: "PUT",
+        headers: { cookie: owner.cookie },
+        body: new Uint8Array([255]),
+      })
+    ).status,
+  ).toBe(400);
   for (const [archive, message] of [
     [[], "SKILL.md"],
-    [[["SKILL.md", "x".repeat(1024 * 1024 + 1)]], "each file"],
-    [Array.from({ length: 201 }, (_, i) => [String(i), ""]), "200 files"],
+    [[["SKILL.md", "x".repeat(1024 * 1024 + 1)]], "SKILL.md"],
+    [Array.from({ length: 501 }, (_, i) => [String(i), ""]), "500 files"],
     [[["SKILL.md", "---\n" + "é".repeat(4097) + "\n---\n"]], "8 KB"],
     [[["SKILL.md", ""]], "SKILL.md"],
   ] as [typeof entries, string][]) {
@@ -1352,6 +1371,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     })
   ).json();
   expect(Object.keys(published).sort()).toEqual([
+    "attachments",
     "createdAt",
     "description",
     "files",
@@ -2060,6 +2080,7 @@ test("publishes current stack members and copies selected skills into another wo
   });
   expect(await (await read("/skills/three")).json()).toEqual({
     ...summary("three"),
+    attachments: [],
     createdAt: expect.any(String),
     instructions: draft.instructions,
     files: [{ path: "SKILL.md", content: expect.any(String) }],

@@ -5,7 +5,7 @@ import { skill, stack as stackTable, skillUse } from "../db/schema.js";
 import { eq } from "drizzle-orm";
 import { sharing, skillLine, needLines } from "./display.js";
 import { operation } from "./define.js";
-import { uploadToken } from "../uploads.js";
+import { uploadToken, downloadToken } from "../uploads.js";
 import { z } from "zod";
 import { agentSave, skillName } from "../../shared/skills.js";
 import {
@@ -127,8 +127,21 @@ export const skillOperations = [
         .describe("Path of one of the skill's other files to read."),
     }),
 
-    run: async ({ access: a, db, agent }, { name, file }) => {
+    run: async ({ access: a, db, agent, origin, secret }, { name, file }) => {
       const skill = await readSkill(db, a, name, "connector");
+      const binary = skill.attachments.find((f) => f.path === file);
+      if (binary)
+        return binaryNote(
+          binary,
+          origin,
+          downloadToken(secret, {
+            ...a,
+            name,
+            skillId: skill.skillId,
+            hash: binary.hash,
+            version: skill.version,
+          }),
+        );
       const found =
         file === undefined
           ? undefined
@@ -191,7 +204,8 @@ export const skillOperations = [
           skill.instructions;
         const others = skill.files
           .map((f) => f.path)
-          .filter((p) => p !== "SKILL.md" && p !== needsPath);
+          .filter((p) => p !== "SKILL.md" && p !== needsPath)
+          .concat(skill.attachments.map(binaryLabel));
         return others.length
           ? instructions.trimEnd() +
               "\n\nOther files, read with use_skill and file:\n" +
@@ -217,14 +231,27 @@ export const skillOperations = [
         .describe("The version to inspect."),
       file: z.string().optional().describe("Path of a file to read."),
     }),
-    run: ({ db, access: a }, { name, version, file }) =>
+    run: ({ db, access: a, origin, secret }, { name, version, file }) =>
       db.transaction(
         async (tx) => {
           const current = await readSkill(tx, a, name);
-          const files = version
-            ? (await historyVersion(tx, current.skillId, version)).files
-            : current.files;
+          const { files, attachments } = version
+            ? await historyVersion(tx, current.skillId, version)
+            : current;
           if (file !== undefined) {
+            const binary = attachments.find((f) => f.path === file);
+            if (binary)
+              return binaryNote(
+                binary,
+                origin,
+                downloadToken(secret, {
+                  ...a,
+                  name,
+                  skillId: current.skillId,
+                  hash: binary.hash,
+                  version: version ?? current.version,
+                }),
+              );
             const entry = files.find((f) => f.path === file);
             if (!entry) throw new SkillError(404, "File not found.");
             return entry.content;
@@ -276,6 +303,7 @@ export const skillOperations = [
               "Other files, read with get_skill and file:",
               ...others.map((f) => "- " + f.path),
             );
+          lines.push(...attachments.map(binaryLabel));
           return lines.join("\n");
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -348,7 +376,7 @@ export const skillOperations = [
     run: async ({ db, access: a, agent, origin, secret }, { stack }) => {
       if (stack) await editableStack(db, a, stack);
       const token = uploadToken(secret, a, agent, stack);
-      return `Run this once for each skill folder (the folder that holds SKILL.md):\n\ntar -czf - -C <folder> . | curl -sS --data-binary @- -H 'X-Folder: <folder basename>' -H 'X-Message: <what changed, one line>' '${origin}/api/uploads/${token}'\n\nThe link works for 10 minutes. Each run prints what was saved.`;
+      return `Run this once for each skill folder (the folder that holds SKILL.md):\n\ntar -czf - -C <folder> . | curl -sS --data-binary @- -H 'X-Folder: <folder basename>' -H 'X-Message: <what changed, one line>' '${origin}/api/uploads/${token}'\n\nThe link works for 10 minutes. Each run prints what was saved. Use the CLI for archives over 4 MB.`;
     },
   }),
   operation({
@@ -390,3 +418,20 @@ export const skillOperations = [
     },
   }),
 ];
+
+function binaryLabel(f: { path: string; size: number }) {
+  return f.path + " (binary, " + f.size + " bytes)";
+}
+function binaryNote(
+  f: { path: string; size: number },
+  origin: string,
+  token: string,
+) {
+  return (
+    binaryLabel(f) +
+    " · Download within 10 minutes: " +
+    origin +
+    "/api/downloads/" +
+    token
+  );
+}

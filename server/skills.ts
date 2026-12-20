@@ -1,3 +1,5 @@
+import { blobStore, storageLimits } from "./blob-store.js";
+import { limitMessage } from "../shared/file-limits.js";
 import { codexNeeds, needsPath, renderNeeds } from "../shared/import-needs.js";
 export { needsPath, needsPaths, renderNeeds } from "../shared/import-needs.js";
 import { randomBytes, createHash } from "node:crypto";
@@ -222,12 +224,21 @@ export function readNeeds(files: File[]) {
     return [];
   }
 }
-export function validate(name: string, files: File[], imported = false) {
+export function validate(
+  name: string,
+  files: File[],
+  imported = false,
+  attachments: api.Attachment[] = [],
+  limits = storageLimits,
+) {
   const normalized = imported ? importedMetadata(files, name) : undefined;
-  if (files.length > 200) throw new SkillError(400, "Use at most 200 files.");
+  if (files.length + attachments.length > limits.files)
+    throw new SkillError(400, limitMessage("files", limits));
   let total = 0;
   const paths = new Set<string>();
-  for (const { path, content } of files) {
+  for (const file of [...files, ...attachments]) {
+    const { path } = file;
+    const content = "content" in file ? file.content : "";
     if (
       !path ||
       path.includes("\\") ||
@@ -246,12 +257,14 @@ export function validate(name: string, files: File[], imported = false) {
       )
     )
       throw new SkillError(400, "Use UTF-8 text without null characters.");
-    const size = Buffer.byteLength(content);
+    const size = "size" in file ? file.size : Buffer.byteLength(content);
+    if ("size" in file && size > limits.attachment)
+      throw new SkillError(413, limitMessage("attachment", limits));
     total += size;
-    if (total > 4 * 1024 * 1024)
-      throw new SkillError(413, "Keep each version within 4 MB.");
-    if (size > 1024 * 1024)
-      throw new SkillError(400, "Keep each file within 1 MB.");
+    if (total > limits.total)
+      throw new SkillError(413, limitMessage("total", limits));
+    if ("content" in file && size > limits.text)
+      throw new SkillError(400, limitMessage("text", limits));
   }
 
   skillNeeds(files);
@@ -374,17 +387,26 @@ async function versionDetail(db: Db, p: Policy, name: string, start?: string) {
   return {
     ...rest,
     origin,
+    attachments: await versionAttachments(db, id),
     instructions,
     createdAt: createdAt.toISOString(),
     files,
   };
+}
+export async function versionAttachments(db: Db, id: string) {
+  return db
+    .select({ path: entry.path, hash: blob.hash, size: blob.size })
+    .from(entry)
+    .innerJoin(blob, eq(blob.hash, entry.blobHash))
+    .where(and(eq(entry.versionId, id), eq(blob.binary, true)))
+    .orderBy(entry.path);
 }
 export async function versionFiles(db: Db, id: string) {
   return db
     .select({ path: entry.path, content: blob.content })
     .from(entry)
     .innerJoin(blob, eq(blob.hash, entry.blobHash))
-    .where(eq(entry.versionId, id))
+    .where(and(eq(entry.versionId, id), eq(blob.binary, false)))
     .orderBy(entry.path);
 }
 export async function readSkill(
@@ -488,6 +510,7 @@ type Save =
   | { kind: "update"; input: z.infer<typeof api.updateSkill> }
   | {
       kind: "files";
+      attachments?: api.Attachment[];
       files: File[];
       message: string;
       base?: number;
@@ -521,9 +544,11 @@ export async function saveSkill(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
+    const store = blobStore(tx);
     const policy = origin
       ? permissionPolicy(a, skill, false)
       : await access(tx, a);
+    let attachments = change.kind === "files" ? (change.attachments ?? []) : [];
     let files: File[] = [];
     let skillId: string | undefined;
     let number = 1;
@@ -591,7 +616,8 @@ export async function saveSkill(
         .onConflictDoNothing()
         .returning();
       skillId = created?.id;
-      if (created && change.kind === "files") validate(name, files, true);
+      if (created && change.kind === "files")
+        validate(name, files, true, attachments, store.limits);
       if (created && origin) {
         const grants = origin.grants ?? [
           { kind: "workspace" as const, subjectId: a.workspaceId },
@@ -630,6 +656,13 @@ export async function saveSkill(
           .where(eq(skill.id, existing.id));
       skillId = existing.id;
       const live = await versionDetail(tx, policy, name);
+      attachments =
+        change.kind === "files" && change.attachments
+          ? change.attachments
+          : live.attachments.filter(
+              (f) =>
+                !deleted.has(f.path) && !added.some((t) => t.path === f.path),
+            );
       if (change.kind === "create")
         throw new SkillError(409, "Choose another skill name.");
       requireEdit(live.access);
@@ -659,7 +692,11 @@ export async function saveSkill(
         preserveEmptyNeeds(files);
         message = input.message?.trim() || "Update SKILL.md";
       } else if (change.kind === "restore") {
-        files = (await historyVersion(tx, skillId, change.version)).files;
+        ({ files, attachments } = await historyVersion(
+          tx,
+          skillId,
+          change.version,
+        ));
         message = "Restore v" + change.version;
       } else if (change.kind === "files") {
         files = change.files;
@@ -667,22 +704,40 @@ export async function saveSkill(
       } else throw new SkillError(409, "Choose another skill name.");
       if (!message || /[\r\n\u2028\u2029\0]/u.test(message))
         throw new SkillError(400, "Use a one-line version message.");
-      if (change.kind !== "agent" && sameFiles(files, live.files)) {
+      if (
+        change.kind !== "agent" &&
+        sameFiles(files, live.files) &&
+        attachments.length === live.attachments.length &&
+        new Set(attachments.map((f) => f.path)).size === attachments.length &&
+        attachments.every((f) =>
+          live.attachments.some(
+            (old) =>
+              old.path === f.path && old.hash === f.hash && old.size === f.size,
+          ),
+        )
+      ) {
         onUnchanged?.();
         return { ...live, needs: readNeeds(files) };
       }
-      await tx
-        .update(skill)
-        .set(
-          validate(
-            name,
-            files,
-            change.kind === "files" || change.kind === "restore",
-          ),
-        )
-        .where(eq(skill.id, skillId));
+      const fields = validate(
+        name,
+        files,
+        change.kind === "files" || change.kind === "restore",
+        attachments,
+        store.limits,
+      );
+      await tx.update(skill).set(fields).where(eq(skill.id, skillId));
       number = live.version + 1;
     }
+    const stored = await store.has(
+      attachments.map((f) => f.hash),
+      true,
+    );
+    if (attachments.some((f) => stored.get(f.hash) !== f.size))
+      throw new SkillError(
+        400,
+        "Prepare and upload missing attachments before saving.",
+      );
     const [saved] = await tx
       .insert(version)
       .values({
@@ -712,6 +767,14 @@ export async function saveSkill(
         blobHash: blobs[i].hash,
       })),
     );
+    if (attachments.length)
+      await tx.insert(entry).values(
+        attachments.map((f) => ({
+          versionId: saved.id,
+          path: f.path,
+          blobHash: f.hash,
+        })),
+      );
     return detail(tx, policy, name);
   });
 }
@@ -776,7 +839,11 @@ export async function historyVersion(db: Db, skillId: string, number: number) {
     .where(and(eq(version.skillId, skillId), eq(version.number, number)));
   if (!row) throw new SkillError(404, "Version not found.");
   const { id, ...fields } = row;
-  return { ...fields, files: await versionFiles(db, id) };
+  return {
+    ...fields,
+    files: await versionFiles(db, id),
+    attachments: await versionAttachments(db, id),
+  };
 }
 export async function publicSkill(db: Db, token: string) {
   return db.transaction(
@@ -836,6 +903,7 @@ export async function linkedFiles(tx: Db, id: string) {
   const files = await versionFiles(tx, id);
   return {
     files,
+    attachments: await versionAttachments(tx, id),
     instructions: files
       .find((f) => f.path === "SKILL.md")!
       .content.replace(header, ""),

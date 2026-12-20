@@ -1,3 +1,5 @@
+import { fileLimits, limitsSchema } from "../shared/file-limits.js";
+import { prepareFiles } from "../shared/file-transfer.js";
 import { importDocument } from "../shared/skill-document.js";
 import { autoSync } from "./auto-sync.js";
 import { connector } from "./connector.js";
@@ -8,7 +10,7 @@ import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
 import { createInterface } from "node:readline/promises";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { exchange, login, type Auth } from "./auth.js";
 import {
   directory,
@@ -20,6 +22,8 @@ import {
   save,
   name,
   type File,
+  type LocalFile,
+  textFiles,
 } from "./files.js";
 const defaults = {
   fetch: globalThis.fetch,
@@ -153,15 +157,16 @@ export async function run(
         throw new Unavailable("Sign in first with nimbase login.");
       auth = JSON.parse(await fs.readFile(authPath, "utf8"));
     }
+    let limits = fileLimits;
     async function request(path: string, init?: RequestInit, refresh = false) {
       const send = () =>
         io
           .fetch(auth.address + path, {
             ...init,
             headers: {
-              ...init?.headers,
               authorization: "Bearer " + auth.accessToken,
               "content-type": "application/json",
+              ...init?.headers,
             },
           })
           .catch((e) => {
@@ -182,6 +187,9 @@ export async function run(
         if (res.status === 401)
           throw new Unavailable("Sign in again with nimbase login.");
       }
+      const receivedLimits = res.headers.get("X-Skill-Limits");
+      if (receivedLimits && path === "/api/skills")
+        limits = limitsSchema.parse(JSON.parse(receivedLimits));
       if (res.status === 204) return;
       if (
         command === "import" &&
@@ -190,6 +198,8 @@ export async function run(
         path.endsWith("/files")
       )
         throw new Error("Name taken.", { cause: 409 });
+      if (res.ok && path.includes("/attachments/"))
+        return Buffer.from(await res.arrayBuffer());
       const data = await res.json().catch((e) => {
         if (e instanceof TypeError) throw new Unavailable(e.message);
         throw e;
@@ -207,6 +217,25 @@ export async function run(
       return await connector(command, args.slice(1), request, io.write);
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
+    async function uploadManifest(files: LocalFile[]) {
+      return prepareFiles(
+        textFiles(files),
+        files.filter((f) => "bytes" in f),
+        (refs) =>
+          api("blobs/prepare", { method: "POST", body: JSON.stringify(refs) }),
+        async (target, bytes) => {
+          const init = {
+            method: target.method,
+            headers: target.headers,
+            body: new Uint8Array(bytes),
+          };
+          if (target.url.startsWith("/api/blobs/"))
+            await request(target.url, init);
+          else if (!(await io.fetch(target.url, init)).ok)
+            throw new Error("Attachment upload failed.");
+        },
+      );
+    }
     const reportSync = () => api("sync", { method: "PUT" }).catch(() => {});
     if (command === "login") {
       const address = new URL(
@@ -308,6 +337,18 @@ export async function run(
       await save(index, next);
       records = next;
     }
+    for (const r of records.filter((r) => !r.hash.startsWith("v2:"))) {
+      const path = r.path ?? join(root, r.name);
+      const files = await readFiles(
+        r.alias ? await fs.realpath(path).catch(() => path) : path,
+      ).catch(() => null);
+      if (
+        files &&
+        files.every((f) => "content" in f) &&
+        hash(files, true) === r.hash
+      )
+        await record(r.name, r.version, hash(files), path, r.alias);
+    }
     const remote: { name: string; version: number }[] = await api("skills");
     if (command === "import") {
       const label = (p: string) =>
@@ -375,9 +416,9 @@ export async function run(
             const real = await fs.realpath(copy);
             if (seen.has(real)) continue;
             seen.add(real);
-            const files = await readFiles(real, true);
+            const files = await readFiles(real, true, limits);
             const digest = hash(files);
-            const meta = importDocument(files, n);
+            const meta = importDocument(textFiles(files), n);
             row.n = meta.name;
             row.notes = meta.notes;
             row.remoteDigest = hash(files);
@@ -399,7 +440,7 @@ export async function run(
             row.version = detail.version;
             row.state =
               hash(
-                detail.files.filter(
+                [...detail.files, ...(detail.attachments ?? [])].filter(
                   (f: File) => f.path.split("/").at(-1) !== ".DS_Store",
                 ),
               ) === row.remoteDigest
@@ -494,17 +535,18 @@ export async function run(
           const files = await readFiles(
             r.alias ? await fs.realpath(r.folder) : r.folder,
             true,
+            limits,
           );
           const digest = hash(files);
           if (digest !== r.digest) throw new Error("Local folder changed.");
-          importDocument(files, r.n);
+          importDocument(textFiles(files), r.n);
           const version =
             r.state === "new"
               ? (
                   await api("skills/" + r.n + "/files", {
                     method: "PUT",
                     body: JSON.stringify({
-                      files,
+                      ...(await uploadManifest(files)),
                       message: "Import from this laptop",
                       createOnly: true,
                     }),
@@ -604,11 +646,13 @@ export async function run(
         );
       const files = await readFiles(
         r?.alias ? await fs.realpath(folder) : folder,
+        true,
+        limits,
       );
       if (!files.some((f) => f.path === "SKILL.md"))
         throw new Error("SKILL.md is required.");
       const digest = hash(files);
-      const meta = importDocument(files, basename(folder));
+      const meta = importDocument(textFiles(files), basename(folder));
       if (r && meta.name !== n)
         throw new Error("SKILL.md names " + meta.name + ".");
       n = meta.name;
@@ -620,7 +664,7 @@ export async function run(
       const result = await api("skills/" + n + "/files", {
         method: "PUT",
         body: JSON.stringify({
-          files,
+          ...(await uploadManifest(files)),
           message: values.message ?? "Publish from the CLI",
           base: values.force ? undefined : r?.version,
         }),
@@ -730,18 +774,31 @@ export async function run(
         count++;
         continue;
       }
-      const detail: { version: number; files: File[] } = await api(
-        "skills/" + n,
-      );
+      const detail: {
+        version: number;
+        files: File[];
+        attachments?: { path: string; hash: string; size: number }[];
+      } = await api("skills/" + n);
       if (detail.version !== team!.version)
         throw new Error("The team's copy changed. Run nimbase sync again.");
       await directory(dirname(dirname(folder)));
       await directory(dirname(folder));
       const stage = await fs.mkdtemp(join(dirname(folder), ".sync-"));
       try {
-        const files = detail.files.filter(
+        const files: LocalFile[] = detail.files.filter(
           (file) => file.path.split("/").at(-1) !== ".DS_Store",
         );
+        for (const file of detail.attachments ?? []) {
+          const bytes: Buffer = await api(
+            "skills/" + n + "/attachments/" + file.hash,
+          );
+          if (
+            bytes.length !== file.size ||
+            createHash("sha256").update(bytes).digest("hex") !== file.hash
+          )
+            throw new Error("Attachment hash mismatch.");
+          files.push({ ...file, bytes });
+        }
         await writeFolder(stage, files);
         if (r && state === "update") {
           if ((await current(folder, r?.alias)) !== r.hash) {

@@ -382,7 +382,12 @@ test("verifies installations, imports and reconciles skills through signed pushe
     );
     expect((await skill("new")).version).toBe(2);
     extra = [
-      { type: "blob", path: "new/large", sha: "oversized", size: 1048577 },
+      {
+        type: "blob",
+        path: "new/large",
+        sha: "oversized",
+        size: 3 * 1048576 + 1,
+      },
     ];
     revision++;
     await webhook("push");
@@ -392,8 +397,8 @@ test("verifies installations, imports and reconciles skills through signed pushe
     ).not.toContainEqual(expect.objectContaining({ folder: "new" }));
     expect(
       (await (await request("repos")).json())[0].repos[0].warnings,
-    ).toContain("new/large exceeds 1 MB.");
-    extra = Array.from({ length: 400 }, (_, i) => ({
+    ).toContain("new/large exceeds 3 MB.");
+    extra = Array.from({ length: 1000 }, (_, i) => ({
       type: "blob",
       path: "new/file" + i,
       sha: "candidate",
@@ -406,7 +411,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       (await (await request("repos")).json())[0].repos[0].problems,
     ).toContainEqual({
       folder: "new",
-      reason: "Use at most 400 candidate files.",
+      reason: "Use at most 1000 candidate files.",
     });
     extra = [];
     names.new = "renamed";
@@ -560,7 +565,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     await webhook("push");
     expect((await skill("packed")).version).toBe(2);
     extra.push(
-      ...Array.from({ length: 239 }, (_, i) => ({
+      ...Array.from({ length: 500 }, (_, i) => ({
         type: "blob",
         path: "pack/bad/file" + i,
         sha: "text",
@@ -575,7 +580,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       "packed",
     ]);
     expect(updated.connection.problems).toEqual([
-      { folder: "pack/bad", reason: "240 files. The limit is 200." },
+      { folder: "pack/bad", reason: "Use at most 500 files." },
     ]);
     folders = ["pack/extra"];
     revision++;
@@ -692,7 +697,7 @@ test("previews, imports and updates editable private skills from a public archiv
     sha: "1".repeat(40),
     skills: [
       { folder: "invalid", description: "bad", notes: ["Added front matter"] },
-      { name: "notes", skipped: ["notes/icon is not text."] },
+      { name: "notes", skipped: [] },
       { name: "sub" },
     ],
   });
@@ -725,6 +730,17 @@ test("previews, imports and updates editable private skills from a public archiv
     },
     files: [{ path: "SKILL.md" }],
   });
+  const [icon] = (await detail()).attachments;
+  expect(icon).toMatchObject({ path: "icon", size: 1 });
+  expect(
+    (await other.request("skills/notes/attachments/" + icon.hash)).status,
+  ).toBe(404);
+  const zipped = unzipSync(
+    new Uint8Array(
+      await (await owner.request("skills/notes/download")).arrayBuffer(),
+    ),
+  );
+  expect(Array.from(zipped["notes/icon"])).toEqual([0]);
   expect((await other.request("skills/notes")).status).toBe(404);
   const update = "skills/notes/update-from-origin";
   expect((await post(update, {}, other.cookie)).status).toBe(404);
@@ -1032,7 +1048,7 @@ test("falls back to plain folders for broken manifests and classifies limits", a
     ["root/bad/SKILL.md", ""],
     ["root/large/SKILL.md", "x".repeat(1048577)],
   ];
-  for (const count of [200, 400]) {
+  for (const count of [500, 1000]) {
     entries.push(["root/set" + count + "/SKILL.md", doc]);
     for (let i = 0; i < count; i++)
       entries.push(["root/set" + count + "/" + i, "a"]);

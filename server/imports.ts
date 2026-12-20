@@ -1,3 +1,4 @@
+import { storeAttachments } from "./blob-store.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { skill, stack, stackSkill } from "./db/schema.js";
 import { publicArchive } from "./public-import.js";
@@ -115,6 +116,7 @@ export async function importFromGithub(
       const saved = await saveSkill(tx, a, name, {
         kind: "files",
         files: item.files,
+        attachments: await storeAttachments(tx, item.attachments),
         message: "Import from " + archive.repo,
       });
       const [added] = await tx
@@ -198,15 +200,18 @@ export async function updateSkillFromSource(
     if (current?.originUrl !== live.origin?.url)
       throw new SkillError(409, "The source changed.");
     const edited = current.originVersion !== live.version;
+    const baseline =
+      connector && edited && current.originVersion !== null
+        ? await historyVersion(tx, current.id, current.originVersion)
+        : null;
     const matches =
       connector &&
-      (sameFiles(item.files, live.files) ||
-        (edited &&
-          current.originVersion !== null &&
-          sameFiles(
-            item.files,
-            (await historyVersion(tx, current.id, current.originVersion)).files,
-          )));
+      [live, baseline].some(
+        (v) =>
+          v &&
+          sameFiles(item.files, v.files) &&
+          equalAttachments(item.attachments, v.attachments),
+      );
     if (connector && (preview || matches))
       return {
         message: matches ? "Already up to date." : "Changed upstream.",
@@ -222,6 +227,7 @@ export async function updateSkillFromSource(
         kind: "files",
         base: live.version,
         files: item.files,
+        attachments: await storeAttachments(tx, item.attachments),
         message: "Update from " + archive.repo,
       },
       null,
@@ -338,15 +344,22 @@ export async function updateStackFromSource(
       return selected && !row.reason;
     }
     async function matchesSource(
-      files: (typeof archive.skills)[number]["files"],
+      item: (typeof archive.skills)[number],
       live: Awaited<ReturnType<typeof skillDetail>>,
       stored: { id: string; baseline: number | null },
     ) {
-      if (sameFiles(files, live.files)) return true;
+      if (
+        sameFiles(item.files, live.files) &&
+        equalAttachments(item.attachments, live.attachments)
+      )
+        return true;
       if (stored.baseline === null || stored.baseline === live.version)
         return false;
       const baseline = await historyVersion(tx, stored.id, stored.baseline);
-      return sameFiles(files, baseline.files);
+      return (
+        sameFiles(item.files, baseline.files) &&
+        equalAttachments(item.attachments, baseline.attachments)
+      );
     }
     const taken = new Set(existing.map((s) => s.name));
     for (const item of archive.skills) {
@@ -362,7 +375,7 @@ export async function updateStackFromSource(
         if (!member.visible) continue;
         const live = await skillDetail(tx, policy, member.name);
         row.edited = member.baseline === null || live.version > member.baseline;
-        if (!item.reason && (await matchesSource(item.files, live, member))) {
+        if (!item.reason && (await matchesSource(item, live, member))) {
           unchanged++;
           continue;
         }
@@ -387,7 +400,7 @@ export async function updateStackFromSource(
         if (reuse) {
           if (
             !(await matchesSource(
-              item.files,
+              item,
               await skillDetail(tx, policy, reuse.name),
               reuse,
             ))
@@ -404,6 +417,7 @@ export async function updateStackFromSource(
       const saved = await saveSkill(tx, a, row.name, {
         kind: "files",
         files: item.files,
+        attachments: await storeAttachments(tx, item.attachments),
         base,
         createOnly: !member,
         message: (member ? "Update" : "Import") + " from " + archive.repo,
@@ -480,4 +494,14 @@ export async function updateStackFromSource(
       web: { ...(await stackDetail(tx, a, p)), skipped },
     };
   });
+}
+
+function equalAttachments(
+  a: { path: string; hash: string }[],
+  b: { path: string; hash: string }[],
+) {
+  return (
+    a.length === b.length &&
+    a.every((f) => b.some((g) => f.path === g.path && f.hash === g.hash))
+  );
 }

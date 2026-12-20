@@ -15,7 +15,6 @@ import { readTree } from "./github-sync.js";
 import { stackMembers } from "./stacks.js";
 import {
   historyVersion,
-  sameFiles,
   SkillError,
   type Db,
   lockWorkspace,
@@ -25,10 +24,21 @@ import {
   skillPermission,
   requireEdit,
 } from "./skills.js";
-import { isSkillText } from "./uploads.js";
+import { fileText, limitMessage } from "../shared/file-limits.js";
+import { blobStore, rawAttachment, storageLimits } from "./blob-store.js";
+import type { Attachment } from "../shared/skills.js";
 type Client = ReturnType<typeof github>;
 type Scan = Awaited<ReturnType<typeof readTree>>;
 type Files = { path: string; content: string }[];
+type RepoFile = Files[number] | (Attachment & { bytes?: Buffer });
+async function versionCopy(
+  db: Db,
+  id: string,
+  version: number,
+): Promise<RepoFile[]> {
+  const row = await historyVersion(db, id, version);
+  return [...row.files, ...row.attachments];
+}
 type Repo = typeof stackRepo.$inferSelect;
 async function members(db: Db, id: string) {
   return Promise.all(
@@ -59,27 +69,76 @@ function detectedFolder(scan: Scan, fallback: string) {
 }
 async function copy(client: Client, repo: Repo, scan: Scan, name: string) {
   const prefix = repo.folder + "/" + name + "/";
-  return Promise.all(
-    scan.tree.tree
-      .filter((e) => e.type === "blob" && e.path.startsWith(prefix))
-      .map(async (e) => {
-        const bytes = await client.blob(repo.fullName, e.sha, scan.token);
-        if (e.mode === "120000" || !isSkillText(bytes))
-          throw new Error("The skill contains a link or binary file.");
-        return { path: e.path.slice(prefix.length), content: bytes.toString() };
-      }),
+  const entries = scan.tree.tree.filter(
+    (e) => e.type === "blob" && e.path.startsWith(prefix),
   );
+  if (entries.length > storageLimits.files)
+    throw new SkillError(400, limitMessage("files", storageLimits));
+  const files: RepoFile[] = [];
+  let total = 0;
+  for (const e of entries) {
+    if (e.mode === "120000") throw new Error("The skill contains a link.");
+    if ((e.size ?? 0) > storageLimits.attachment)
+      throw new SkillError(413, limitMessage("attachment", storageLimits));
+    const bytes = await client.blob(repo.fullName, e.sha, scan.token);
+    total += bytes.length;
+    if (total > storageLimits.total)
+      throw new SkillError(413, limitMessage("total", storageLimits));
+    if (bytes.length > storageLimits.attachment)
+      throw new SkillError(413, limitMessage("attachment", storageLimits));
+    const path = e.path.slice(prefix.length);
+    const content = fileText(bytes);
+    files.push(
+      content === undefined ? rawAttachment(path, bytes) : { path, content },
+    );
+  }
+  return files;
 }
 function withoutEnding(content: string) {
   return content.endsWith("\n") ? content.slice(0, -1) : content;
 }
-function sameCopies(a: Files, b: Files) {
-  const normalize = (files: Files) =>
-    files.map(({ path, content }) => ({
-      path,
-      content: withoutEnding(content),
-    }));
-  return sameFiles(normalize(a), normalize(b));
+function fileKey(f: RepoFile | undefined) {
+  return !f
+    ? undefined
+    : "hash" in f
+      ? "binary:" + f.hash
+      : "text:" + withoutEnding(f.content);
+}
+function sameCopies(a: RepoFile[], b: RepoFile[]) {
+  return (
+    a.length === b.length &&
+    a.every((f) => fileKey(f) === fileKey(b.find((g) => g.path === f.path)))
+  );
+}
+function mergeCopies(
+  base: RepoFile[],
+  ours: RepoFile[],
+  theirs: RepoFile[],
+  repo: string,
+  name: string,
+) {
+  const opaque = new Set(
+    [...base, ...ours, ...theirs].filter((f) => "hash" in f).map((f) => f.path),
+  );
+  const text = (list: RepoFile[]) =>
+    list.filter((f) => "content" in f).filter((f) => !opaque.has(f.path));
+  const merged = mergeFiles(text(base), text(ours), text(theirs), repo, name);
+  const files: RepoFile[] = [...merged.files];
+  let conflict = merged.conflict;
+  for (const path of opaque) {
+    const before = base.find((f) => f.path === path),
+      local = ours.find((f) => f.path === path),
+      remote = theirs.find((f) => f.path === path);
+    const changed = fileKey(local) !== fileKey(before);
+    const overlap =
+      changed &&
+      fileKey(remote) !== fileKey(before) &&
+      fileKey(local) !== fileKey(remote);
+    conflict ||= overlap;
+    const chosen = changed && !overlap ? local : remote;
+    if (chosen) files.push(chosen);
+  }
+  return { files, conflict };
 }
 export function mergeFiles(
   base: Files,
@@ -201,20 +260,20 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       resetting: false,
     };
     const ours = await copy(client, repo, scan, m.name);
-    const latest = (await historyVersion(db, m.skillId, m.latest)).files;
+    const latest = await versionCopy(db, m.skillId, m.latest);
     const base =
       row.base === m.latest
         ? latest
-        : (await historyVersion(db, m.skillId, row.base)).files;
+        : await versionCopy(db, m.skillId, row.base);
     row.resetting ||= replace === m.name;
     row.edited = ours.length > 0 && !sameCopies(ours, base);
     row.pending = null;
     row.conflict = false;
-    let target = ours;
+    let target: RepoFile[] = ours;
     if (row.resetting || !ours.length) target = latest;
     else if (row.base !== m.latest) {
       const result = row.edited
-        ? mergeFiles(base, ours, latest, full, name)
+        ? mergeCopies(base, ours, latest, full, name)
         : { files: latest, conflict: false };
       target = result.files;
       row.conflict = result.conflict;
@@ -226,8 +285,25 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
       updated.push(m.name);
       const prefix = repo.folder + "/" + m.name + "/";
       for (const path of new Set([...ours, ...target].map((f) => f.path))) {
-        const content = target.find((f) => f.path === path)?.content;
-        const existing = ours.find((f) => f.path === path)?.content;
+        const next = target.find((f) => f.path === path);
+        if (next && "hash" in next) {
+          if (fileKey(next) !== fileKey(ours.find((f) => f.path === path)))
+            changes.push({
+              path: prefix + path,
+              mode: "100644",
+              type: "blob",
+              sha: await client.createBlob(
+                full,
+                next.bytes ?? (await blobStore(db).get(next.hash)),
+                scan.token,
+              ),
+            });
+          continue;
+        }
+        const content = next?.content;
+        const oldFile = ours.find((f) => f.path === path);
+        const existing =
+          oldFile && "content" in oldFile ? oldFile.content : undefined;
         if (
           content !== undefined &&
           existing !== undefined &&
@@ -336,11 +412,17 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
     if (rows.length) await tx.insert(stackRepoSkill).values(rows);
   });
 }
-function displayFiles(files: Files) {
-  return files.map(({ path, content }) => ({
-    path,
-    content: !content.endsWith("\n") ? content + "\n" : content,
-  }));
+function displayFiles(files: RepoFile[]) {
+  return files
+    .map((f) =>
+      "content" in f
+        ? f
+        : { path: f.path, content: "Binary (" + f.size + " bytes) " + f.hash },
+    )
+    .map(({ path, content }) => ({
+      path,
+      content: !content.endsWith("\n") ? content + "\n" : content,
+    }));
 }
 async function describe(
   db: Db,
@@ -359,7 +441,7 @@ async function describe(
       if (live && row && !row.resetting) {
         const files = await copy(live.client, repo, live.scan, m.name);
         const ours = displayFiles(files);
-        const shared = (await historyVersion(db, m.skillId, row.base)).files;
+        const shared = await versionCopy(db, m.skillId, row.base);
         const base = displayFiles(shared);
         edited = ours.length > 0 && !sameCopies(files, shared);
         if (edited || row.conflict) {
@@ -469,30 +551,28 @@ export async function promote(
           eq(stackRepoSkill.skillId, m.skillId),
         ),
       );
-    let target = files;
+    let target: RepoFile[] = files;
     let edited = false;
     if (row && row.base < m.latest) {
-      const base = await historyVersion(tx, m.skillId, row.base);
-      const latest = await historyVersion(tx, m.skillId, m.latest);
-      const merged = mergeFiles(
-        base.files,
-        files,
-        latest.files,
-        repo.fullName,
-        name,
-      );
+      const base = await versionCopy(tx, m.skillId, row.base);
+      const latest = await versionCopy(tx, m.skillId, m.latest);
+      const merged = mergeCopies(base, files, latest, repo.fullName, name);
       if (merged.conflict)
         throw new SkillError(
           409,
           "This repo is behind and its edit overlaps a newer change. Resolve it in the pull request first.",
         );
       target = merged.files;
-      edited = !sameCopies(files, base.files);
+      edited = !sameCopies(files, base);
     }
+    const attachments = target.filter((f) => "hash" in f);
+    for (const f of attachments)
+      if (f.bytes) await blobStore(tx).put(f.hash, f.bytes);
     const saved = await saveSkill(tx, a, name, {
       kind: "files",
       base: m.latest,
-      files: target,
+      files: target.filter((f) => "content" in f),
+      attachments,
       message: "From " + repo.fullName,
     });
     const needsUpdate = !sameCopies(files, target);
