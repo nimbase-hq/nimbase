@@ -660,7 +660,10 @@ test("plans and imports user skills and manages their original folders", async (
     expect(await command("sync", "--yes")).toBe(0);
     expect(await fs.readFile(skill, "utf8")).toBe("edit");
     expect(await command("publish", "adopt", "--force")).toBe(0);
-    expect(registry.get("adopt")?.files).toEqual(file("edit"));
+    expect(registry.get("adopt")?.files).toEqual(
+      file("---\nname: adopt\ndescription: edit\n---\nedit"),
+    );
+    expect(output).toContain("adopt · Added front matter");
     await fs.writeFile(skill, "keep");
     registry.delete("adopt");
     expect(await command("sync", "--yes")).toBe(0);
@@ -694,8 +697,7 @@ test("plans and imports user skills and manages their original folders", async (
     for (const copy of paired("copies"))
       await expect(fs.lstat(copy)).rejects.toMatchObject({ code: "ENOENT" });
     for (const [n, content, reason] of [
-      ["wrong", markdown("elsewhere"), "SKILL.md names elsewhere."],
-      ["missing", "plain text", "Start SKILL.md with YAML front matter."],
+      ["missing", "", "Start SKILL.md with YAML front matter."],
       [
         "large",
         "---\nname: large\ndescription: " + "é".repeat(4100) + "\n---\n",

@@ -3,7 +3,13 @@ export { needsPath, needsPaths, renderNeeds } from "../shared/import-needs.js";
 import { randomBytes, createHash } from "node:crypto";
 import { and, eq, desc, sql, inArray } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
-import { parse, stringify } from "yaml";
+import { parse } from "yaml";
+import {
+  editDocument,
+  header,
+  importDocument,
+} from "../shared/skill-document.js";
+export { header };
 import { z } from "zod";
 import * as api from "../shared/skills.js";
 import {
@@ -173,14 +179,24 @@ function document(
   name: string,
   description: string,
   instructions: string,
+  previous = "",
 ): File {
-  return {
-    path: "SKILL.md",
-    content:
-      "---\n" + stringify({ name, description }) + "---\n" + instructions,
-  };
+  try {
+    return {
+      path: "SKILL.md",
+      content: editDocument(previous, name, description, instructions),
+    };
+  } catch (error) {
+    throw new SkillError(400, (error as Error).message);
+  }
 }
-export const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m;
+export function importedMetadata(files: File[], ...fallback: string[]) {
+  try {
+    return importDocument(files, ...fallback);
+  } catch (error) {
+    throw new SkillError(400, (error as Error).message);
+  }
+}
 const needsFile = z.strictObject({ needs: api.needs });
 function skillNeeds(files: File[]) {
   const file = files.find((f) => f.path === needsPath);
@@ -206,7 +222,8 @@ export function readNeeds(files: File[]) {
     return [];
   }
 }
-export function validate(name: string, files: File[]) {
+export function validate(name: string, files: File[], imported = false) {
+  const normalized = imported ? importedMetadata(files, name) : undefined;
   if (files.length > 200) throw new SkillError(400, "Use at most 200 files.");
   let total = 0;
   const paths = new Set<string>();
@@ -238,10 +255,10 @@ export function validate(name: string, files: File[]) {
   }
 
   skillNeeds(files);
-  const fields = skillMetadata(files);
+  const fields = normalized ?? skillMetadata(files);
   if (fields.name !== name)
     throw new SkillError(400, "Match the front matter name to the skill name.");
-  return fields;
+  return { name: fields.name, description: fields.description };
 }
 export function skillMetadata(files: File[]) {
   const content = files.find((f) => f.path === "SKILL.md")?.content;
@@ -559,7 +576,7 @@ export async function saveSkill(
     ) {
       const fields =
         change.kind === "files"
-          ? { ...skillMetadata(files), name }
+          ? { description: importedMetadata(files, name).description, name }
           : validate(name, files);
       const [created] = await tx
         .insert(skill)
@@ -574,7 +591,7 @@ export async function saveSkill(
         .onConflictDoNothing()
         .returning();
       skillId = created?.id;
-      if (created && change.kind === "files") validate(name, files);
+      if (created && change.kind === "files") validate(name, files, true);
       if (created && origin) {
         const grants = origin.grants ?? [
           { kind: "workspace" as const, subjectId: a.workspaceId },
@@ -630,7 +647,12 @@ export async function saveSkill(
           ...deleted,
         ]);
         files = [
-          document(name, input.description, input.instructions),
+          document(
+            name,
+            input.description,
+            input.instructions,
+            live.files.find((f) => f.path === "SKILL.md")?.content,
+          ),
           ...live.files.filter((file) => !replaced.has(file.path)),
           ...added,
         ];
@@ -651,7 +673,13 @@ export async function saveSkill(
       }
       await tx
         .update(skill)
-        .set(validate(name, files))
+        .set(
+          validate(
+            name,
+            files,
+            change.kind === "files" || change.kind === "restore",
+          ),
+        )
         .where(eq(skill.id, skillId));
       number = live.version + 1;
     }

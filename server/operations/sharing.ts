@@ -150,6 +150,7 @@ export const sharingOperations = [
                 s.description,
                 stack && s.reusable ? "Add existing skill to stack" : s.reason,
                 ...s.skipped,
+                ...s.notes,
               ]
                 .filter(Boolean)
                 .join(" · "),
@@ -171,6 +172,7 @@ export const sharingOperations = [
           ? ["Stack · " + origin + "/stacks/" + value.stack]
           : []),
         ...value.skipped,
+        ...value.notes.map((s) => [s.name, ...s.notes].join(" · ")),
         ...left,
       ].join("\n");
     },

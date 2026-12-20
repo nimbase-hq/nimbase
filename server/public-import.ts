@@ -1,8 +1,9 @@
+import { omitCopies } from "../shared/repo-shape.js";
 import { pluginNeedsFile } from "../shared/import-needs.js";
 import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { tarEntries, isSkillText } from "./uploads.js";
-import { SkillError, skillMetadata, validate } from "./skills.js";
+import { SkillError, importedMetadata, validate } from "./skills.js";
 import { groupSkills, repoShape, join } from "./repo-shape.js";
 
 export function githubLink(input: string) {
@@ -99,8 +100,7 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       throw new SkillError(400, "Invalid repo archive path.");
     segments.shift();
     const relative = segments.join("/");
-    if (!folder || relative.startsWith(folder + "/"))
-      entries.push({ path: relative, type: "blob", data });
+    entries.push({ path: relative, type: "blob", data });
   }
   if (!sha) throw new SkillError(400, "Missing repo commit.");
   const link = (path: string) =>
@@ -108,7 +108,14 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     repo +
     "/tree/" +
     join(ref, path).split("/").map(encodeURIComponent).join("/");
-  const catalog = await repoShape(entries, folder, link, (e) => e.data);
+  const catalog = await repoShape(
+    entries,
+    folder,
+    link,
+    (e) => e.data,
+    undefined,
+    repo,
+  );
   const selector = /#plugin=([^#]*)$/.exec(url.trim());
   const plugin = catalog.plugins?.find(
     (p) => selector && p.rootPlugin && p.url.endsWith(selector[0]),
@@ -125,6 +132,7 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
   const skills = Array.from(groupSkills(selected), ([folder, blobs]) => {
     const files: { path: string; content: string }[] = [],
       skipped: string[] = [];
+    let notes: string[] = [];
     let name = folder.split("/").pop() || repo.split("/")[1],
       description = "",
       reason: string | undefined;
@@ -151,8 +159,12 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       }
       const inherited = pluginNeedsFile(files, pluginNeeds);
       if (inherited) files.push(inherited);
-      ({ name, description } = skillMetadata(files));
-      validate(name, files);
+      ({ name, description, notes } = importedMetadata(
+        files,
+        name,
+        repo.split("/")[1],
+      ));
+      validate(name, files, true);
     } catch (e) {
       if (!(e instanceof SkillError)) throw e;
       reason = e.message;
@@ -163,6 +175,7 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
       description,
       files,
       skipped,
+      notes,
       reason,
       reasonCode: !reason
         ? undefined
@@ -179,7 +192,11 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
     repo,
     ref,
     sha,
-    skills,
+    skills: omitCopies(
+      skills,
+      (row) => !row.reason,
+      (path) => path.slice(folder ? folder.length + 1 : 0),
+    ),
     folder,
     ...shape,
   };

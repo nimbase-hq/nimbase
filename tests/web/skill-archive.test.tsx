@@ -37,15 +37,13 @@ test("groups outer folders, ignores resource files and validates each skill", as
     ["review"],
   );
   expect(rows.map((r) => [r.name, r.status, r.checked])).toEqual([
-    ["bad", "Invalid", false],
+    ["bad", "New", true],
     ["notes", "New", true],
+    ["other", "New", true],
     ["review", "Name taken", false],
-    ["wrong", "Invalid", false],
+    ["sub", "New", true],
   ]);
-  expect(rows[1].files.map((f) => f.path)).toEqual([
-    "SKILL.md",
-    "sub/SKILL.md",
-  ]);
+  expect(rows[1].files.map((f) => f.path)).toEqual(["SKILL.md"]);
 });
 test.each([
   [

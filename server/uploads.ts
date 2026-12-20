@@ -5,7 +5,7 @@ import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import {
   saveSkill,
-  skillMetadata,
+  importedMetadata,
   SkillError,
   type Access,
   type Db,
@@ -188,7 +188,10 @@ export async function upload(
   try {
     const { userId, workspaceId, agent, stack } = credential(secret, token);
     const { files, skipped } = await archive(request);
-    const { name } = skillMetadata(files);
+    const { name, notes } = importedMetadata(
+      files,
+      request.headers.get("x-folder") ?? "",
+    );
     let unchanged = false;
     const { saved, added } = await saveIntoStack(
       db,
@@ -222,6 +225,7 @@ export async function upload(
         (added
           ? (unchanged ? " Added to " : " and added to ") + stack + "."
           : "") +
+        (notes.length ? "\n" + notes.join(". ") : "") +
         (skipped.length ? "\nSkipped (not text): " + skipped.join(", ") : ""),
     );
   } catch (e) {

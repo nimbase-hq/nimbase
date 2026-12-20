@@ -35,6 +35,8 @@ import { Input } from "../components/ui/input";
 import { Segmented } from "../components/ui/segmented";
 import {
   GitHubPicker,
+  importNotes,
+  noteLines,
   leftOutLine,
   importReasonLabels,
   importReasonCode,
@@ -369,12 +371,14 @@ export function NewStack({
               e.preventDefault();
               void action.run(async () => {
                 let skipped: string[] = [];
+                let notes: string[] = [];
                 let created: string;
                 if (github) {
                   const result = await request(
                     "imports/github",
                     z.object({
                       stack: skillName,
+                      notes: importNotes,
                       skipped: z.array(z.string()),
                     }),
                     "POST",
@@ -386,6 +390,7 @@ export function NewStack({
                   );
                   created = result.stack;
                   skipped = result.skipped;
+                  notes = noteLines(result.notes);
                 } else {
                   created = (
                     await request("stacks", stack, "POST", {
@@ -399,6 +404,7 @@ export function NewStack({
                 navigate("/stacks/" + created, {
                   state: {
                     skipped,
+                    notes,
                     leftOut: github
                       ? leftOutLine(picker.result?.leftOut)
                       : undefined,
@@ -702,8 +708,13 @@ function Detail({ name }: { name: string }) {
   const navigate = useNavigate(),
     action = useAction();
   const [updateSkipped, setUpdateSkipped] = useState<string[]>();
-  const { leftOut, skipped: importSkipped } = (useLocation().state ?? {}) as {
+  const {
+    leftOut,
+    notes,
+    skipped: importSkipped,
+  } = (useLocation().state ?? {}) as {
     leftOut?: string;
+    notes?: string[];
     skipped?: string[];
   };
   const skipped = updateSkipped ?? importSkipped;
@@ -877,6 +888,11 @@ function Detail({ name }: { name: string }) {
           {leftOut && (
             <p role="status" className="text-caption text-ink-faint mb-4">
               {leftOut}
+            </p>
+          )}
+          {!!notes?.length && (
+            <p role="status" className="mb-4">
+              {notes.join(" ")}
             </p>
           )}
           {!!skipped?.length && (

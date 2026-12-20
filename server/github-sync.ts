@@ -1,3 +1,4 @@
+import { folderOrder } from "../shared/repo-shape.js";
 import { and, eq, sql } from "drizzle-orm";
 import { isSkillText } from "./uploads.js";
 import { groupSkills, skillDocument, repoShape } from "./repo-shape.js";
@@ -8,7 +9,7 @@ import { github } from "./github.js";
 import {
   type Db,
   saveSkill,
-  skillMetadata,
+  importedMetadata,
   SkillError,
   lockWorkspace,
 } from "./skills.js";
@@ -40,7 +41,14 @@ async function detect(
     cache.set(entry.sha, data);
     return data;
   }
-  const shape = await repoShape(entries, "", (p) => p, read, selectedFolders);
+  const shape = await repoShape(
+    entries,
+    "",
+    (p) => p,
+    read,
+    selectedFolders,
+    full,
+  );
   const kind = shape.kind;
   const groups = await Promise.all(
     (
@@ -59,10 +67,12 @@ async function detect(
           ? p.rootPlugin()
           : p.folder
             ? await repoShape(
-                entries.filter((e) => e.path.startsWith(p.folder + "/")),
+                entries,
                 p.folder,
                 (q) => q,
                 read,
+                undefined,
+                full,
               )
             : shape;
       return {
@@ -120,6 +130,7 @@ export async function syncRepo(
     if (!repo) throw new SkillError(404, "Repository not found.");
     const imported: string[] = [],
       skipped: string[] = [],
+      notes: { name: string; notes: string[] }[] = [],
       warnings: string[] = [],
       problems: { folder: string; reason: string }[] = [];
     try {
@@ -158,7 +169,11 @@ export async function syncRepo(
       const shape = config
         ? await detect(client, full, scan, selectedFolders)
         : null;
-      if (config && config.kind !== shape?.kind)
+      const mixedRoot =
+        config?.kind === "Skill" &&
+        shape?.kind === "Folder of skills" &&
+        shape.groups.some((group) => group.folders.includes(""));
+      if (config && config.kind !== shape?.kind && !mixedRoot)
         throw new SkillError(409, "The repository shape changed.");
       const groups = shape?.groups ?? [];
       const included = new Set(groups.flatMap((g) => g.folders));
@@ -167,7 +182,8 @@ export async function syncRepo(
         (f) => !config || included.has(f),
       );
       const names = new Set<string>();
-      for (const folder of folders) {
+      const copies = new Map<string, string>();
+      for (const folder of folders.sort(folderOrder)) {
         const prefix = folder ? folder + "/" : "";
         const treeSha = folder
           ? tree.tree.find((e) => e.path === folder && e.type === "tree")!.sha
@@ -226,9 +242,22 @@ export async function syncRepo(
               400,
               files.length + " files. The limit is 200.",
             );
-          const { name } = skillMetadata(files);
-          if (names.has(name))
-            throw new SkillError(409, "Duplicate skill name: " + name);
+          const { name, notes: repairs } = importedMetadata(
+            files,
+            folder.split("/").pop() ?? "",
+            full.split("/")[1],
+          );
+          if (names.has(name)) {
+            copies.set(folder, name);
+            const warning = (folder || ".") + ": Copy of " + name;
+            warnings.push(warning);
+            skipped.push(warning);
+            continue;
+          }
+          if (repairs.length) {
+            notes.push({ name, notes: repairs });
+            warnings.push(...repairs.map((note) => name + ": " + note));
+          }
           names.add(name);
           const commit = folder
             ? await client.commit(full, head.sha, folder, token)
@@ -261,6 +290,14 @@ export async function syncRepo(
         for (const { folder, files, name, old, treeSha, commit } of changes) {
           try {
             await scan.transaction(async (tx) => {
+              const previous = existing.find(
+                (s) => s.name === name && copies.get(s.folder ?? "") === name,
+              );
+              if (previous)
+                await tx
+                  .update(skill)
+                  .set({ folder })
+                  .where(eq(skill.id, previous.id));
               if (config && old && old.name !== name) {
                 const [taken] = await tx
                   .select({ id: skill.id })
@@ -296,7 +333,7 @@ export async function syncRepo(
                 null,
                 undefined,
                 {
-                  grants: config?.grants,
+                  grants: mixedRoot && folder ? [] : config?.grants,
                   repoId: id,
                   folder,
                   treeSha,
@@ -348,12 +385,15 @@ export async function syncRepo(
               .delete(stackSkill)
               .where(eq(stackSkill.stackId, connectedStack.id));
             const rows = (group?.folders ?? []).flatMap((folder, position) => {
-              const member = members.find((m) => m.folder === folder);
+              const member = members.find(
+                (m) => m.folder === folder || m.name === copies.get(folder),
+              );
               return member
                 ? [{ stackId: connectedStack.id, skillId: member.id, position }]
                 : [];
             });
-            if (rows.length) await scan.insert(stackSkill).values(rows);
+            if (rows.length)
+              await scan.insert(stackSkill).values(rows).onConflictDoNothing();
             await scan
               .update(stack)
               .set({
@@ -400,7 +440,7 @@ export async function syncRepo(
           ),
         );
     }
-    return { imported, skipped };
+    return { imported, skipped, notes };
   }
   throw new SkillError(409, "Repository changed during sync. Try again.");
 }

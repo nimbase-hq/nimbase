@@ -25,13 +25,14 @@ const string = (value: unknown) =>
   typeof value === "string" ? value : undefined;
 
 export async function repoShape<T extends { path: string }>(
-  entries: T[],
+  allEntries: T[],
   folder: string,
   link: (folder: string) => string,
   read: (entry: T) => Uint8Array | Promise<Uint8Array>,
   selectedFolders?: Set<string>,
+  repo?: string,
 ) {
-  const files = new Map(entries.map((e) => [e.path, e]));
+  const files = new Map(allEntries.map((e) => [e.path, e]));
   async function manifests(root: string, filename: string) {
     const results: Record<string, unknown>[] = [];
     for (const dir of [
@@ -58,7 +59,13 @@ export async function repoShape<T extends { path: string }>(
     const options = await manifests(root, "plugin.json");
     return options.find((m) => paths(m.skills).length) ?? options[0];
   }
-  const docs = entries.filter((e) => skillDocument(e.path));
+  const repoDocs = allEntries.filter((e) => skillDocument(e.path));
+  const entries = folder
+    ? allEntries.filter((e) => inside(e.path, folder))
+    : allEntries;
+  const docs = folder
+    ? repoDocs.filter((e) => inside(e.path, folder))
+    : repoDocs;
   function roots(
     root: string,
     manifest: Record<string, unknown>,
@@ -68,27 +75,17 @@ export async function repoShape<T extends { path: string }>(
     return (declared.length ? declared : [field]).map((p) => join(root, p));
   }
   if (docs.some((e) => e.path === join(folder, "SKILL.md"))) {
-    const nested = new Set(
-      docs.map((e) => e.path.split("/").slice(0, -1).join("/")),
-    );
-    nested.delete(folder);
-    return {
-      kind: "Skill" as const,
-      entries: entries.filter((e) => {
-        const parents = e.path.split("/");
-        parents.pop();
-        while (parents.length) {
-          if (nested.has(parents.join("/"))) return false;
-          parents.pop();
-        }
-        return true;
-      }),
-    };
+    if (docs.length === 1) return { kind: "Skill" as const, entries };
+    return { kind: "Folder of skills" as const, entries };
   }
   const manifest = await pluginAt(folder);
+  function skillSelection(root: string, manifest: Record<string, unknown>) {
+    const included = roots(root, manifest, "skills");
+    const declared = (e: T) => included.some((dir) => inside(e.path, dir));
+    return repoDocs.some(declared) ? declared : (e: T) => inside(e.path, root);
+  }
   function pluginShape(manifest: Record<string, unknown>) {
-    const included = roots(folder, manifest, "skills");
-    const selected = (e: T) => included.some((root) => inside(e.path, root));
+    const selected = skillSelection(folder, manifest);
     const leftOut: Record<string, number> = {};
     for (const field of ["agents", "rules", "hooks", "commands"]) {
       const directories = roots(folder, manifest, field);
@@ -175,6 +172,19 @@ export async function repoShape<T extends { path: string }>(
       (market.metadata as { pluginRoot?: unknown } | null)?.pluginRoot ?? ".",
     )[0];
     const source = item.source;
+    if (repo && source && typeof source === "object" && "source" in source) {
+      const target =
+        source.source === "github" && "repo" in source
+          ? string(source.repo)
+          : (source.source === "url" || source.source === "git-subdir") &&
+              "url" in source
+            ? /^https:\/\/github\.com\/([^/]+\/[^/?#]+?)(?:\.git)?\/?$/i.exec(
+                string(source.url) ?? "",
+              )?.[1]
+            : undefined;
+      if (target?.toLowerCase() === repo.toLowerCase())
+        return paths("path" in source ? source.path : ".")[0];
+    }
     const localSource =
       source &&
       typeof source === "object" &&
@@ -230,10 +240,12 @@ export async function repoShape<T extends { path: string }>(
         const effective = sameFolder
           ? { ...nested, ...item, skills: item.skills ?? nested?.skills }
           : nested;
-        const included =
-          local && effective ? roots(root, effective, "skills") : [root ?? ""];
         const skillCount = local
-          ? docs.filter((e) => included.some((r) => inside(e.path, r))).length
+          ? repoDocs.filter(
+              effective
+                ? skillSelection(root, effective)
+                : (e) => inside(e.path, root),
+            ).length
           : 0;
         if (local && !skillCount && !selectedFolders?.has(key)) continue;
         plugins.push({
@@ -255,4 +267,28 @@ export async function repoShape<T extends { path: string }>(
     return { kind: "Marketplace" as const, entries: [], plugins };
   }
   return { kind: "Folder of skills" as const, entries };
+}
+export function folderOrder(a: string, b: string) {
+  function rank(folder: string) {
+    if (folder.startsWith("skills/")) return 0;
+    if (!folder) return 1;
+    if (folder.startsWith(".agents/skills/")) return 2;
+    if (folder.startsWith(".claude/skills/")) return 3;
+    return 4;
+  }
+  return rank(a) - rank(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+export function omitCopies<
+  T extends { name: string; folder: string; notes?: string[] },
+>(rows: T[], valid: (row: T) => boolean, relative: (folder: string) => string) {
+  const kept = new Map<string, T>();
+  for (const row of rows
+    .filter(valid)
+    .sort((a, b) => folderOrder(relative(a.folder), relative(b.folder)))) {
+    const first = kept.get(row.name);
+    if (first)
+      (first.notes ??= []).push("Skipped copy at " + (row.folder || "."));
+    else kept.set(row.name, row);
+  }
+  return rows.filter((row) => !valid(row) || kept.get(row.name) === row);
 }

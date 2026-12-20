@@ -39,3 +39,36 @@ test("trims need names and enforces tool field limits", () => {
   ])
     expect(needs.safeParse([need]).success).toBe(false);
 });
+
+test("edits only owned metadata and derives a missing description from the body", async () => {
+  const { editDocument, importDocument } =
+    await import("../shared/skill-document.js");
+  const file = {
+    path: "SKILL.md",
+    content:
+      "---\nlicense: 'Sample' # retained\nname: sample\nmetadata: {revision: 3}\n---\n# Prepare notes",
+  };
+  expect(importDocument([file])).toEqual({
+    name: "sample",
+    description: "Prepare notes",
+    notes: ["Added a description"],
+  });
+  expect(editDocument(file.content, "sample", "Edited", "New body")).toBe(
+    "---\nlicense: 'Sample' # retained\nname: sample\nmetadata: { revision: 3 }\ndescription: Edited\n---\nNew body",
+  );
+});
+
+test("keeps the original file when only the registry description is shortened", async () => {
+  const { importDocument } = await import("../shared/skill-document.js");
+  const content =
+    "---\r\nname: brief\r\ndescription: '" +
+    "long ".repeat(240).trim() +
+    "'\r\n---\r\nBody\r\n";
+  const files = [{ path: "SKILL.md", content }];
+  expect(importDocument(files)).toEqual({
+    name: "brief",
+    description: "long ".repeat(205).trim(),
+    notes: ["Shortened the description"],
+  });
+  expect(files[0].content).toBe(content);
+});

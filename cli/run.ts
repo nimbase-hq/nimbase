@@ -1,8 +1,9 @@
+import { importDocument } from "../shared/skill-document.js";
 import { autoSync } from "./auto-sync.js";
 import { connector } from "./connector.js";
 import manifest from "../package.json" with { type: "json" };
 import * as fs from "node:fs/promises";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
@@ -16,7 +17,6 @@ import {
   current,
   hash,
   writeFolder,
-  validateImportName,
   save,
   name,
   type File,
@@ -262,13 +262,18 @@ export async function run(
         throw new Error("Expected a real directory at " + p);
     }
     for (const r of records) {
-      const n = name(r.name);
-      if (r.path !== undefined && !roots.some((dir) => r.path === join(dir, n)))
+      name(r.name);
+      if (
+        r.path !== undefined &&
+        (!roots.includes(dirname(r.path)) ||
+          [".", "..", ""].includes(basename(r.path)) ||
+          r.path !== join(dirname(r.path), basename(r.path)))
+      )
         throw new Error("Invalid managed skill path.");
     }
     function other(n: string, folder: string) {
       if (![root, links].includes(dirname(folder))) return null;
-      return join(folder === join(root, n) ? links : root, n);
+      return join(dirname(folder) === root ? links : root, n);
     }
     async function ownsLink(target: string, folder: string) {
       return (
@@ -335,6 +340,8 @@ export async function run(
         state: string;
         reason?: string;
         digest?: string;
+        remoteDigest?: string;
+        notes?: string[];
         version?: number;
         alias?: boolean;
       };
@@ -348,7 +355,6 @@ export async function run(
         const row: Row = { n, folder, state: "skipped" };
         rows.push(row);
         try {
-          name(n);
           if (!recorded || !copies.includes(recorded)) {
             const targets = new Set<string>();
             for (const copy of copies)
@@ -370,25 +376,33 @@ export async function run(
             if (seen.has(real)) continue;
             seen.add(real);
             const files = await readFiles(real, true);
-            validateImportName(n, files);
             const digest = hash(files);
+            const meta = importDocument(files, n);
+            row.n = meta.name;
+            row.notes = meta.notes;
+            row.remoteDigest = hash(files);
             row.digest ??= digest;
             hashes.add(digest);
           }
           if (hashes.size > 1)
             throw new Error("copies differ: " + copies.map(label).join(", "));
           row.alias = (await stat(folder))?.isSymbolicLink();
-          row.state = r ? "synced" : "new";
-          if (!r && remote.some((s) => s.name === n)) {
+          row.state = records.some(
+            (record) =>
+              record.name === row.n && (!record.path || record.path === folder),
+          )
+            ? "synced"
+            : "new";
+          if (row.state === "new" && remote.some((s) => s.name === row.n)) {
             row.state = "failed";
-            const detail = await api("skills/" + n);
+            const detail = await api("skills/" + row.n);
             row.version = detail.version;
             row.state =
               hash(
                 detail.files.filter(
                   (f: File) => f.path.split("/").at(-1) !== ".DS_Store",
                 ),
-              ) === row.digest
+              ) === row.remoteDigest
                 ? "in Nimbase"
                 : "name taken";
           }
@@ -434,7 +448,11 @@ export async function run(
       for (const r of rows)
         if (r.state !== "synced")
           io.write(
-            r.state + "   " + r.n + "   " + (r.reason ?? label(r.folder)),
+            r.state +
+              "   " +
+              r.n +
+              "   " +
+              [r.reason ?? label(r.folder), ...(r.notes ?? [])].join(" · "),
           );
       const counts = [
         "new",
@@ -479,6 +497,7 @@ export async function run(
           );
           const digest = hash(files);
           if (digest !== r.digest) throw new Error("Local folder changed.");
+          importDocument(files, r.n);
           const version =
             r.state === "new"
               ? (
@@ -566,8 +585,15 @@ export async function run(
       return failed ? 1 : 0;
     }
     if (command === "publish") {
-      const n = name(arg),
-        r = records.find((s) => s.name === n);
+      const requested = arg;
+      if (
+        !requested ||
+        requested !== basename(requested) ||
+        [".", ".."].includes(requested)
+      )
+        throw new Error("Invalid skill name.");
+      const r = records.find((s) => s.name === requested);
+      let n = requested;
       let folder = r?.path ?? join(root, n);
       if (!r && !(await stat(folder))?.isDirectory()) folder = join(links, n);
       if (!(await (r?.alias ? fs.stat(folder) : stat(folder)))?.isDirectory())
@@ -576,16 +602,21 @@ export async function run(
             n +
             " in ~/.agents/skills or ~/.claude/skills.",
         );
-      if (!r && !values.force && remote.some((s) => s.name === n))
-        throw new Error(
-          n +
-            " already exists in the team's registry. Use --force to publish this folder as its next version.",
-        );
       const files = await readFiles(
         r?.alias ? await fs.realpath(folder) : folder,
       );
       if (!files.some((f) => f.path === "SKILL.md"))
         throw new Error("SKILL.md is required.");
+      const digest = hash(files);
+      const meta = importDocument(files, basename(folder));
+      if (r && meta.name !== n)
+        throw new Error("SKILL.md names " + meta.name + ".");
+      n = meta.name;
+      if (!r && !values.force && remote.some((s) => s.name === n))
+        throw new Error(
+          n +
+            " already exists in the team's registry. Use --force to publish this folder as its next version.",
+        );
       const result = await api("skills/" + n + "/files", {
         method: "PUT",
         body: JSON.stringify({
@@ -594,8 +625,9 @@ export async function run(
           base: values.force ? undefined : r?.version,
         }),
       });
-      await record(n, result.version, hash(files), folder, r?.alias);
+      await record(n, result.version, digest, folder, r?.alias);
       await link(n, folder);
+      for (const note of meta.notes) io.write(n + " · " + note);
       io.write(
         remote.find((skill) => skill.name === n)?.version === result.version
           ? "Nothing changed."

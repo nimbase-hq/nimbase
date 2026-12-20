@@ -43,6 +43,7 @@ export function ZipImport({
         "Imported " +
           row.name +
           "." +
+          (row.notes?.length ? " " + row.notes.join(". ") : "") +
           (row.skipped.length
             ? " Skipped (not text): " + row.skipped.join(", ")
             : ""),
@@ -159,6 +160,7 @@ export function ZipImport({
                   {row.name}
                 </label>
                 <span className="text-label text-ink-faint">{row.status}</span>
+                {row.notes?.join(". ")}
                 {row.reason && (
                   <Tooltip
                     label={row.name + ": " + row.reason}

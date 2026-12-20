@@ -15,6 +15,12 @@ export const importReasonCode = z.enum([
   "invalid",
   "nameTaken",
 ]);
+export const importNotes = z
+  .array(z.object({ name: z.string(), notes: z.array(z.string()) }))
+  .optional();
+export function noteLines(rows: z.infer<typeof importNotes>) {
+  return (rows ?? []).map((s) => [s.name, ...s.notes].join(" · "));
+}
 const preview = z.object({
   repo: z.string(),
   ref: z.string(),
@@ -47,6 +53,7 @@ const preview = z.object({
         description: z.string(),
         reason: z.string().optional(),
         reasonCode: importReasonCode.optional(),
+        notes: z.array(z.string()).optional(),
         reusable: z.boolean().optional(),
       }),
     )
@@ -90,7 +97,12 @@ export function SkillChecklistRow({
   label,
   tooltip = skill.reason,
 }: {
-  skill: { name: string; description: string; reason?: string };
+  skill: {
+    name: string;
+    description: string;
+    notes?: string[];
+    reason?: string;
+  };
   available: boolean;
   busy: boolean;
   checked: boolean;
@@ -117,7 +129,7 @@ export function SkillChecklistRow({
           {skill.name}
         </span>
         <span className="text-label text-ink-faint block truncate">
-          {skill.description}
+          {[skill.description, ...(skill.notes ?? [])].join(" · ")}
         </span>
       </span>
       {label && (
@@ -317,6 +329,7 @@ export function ImportSkill({
                     z.object({
                       imported: z.array(z.string()),
                       skipped: z.array(z.string()),
+                      notes: importNotes,
                     }),
                     "POST",
                     { url, names },
@@ -327,6 +340,7 @@ export function ImportSkill({
                         data.imported.length +
                         (data.imported.length === 1 ? " skill." : " skills."),
                       ...data.skipped,
+                      ...noteLines(data.notes),
                     ].join(" "),
                   );
                   close();

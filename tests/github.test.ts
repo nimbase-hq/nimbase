@@ -147,7 +147,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
           content: Buffer.from(
             manifests[name!] ??
               (name === "invalid"
-                ? "invalid"
+                ? ""
                 : "---\nname: " +
                   name +
                   "\ndescription: Notes\n---\n" +
@@ -318,10 +318,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     const [{ repos }] = await (await request("repos")).json();
     expect((await skill("notes")).version).toBe(2);
     expect((await skill("local")).source).toBeUndefined();
-    expect(repos[0].problems).toContainEqual({
-      folder: "z-guide",
-      reason: "Duplicate skill name: guide",
-    });
+    expect(repos[0].warnings).toContain("z-guide: Copy of guide");
     expect(repos[0].problems).toContainEqual(
       expect.objectContaining({ folder: "clash" }),
     );
@@ -694,7 +691,7 @@ test("previews, imports and updates editable private skills from a public archiv
   expect(await (await preview(url)).json()).toMatchObject({
     sha: "1".repeat(40),
     skills: [
-      { folder: "invalid", reason: expect.any(String) },
+      { folder: "invalid", description: "bad", notes: ["Added front matter"] },
       { name: "notes", skipped: ["notes/icon is not text."] },
       { name: "sub" },
     ],
@@ -815,6 +812,7 @@ test("creates stacks from a public archive and reuses imported skills", async ()
       })
     ).json(),
   ).toEqual({
+    notes: [],
     imported: ["alpha", "beta"],
     skipped: ["other: A skill with this name already exists"],
     stack: "kit",
@@ -839,6 +837,7 @@ test("creates stacks from a public archive and reuses imported skills", async ()
       })
     ).json(),
   ).toEqual({
+    notes: [],
     imported: ["ash"],
     skipped: ["other: A skill with this name already exists"],
     stack: "again",
@@ -881,6 +880,7 @@ test("creates stacks from a public archive and reuses imported skills", async ()
       )
     ).json(),
   ).toEqual({
+    notes: [],
     imported: [],
     skipped: [
       "alpha: A skill with this name already exists",
@@ -892,6 +892,7 @@ test("creates stacks from a public archive and reuses imported skills", async ()
   expect(
     await (await post("imports/github", { url, names: ["alpha"] })).json(),
   ).toEqual({
+    notes: [],
     imported: [],
     skipped: ["alpha: A skill with this name already exists"],
   });
@@ -927,7 +928,15 @@ test("previews marketplace plugins and imports only their declared skills", asyn
               metadata: { pluginRoot: "./kits" },
               plugins: [
                 { name: "relay", source: "./relay" },
-                { name: "ledger", source: "./ledger" },
+                {
+                  name: "ledger",
+                  source: {
+                    source: "git-subdir",
+                    url: "https://github.com/Hollow/bundles",
+                    path: "kits/ledger",
+                    ref: "next",
+                  },
+                },
                 {
                   name: "remote",
                   source: { source: "github", repo: "hollow/tools" },
@@ -985,7 +994,9 @@ test("previews marketplace plugins and imports only their declared skills", asyn
     await (await post("skills/tally/update-from-origin", {})).json(),
   ).toEqual({ message: "Already up to date." });
   manifest = JSON.stringify({ skills: "../../" });
-  expect((await preview(url)).skills).toEqual([]);
+  expect(
+    (await preview(url)).skills.map((s: { name: string }) => s.name),
+  ).toEqual(["shade", "tally"]);
 });
 
 test("rejects a marketplace with only skill-free plugins", async () => {
@@ -1018,7 +1029,7 @@ test("falls back to plain folders for broken manifests and classifies limits", a
   const doc = "---\nname: tally\ndescription: Count entries\n---\n";
   const entries: [string, string][] = [
     ["root/plugin.json", "{"],
-    ["root/bad/SKILL.md", "bad"],
+    ["root/bad/SKILL.md", ""],
     ["root/large/SKILL.md", "x".repeat(1048577)],
   ];
   for (const count of [200, 400]) {
@@ -1315,8 +1326,16 @@ test("plugin imports copy only usable MCP server endpoints into skills without n
 test("selects each marketplace entry that shares the repository root", async () => {
   const { publicArchive } = await import("../server/public-import.js");
   const plugins = [
-    { name: "first", source: "./", skills: ["./packs/one"] },
-    { name: "second", source: ".", skills: ["./packs/two", "./skills/three"] },
+    {
+      name: "first",
+      source: { source: "github", repo: "HOLLOW/Bundles", sha: "pinned" },
+      skills: ["./packs/one"],
+    },
+    {
+      name: "second",
+      source: { source: "url", url: "https://github.com/hollow/bundles.git" },
+      skills: ["./packs/two", "./skills/three"],
+    },
     { name: "default", source: "./" },
     { name: "remote", source: { source: "github", repo: "hollow/tools" } },
   ];
@@ -1346,4 +1365,46 @@ test("selects each marketplace entry that shares the repository root", async () 
     const part = await publicArchive(market.plugins![index].url, fetcher);
     expect(part.skills.map((s) => s.name)).toEqual(names);
   }
+});
+
+test("normalizes imported metadata, keeps nested skills separate and reports copies", async () => {
+  const { publicArchive } = await import("../server/public-import.js");
+  const long = "word ".repeat(240).trim();
+  const document =
+    "---\nlicense: 'Sample'\nname: 'Field Notes'\ndescription: " +
+    long +
+    "\n---\nOriginal";
+  const entries: [string, string][] = [
+    ["root/SKILL.md", "# Field notes"],
+    ["root/skills/preferred/SKILL.md", document],
+    ["root/.agents/skills/notes/SKILL.md", document],
+    ["root/archive/SKILL.md", "##\n# Archive notes\n---\nname: late\n---"],
+  ];
+  const archive = await publicArchive(
+    "sample/field-notes",
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+          ...entries,
+        ]),
+      ),
+  );
+  expect(archive.kind).toBe("Folder of skills");
+  expect(archive.skills.map((s) => s.name)).toEqual(["archive", "field-notes"]);
+  const [plain, preferred] = archive.skills;
+  expect(plain.notes).toEqual(["Added front matter"]);
+  expect(plain.description).toBe("Archive notes");
+  expect(plain.files[0].content.endsWith(entries[3][1])).toBe(true);
+  expect(preferred.folder).toBe("skills/preferred");
+  expect(preferred.description).toBe("word ".repeat(205).trim());
+  expect(preferred.files[0].content).toContain(
+    "license: 'Sample'\nname: 'field-notes'\ndescription: " + long,
+  );
+  expect(preferred.notes).toEqual([
+    "Renamed from Field Notes",
+    "Shortened the description",
+    "Skipped copy at .",
+    "Skipped copy at .agents/skills/notes",
+  ]);
 });

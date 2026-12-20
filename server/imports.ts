@@ -100,6 +100,7 @@ export async function importFromGithub(
         reasonCode: item.reasonCode ?? (reason ? "nameTaken" : undefined),
         reusable: reusable || undefined,
         skipped: item.skipped,
+        notes: item.notes,
       });
       if (!reason) taken.add(name);
       if (preview || (names && !names.includes(name))) continue;
@@ -154,7 +155,14 @@ export async function importFromGithub(
             leftOut: archive.leftOut,
             skills,
           }
-        : { imported, skipped, stack: created?.name },
+        : {
+            imported,
+            skipped,
+            notes: skills
+              .filter((s) => imported.includes(s.name) && s.notes.length)
+              .map(({ name, notes }) => ({ name, notes })),
+            stack: created?.name,
+          },
     };
   });
 }

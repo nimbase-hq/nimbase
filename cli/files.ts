@@ -99,20 +99,3 @@ export async function save(path: string, data: unknown) {
   await fs.writeFile(temp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
   await fs.rename(temp, path);
 }
-
-export function validateImportName(n: string, files: File[]) {
-  const content = files.find((f) => f.path === "SKILL.md")?.content;
-  const header =
-    content && /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m.exec(content);
-  if (!header || header.index !== 0)
-    throw new Error("Start SKILL.md with YAML front matter.");
-  if (Buffer.byteLength(header[1]) > 8192)
-    throw new Error("Keep front matter within 8 KB.");
-  const field =
-    /^(?:name|'name'|"name"):[ \t]+(?:'([^']*)'|"([^"]*)"|([^#\r\n]*?))[ \t]*(?:[ \t]+#.*)?\r?$/m.exec(
-      header[1],
-    );
-  const found = field?.[1] ?? field?.[2] ?? field?.[3];
-  if (!found) throw new Error("Include a name in SKILL.md front matter.");
-  if (found !== n) throw new Error("SKILL.md names " + found + ".");
-}

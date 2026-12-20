@@ -96,6 +96,7 @@ import {
   readSkill,
   detail as skillDetail,
   saveSkill,
+  importedMetadata,
   SkillError,
   type Access,
 } from "./skills.js";
@@ -1558,24 +1559,24 @@ export function createApp(
       ),
     ),
   );
-  app.put("/api/skills/:name/files", async (c) =>
-    c.json(
-      api.summary.parse(
-        await saveSkill(db, c.get("access"), c.req.param("name"), {
-          kind: "files",
-          ...(await body(
-            c,
-            z.object({
-              files: z.array(api.file),
-              message: api.agentSave.shape.message,
-              base: z.number().int().positive().optional(),
-              createOnly: z.boolean().optional(),
-            }),
-          )),
-        }),
-      ),
-    ),
-  );
+  app.put("/api/skills/:name/files", async (c) => {
+    const input = await body(
+      c,
+      z.object({
+        files: z.array(api.file),
+        message: api.agentSave.shape.message,
+        base: z.number().int().positive().optional(),
+        createOnly: z.boolean().optional(),
+      }),
+    );
+    const name = c.req.param("name");
+    const { notes } = importedMetadata(input.files, name);
+    const saved = await saveSkill(db, c.get("access"), name, {
+      kind: "files",
+      ...input,
+    });
+    return c.json({ ...api.summary.parse(saved), notes });
+  });
   app.put("/api/skills/:name", async (c) =>
     c.json(
       await saveSkill(db, c.get("access"), c.req.param("name"), {

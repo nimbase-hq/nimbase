@@ -583,7 +583,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     [[["SKILL.md", "x".repeat(1024 * 1024 + 1)]], "each file"],
     [Array.from({ length: 201 }, (_, i) => [String(i), ""]), "200 files"],
     [[["SKILL.md", "---\n" + "é".repeat(4097) + "\n---\n"]], "8 KB"],
-    [[["SKILL.md", doc.replace("name: folder", "name: BAD")]], "lowercase"],
+    [[["SKILL.md", ""]], "SKILL.md"],
   ] as [typeof entries, string][]) {
     const response = await post(archive);
     expect(response.status).toBe(400);
@@ -594,6 +594,47 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     (await post(entries, url.slice(0, -1) + (url.endsWith("a") ? "b" : "a")))
       .status,
   ).toBe(404);
+  const preserved = "license: 'Sample'\nmetadata: { edition: 2 }";
+  const imported = await post([
+    [
+      "SKILL.md",
+      "---\nname: Field Guide\n" +
+        preserved +
+        "\ndescription: " +
+        "word ".repeat(240).trim() +
+        "\n---\nBody",
+    ],
+  ]);
+  expect(await imported.text()).toContain("Renamed from Field Guide");
+  const route = "skills/field-guide";
+  const detailAfterEdit = async () => (await owner.request(route)).json();
+  expect((await detailAfterEdit()).description.length).toBeLessThanOrEqual(
+    1024,
+  );
+  expect(
+    (
+      await owner.request(route, "PUT", {
+        description: "Web edit",
+        instructions: "Updated",
+      })
+    ).status,
+  ).toBe(200);
+  expect((await detailAfterEdit()).files[0].content).toContain(
+    preserved + "\ndescription: Web edit",
+  );
+  expect(
+    (
+      await call("save_skill", {
+        name: "field-guide",
+        description: "Agent edit",
+        instructions: "Changed",
+        message: "Edit",
+      })
+    ).isError,
+  ).toBeFalsy();
+  expect((await detailAfterEdit()).files[0].content).toContain(
+    preserved + "\ndescription: Agent edit",
+  );
   const now = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(now + 600000);
   try {

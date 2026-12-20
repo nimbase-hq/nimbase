@@ -1,5 +1,9 @@
-import { join, repoShape, skillDocument } from "../../shared/repo-shape";
-import { createSkill } from "../../shared/skills";
+import {
+  omitCopies,
+  join,
+  repoShape,
+  skillDocument,
+} from "../../shared/repo-shape";
 
 export type ArchiveSkill = {
   folder: string;
@@ -7,6 +11,7 @@ export type ArchiveSkill = {
   files: { path: string; content: string }[];
   status: "New" | "Invalid" | "Name taken" | "Imported" | "Failed";
   reason?: string;
+  notes?: string[];
   skipped: string[];
   checked: boolean;
 };
@@ -14,11 +19,12 @@ export type ArchiveSkill = {
 export async function readArchive(file: File, visible: readonly string[]) {
   const limit = 16 * 1048576;
   if (file.size > limit) throw new Error("Keep the archive within 16 MB.");
-  const [{ unzipSync }, { parse }, { pluginNeedsFile }] = await Promise.all([
-    import("fflate"),
-    import("yaml"),
-    import("../../shared/import-needs"),
-  ]);
+  const [{ unzipSync }, { importDocument }, { pluginNeedsFile }] =
+    await Promise.all([
+      import("fflate"),
+      import("../../shared/skill-document"),
+      import("../../shared/import-needs"),
+    ]);
   let unpacked = 0,
     count = 0;
   const archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
@@ -67,14 +73,14 @@ export async function readArchive(file: File, visible: readonly string[]) {
     : [shape];
   const inheritedByFolder = new Map<string, { name: string; mcp: string }[]>();
   const folders = new Set<string>();
-  const pluginFolders = new Set<string>();
+
   for (const part of parts) {
     const needs = await part.readPluginNeeds?.();
     for (const { path } of part.entries) {
       if (!skillDocument(path)) continue;
       const folder = path.slice(0, -8);
       folders.add(folder);
-      if (part.plugin) pluginFolders.add(folder);
+
       if (needs?.length) inheritedByFolder.set(folder, needs);
     }
   }
@@ -86,7 +92,6 @@ export async function readArchive(file: File, visible: readonly string[]) {
     for (const part of path.split("/")) {
       if (folders.has(prefix)) {
         folder = prefix;
-        if (!pluginFolders.has(prefix)) break;
       }
       prefix += part + "/";
     }
@@ -96,7 +101,7 @@ export async function readArchive(file: File, visible: readonly string[]) {
       groups.set(folder, entries);
     }
   }
-  return Array.from(groups, ([folder, entries]): ArchiveSkill => {
+  const rows = Array.from(groups, ([folder, entries]): ArchiveSkill => {
     const basename = folder.split("/").at(-2);
     const row: ArchiveSkill = {
       folder,
@@ -139,25 +144,23 @@ export async function readArchive(file: File, visible: readonly string[]) {
           throw new Error("Keep each skill within 4 MB.");
         row.files.push(inherited);
       }
-      const document =
-        row.files.find((f) => f.path === "SKILL.md")?.content ?? "";
-      const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m.exec(document);
-      if (!header || header.index)
-        throw new Error("Start SKILL.md with YAML front matter.");
-      if (new TextEncoder().encode(header[1]).length > 8192)
-        throw new Error("Keep front matter within 8 KB.");
-      const fields = createSkill
-        .pick({ name: true, description: true })
-        .safeParse(parse(header[1]));
-      if (!fields.success) throw new Error(fields.error.issues[0].message);
-      if (groups.size > 1 && basename !== fields.data.name)
-        throw new Error("The name must match its folder.");
-      row.name = fields.data.name;
+      const fields = importDocument(
+        row.files,
+        basename ?? "",
+        file.name.replace(/\.zip$/i, ""),
+      );
+      row.name = fields.name;
+      row.notes = fields.notes;
       row.status = visible.includes(row.name) ? "Name taken" : "New";
       row.checked = row.status === "New";
     } catch (error) {
       row.reason = (error as Error).message;
     }
     return row;
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  });
+  return omitCopies(
+    rows,
+    (row) => row.status !== "Invalid",
+    (p) => p.slice(root ? root.length + 1 : 0).replace(/\/$/, ""),
+  ).sort((a, b) => a.name.localeCompare(b.name));
 }
