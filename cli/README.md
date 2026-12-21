@@ -21,15 +21,29 @@ nimbase sync
 
 `login` opens your browser to sign in. `sync` shows what will change, waits for Enter, then writes your team's skills to `~/.agents/skills` and links them into `~/.claude/skills`. It never overwrites a local edit.
 
-| Command                               | What it does                                      |
-| ------------------------------------- | ------------------------------------------------- |
-| `nimbase login [--url <address>]`     | Sign in. Use `--url` for a server you run.        |
-| `nimbase logout`                      | Sign out on this laptop.                          |
-| `nimbase status`                      | Show what differs between the laptop and the team |
-| `nimbase sync [--yes] [--quiet]`      | Bring the laptop in step. `--yes` skips the wait. |
-| `nimbase auto-sync [--off]`           | Toggle automatic updates.                         |
-| `nimbase import [--dry-run] [--yes]`  | Import local skill folders.                       |
-| `nimbase publish <name> [-m <text>]`  | Send a local skill up as a new version.           |
+Append `--json` for machine output: `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":...,"message":...}}`. Run `nimbase --map --help` for machine-output help. The package includes the contract in `cli/schema.json`. Exit 0 means success, 1 means failure, and 3 means changes found or an unsatisfied frozen install.
+
+Use `--yes` to apply changes without prompting. Applying changes with `sync --json` or `import --json` requires `--yes`. Use `--url` to select the registry address. `login --json` only reports the session. When signed out or offline, `sync --quiet --json` reports `ok:false` and exits 0.
+
+| Command | Purpose | Exit |
+| --- | --- | --- |
+| `nimbase login [--url <address>]` | Sign in or report the current session | 0, 1 |
+| `nimbase logout` | Sign out | 0, 1 |
+| `nimbase status` | Compare local and team skills | 0, 1 |
+| `nimbase sync [--yes] [--quiet]` | Sync local files | 0, 1 |
+| `nimbase auto-sync [--off]` | Configure automatic sync | 0, 1 |
+| `nimbase import [--dry-run] [--yes] [--only <names>]` | Import local skills | 0, 1 |
+| `nimbase publish <name> [-m <message>] [--bump <level>] [--force]` | Publish a version | 0, 1 |
+| `nimbase commands` | List connector commands | 0, 1 |
+| `nimbase <command> [--flag value]` | Run a connector tool. Bare `--json` requests machine output. `--json <object>` supplies tool input. | 0, 1 |
+| `nimbase add <names> [--stack <stack>] [--target <dir>]` | Add project dependencies | 0, 1 |
+| `nimbase install [--frozen] [--force]` | Install project dependencies | 0, 1, 3 |
+| `nimbase outdated` | Find newer project versions | 0, 1, 3 |
+| `nimbase update [names] [--force]` | Update floating versions | 0, 1 |
+| `nimbase remove <names> [--force]` | Remove dependencies | 0, 1 |
+| `nimbase --map [json]` | Show the command tree | 0, 1 |
+| `nimbase --help` | Show usage | 0 |
+| `nimbase --version` | Show the CLI version | 0 |
 
 Automatic sync adds a session-start hook to installed coding agents and never overwrites a local edit. Turn it off with `nimbase auto-sync --off`.
 

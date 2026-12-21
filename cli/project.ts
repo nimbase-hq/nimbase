@@ -15,21 +15,20 @@ import {
 export class ProjectError extends Error {
   constructor(
     readonly code:
-      "usage" | "not_found" | "archived" | "integrity" | "edited" | "busy",
+      | "auth"
+      | "error"
+      | "usage"
+      | "not_found"
+      | "archived"
+      | "integrity"
+      | "edited"
+      | "busy"
+      | "changed",
     message: string,
   ) {
     super(message);
   }
 }
-export const projectCommands = [
-  "add",
-  "install",
-  "update",
-  "outdated",
-  "remove",
-];
-export const projectHelp =
-  "\nProject commands (commit nimbase.json and nimbase.lock):\n  nimbase add <name>[@<version>]... | --stack <stack> [--target <dir>]...\n  nimbase install [--frozen] [--force]\n  nimbase update [<name>...] [--force]\n  nimbase outdated\n  nimbase remove <name>... [--force]\n  --json returns {ok:true,data:[{name,version,previous?,action,note?},...]} or {ok:false,error:{code,message}}. Outdated entries contain {name,locked,latest,pinned,action}. Unavailable versions are null. Codes: usage, auth, network, not_found, archived, changed, integrity, edited, busy, error. --help and --version always print plain text, including with --json. Exit 3 indicates changes or an unsatisfied frozen install.";
 const version = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
 const manifestSchema = z.strictObject({
   targets: z.array(z.string()).min(1).default([".claude/skills"]),

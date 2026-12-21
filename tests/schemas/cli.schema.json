@@ -1,0 +1,409 @@
+{
+  "$defs": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": false
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "usage",
+                "auth",
+                "network",
+                "not_found",
+                "archived",
+                "changed",
+                "integrity",
+                "edited",
+                "busy",
+                "error"
+              ]
+            },
+            "message": {
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/import/properties/data"
+            }
+          },
+          "required": ["code", "message"]
+        }
+      },
+      "required": ["ok", "error"],
+      "additionalProperties": false
+    },
+    "login": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "email": {
+              "type": "string"
+            },
+            "address": {
+              "type": "string"
+            },
+            "workspace": {
+              "type": ["string", "null"]
+            }
+          },
+          "required": ["email", "address", "workspace"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "logout": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "signedIn": {
+              "const": false
+            }
+          },
+          "required": ["signedIn"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "auto-sync": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "active": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": ["active"]
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "status": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "local": {
+                "type": "string"
+              },
+              "team": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": ["name", "state"]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "publish": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "version": {
+              "type": "string"
+            },
+            "changed": {
+              "type": "boolean"
+            }
+          },
+          "required": ["name", "version", "changed"]
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "import": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              }
+            },
+            "required": ["name", "state"]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "commands": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "flags": {
+                "type": "object"
+              }
+            },
+            "required": ["name", "summary", "flags"]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "connector": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": ["text"]
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "add": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": ["string", "null"]
+              },
+              "previous": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": ["name", "version", "action"]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "outdated": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "locked": {
+                "type": ["string", "null"]
+              },
+              "latest": {
+                "type": ["string", "null"]
+              },
+              "action": {
+                "type": "string"
+              },
+              "pinned": {
+                "type": "boolean"
+              }
+            },
+            "required": ["name", "locked", "latest", "action", "pinned"]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "sync": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "local": {
+                "type": "string"
+              },
+              "team": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "action": {
+                "enum": [
+                  "installed",
+                  "updated",
+                  "removed",
+                  "merged",
+                  "skipped",
+                  "unchanged"
+                ]
+              }
+            },
+            "required": ["name", "state", "action"],
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "action": {
+                      "const": "skipped"
+                    }
+                  }
+                },
+                "then": {
+                  "required": ["note"]
+                }
+              }
+            ]
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
+    },
+    "install": {
+      "$ref": "#/$defs/add"
+    },
+    "update": {
+      "$ref": "#/$defs/add"
+    },
+    "remove": {
+      "$ref": "#/$defs/add"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/error"
+    },
+    {
+      "$ref": "#/$defs/login"
+    },
+    {
+      "$ref": "#/$defs/logout"
+    },
+    {
+      "$ref": "#/$defs/auto-sync"
+    },
+    {
+      "$ref": "#/$defs/status"
+    },
+    {
+      "$ref": "#/$defs/publish"
+    },
+    {
+      "$ref": "#/$defs/import"
+    },
+    {
+      "$ref": "#/$defs/commands"
+    },
+    {
+      "$ref": "#/$defs/connector"
+    },
+    {
+      "$ref": "#/$defs/add"
+    },
+    {
+      "$ref": "#/$defs/outdated"
+    }
+  ]
+}

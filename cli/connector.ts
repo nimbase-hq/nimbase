@@ -1,9 +1,19 @@
+import { ProjectError } from "./project.js";
 import { readFile } from "node:fs/promises";
 
 type Property = {
   type?: string;
+  default?: unknown;
   description?: string;
   items?: { type?: string };
+};
+export type ConnectorCommand = {
+  name: string;
+  summary: string;
+  flags: Record<string, Property>;
+  arguments: never[];
+  json: boolean;
+  exits: number[];
 };
 type Tool = {
   name: string;
@@ -35,7 +45,7 @@ async function argumentsFor(tool: Tool, args: string[]) {
   const flags: Record<string, unknown> = Object.create(null);
   let base: Record<string, unknown> = {};
   function fail(message: string): never {
-    throw new Error(message + "\n" + help);
+    throw new ProjectError("usage", message + "\n" + help);
   }
   for (let i = 0; i < args.length; i++) {
     const match = /^--([^=]+)(?:=([\s\S]*))?$/.exec(args[i]);
@@ -56,7 +66,16 @@ async function argumentsFor(tool: Tool, args: string[]) {
     if (raw === undefined || (inline === undefined && raw.startsWith("--")))
       fail("Missing value for --" + flag);
     if (key === "json") {
-      const parsed: unknown = JSON.parse(await value(raw));
+      const source = await value(raw);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(source);
+      } catch (e) {
+        throw new ProjectError(
+          "usage",
+          e instanceof Error ? e.message : String(e),
+        );
+      }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
         fail("Expected an object for --json.");
       base = { ...parsed };
@@ -90,6 +109,8 @@ export async function connector(
   args: string[],
   request: (path: string, init: RequestInit) => Promise<unknown>,
   write: (s: string) => void,
+  success?: (data: unknown) => number,
+  map?: (tools: ConnectorCommand[]) => number,
 ) {
   async function rpc<T>(method: string, params: unknown): Promise<T> {
     const data = (await request("/mcp", {
@@ -97,29 +118,84 @@ export async function connector(
       headers: { accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     })) as { result: T; error?: { message: string } };
-    if (data.error) throw new Error(data.error.message);
+    if (data.error)
+      throw new ProjectError(
+        data.error.message === "Sign in to Nimbase." ? "auth" : "error",
+        data.error.message,
+      );
     return data.result;
   }
   const { tools } = await rpc<{ tools: Tool[] }>("tools/list", {});
   if (command === "commands") {
+    if (map || success) {
+      const entries = tools.map((t): ConnectorCommand => ({
+        name: dashed(t.name),
+        summary: t.description.split("\n")[0],
+        arguments: [],
+        flags: {
+          help: { type: "boolean", default: false },
+          json: {
+            type: "boolean | object",
+            default: false,
+            description:
+              "Use alone for machine output or supply an input object.",
+          },
+          ...Object.fromEntries(
+            Object.entries(t.inputSchema.properties ?? {}).map(([k, p]) => [
+              dashed(k),
+              {
+                default: null,
+                ...p,
+                required: t.inputSchema.required?.includes(k) ?? false,
+              },
+            ]),
+          ),
+        },
+        json: true,
+        exits: [0, 1],
+      }));
+      return map ? map(entries) : success!(entries);
+    }
     for (const tool of tools)
       write(dashed(tool.name) + "  " + tool.description);
     return 0;
   }
   const tool = tools.find((t) => t.name === command.replaceAll("-", "_"));
   if (!tool)
-    throw new Error("Unknown command: " + command + ". Run nimbase commands.");
+    throw new ProjectError(
+      "usage",
+      "Unknown command: " + command + ". Run nimbase commands.",
+    );
   const input = await argumentsFor(tool, args);
   if (typeof input === "string") {
     write(input);
     return 0;
   }
-  const result = await rpc<{ content: { text: string }[]; isError?: boolean }>(
-    "tools/call",
-    { name: tool.name, arguments: input },
-  );
+  const result = await rpc<{
+    structuredContent?: Record<string, unknown>;
+    content: { text: string }[];
+    isError?: boolean;
+    _meta?: { status?: number };
+  }>("tools/call", { name: tool.name, arguments: input });
   const text = result.content.map((c) => c.text).join("\n");
-  if (result.isError) throw new Error(text);
+  if (result.isError) {
+    const code =
+      result._meta?.status === 404 ||
+      /^(?:Skill|Stack|Team|File|Version|Attachment|Member or team) not found\.(?: Call [^\n]+\.)?$/.test(
+        text,
+      ) ||
+      /^Skill [\w-]+ not found\. Call find_skills to choose a skill\.$/.test(
+        text,
+      )
+        ? "not_found"
+        : /^[\w-]+ is archived\.(?: Restore it first\.)?$/.test(text)
+          ? "archived"
+          : text === "Sign in to Nimbase."
+            ? "auth"
+            : "error";
+    throw new ProjectError(code, text);
+  }
+  if (success) return success({ ...result.structuredContent, text });
   write(text);
   return 0;
 }

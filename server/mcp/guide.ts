@@ -230,7 +230,7 @@ Look for skills nobody used in the window, skills with nearly the same descripti
 Propose before you change anything: list what you would merge, rewrite or delete, and why. To merge two skills, save the better one with what is worth keeping from the other, then delete the other once the person agrees. delete cannot be undone, so delete only what the person confirmed by name.`,
   "local-files": `# Skills as local files
 
-For project pins, run nimbase add name@0.3.1 or nimbase add --stack stack-name. Commit nimbase.json and nimbase.lock. Run nimbase install --frozen on a signed-in laptop to install the locked versions. Use nimbase outdated, update and remove to maintain project copies.
+For project pins, run nimbase add name@0.3.1 or nimbase add --stack stack-name. Commit nimbase.json and nimbase.lock. Run nimbase install --frozen on a signed-in laptop to install the locked versions. Use nimbase outdated, nimbase update and nimbase remove to maintain project copies.
 
 Coding agents that read skills from disk can keep the team's skills as files with the nimbase CLI.
 
@@ -240,6 +240,7 @@ Coding agents that read skills from disk can keep the team's skills as files wit
 - nimbase import --dry-run: preview personal skill folders. After agreement, use nimbase import --yes to import privately, with --only for selected names.
 - When find_skills reports that the laptop is behind, tell the person in one line and offer to update their skill files. Run npx -y nimbase@latest sync --yes when they agree. Sync never overwrites a local edit.
 - nimbase login, then nimbase sync: writes the team's skills to ~/.agents/skills and links them into ~/.claude/skills. It never overwrites a local edit.
+- nimbase logout signs out on this laptop. Use nimbase --map to discover commands and --json for machine output.
 - nimbase status: shows what differs between the laptop and the team.
 - nimbase publish <name>: publishes a patch by default. Use --bump minor or --bump major for a larger change.
 

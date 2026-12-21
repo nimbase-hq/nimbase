@@ -904,12 +904,25 @@ test("plans and imports user skills and manages their original folders", async (
     );
     await folder("agents", "untracked");
     vi.mocked(fs.rename).mockRejectedValueOnce(new Error("record save failed"));
-    expect(await command("import", "--yes", "--only", "untracked")).toBe(1);
+    await folder("agents", "will-import");
+    expect(
+      await command(
+        "import",
+        "--yes",
+        "--only",
+        "untracked,will-import",
+        "--json",
+      ),
+    ).toBe(1);
+    expect(JSON.parse(output.at(-1)!).error.data).toEqual([
+      { name: "untracked", state: "failed" },
+      { name: "will-import", state: "imported" },
+    ]);
     expect(registry.has("untracked")).toBe(true);
     expect(output).toContain(
       "failed   untracked   Uploaded but not tracked on this laptop: record save failed",
     );
-    expect(progress.at(-1)).toMatchObject({ imported: 0, done: true });
+    expect(progress.at(-1)).toMatchObject({ imported: 1, done: true });
     expect(await fs.readFile(index, "utf8")).not.toContain("untracked");
   } finally {
     await fs.rm(home, { recursive: true, force: true });

@@ -1,9 +1,13 @@
 import {
-  projectCommands,
-  projectHelp,
-  project,
-  ProjectError,
-} from "./project.js";
+  commands,
+  rootOptions,
+  compatibilityFlags,
+  usage,
+  machineHelp,
+  parserOptions,
+  type codes,
+} from "./commands.js";
+import { project, ProjectError } from "./project.js";
 import { retirementNote, type Retirement } from "../shared/skills.js";
 import { planItem } from "../shared/sync/plan.js";
 import type { Copy } from "../shared/sync/merge.js";
@@ -11,7 +15,7 @@ import { fileLimits, limitsSchema } from "../shared/file-limits.js";
 import { prepareFiles } from "../shared/file-transfer.js";
 import { importDocument } from "../shared/skill-document.js";
 import { autoSync } from "./auto-sync.js";
-import { connector } from "./connector.js";
+import { connector, type ConnectorCommand } from "./connector.js";
 import manifest from "../package.json" with { type: "json" };
 import * as fs from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
@@ -67,9 +71,6 @@ const defaults = {
     }
   },
 };
-const usage =
-  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--bump patch|minor|major] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version" +
-  projectHelp;
 type RecordEntry = {
   name: string;
   version: number;
@@ -95,12 +96,81 @@ export async function run(
   class Unavailable extends Error {}
   class AuthenticationRequired extends Unavailable {}
   class UnsupportedBlobRoute extends Error {}
-  const isProject = projectCommands.includes(args[0]);
+  const entry = commands.find((c) => c.name === args[0]);
+  const isProject = entry?.project;
+  const map = args[0] === "--map";
+  const remoteCommand =
+    !!args[0] &&
+    !args[0].startsWith("-") &&
+    (!entry || entry.name === "commands");
+  const outputFlag = (arg: string, i: number) =>
+    arg === "--json" &&
+    (entry?.name === "commands" ||
+      !remoteCommand ||
+      args[i + 1] === undefined ||
+      args[i + 1].startsWith("--"));
+  const json =
+    args.some(outputFlag) &&
+    !args.includes("--help") &&
+    (remoteCommand || !args.includes("--version"));
+  const stdout = io.write;
+  const success = (data: unknown) => {
+    if (json) stdout(JSON.stringify({ ok: true, data }));
+    return 0;
+  };
+  if (json) {
+    io.write = io.error;
+    io.terminal = false;
+  }
+  function showMap(tools?: ConnectorCommand[], unavailable = false) {
+    const note = tools
+      ? undefined
+      : unavailable
+        ? "Connector commands could not be listed."
+        : "Sign in with nimbase login to list connector commands.";
+    const tree = [...commands, ...rootOptions, ...(tools ?? [])];
+    if (args[1] === "json")
+      stdout(JSON.stringify({ commands: tree, compatibilityFlags, note }));
+    else {
+      const sections = tree.map((c) => {
+        const title = ("syntax" in c ? c.syntax : c.name) + "  " + c.summary;
+        const details = Object.entries(c.flags).map(([flag, spec]) => {
+          const values =
+            "enum" in spec && Array.isArray(spec.enum)
+              ? ", values " + spec.enum.join("|")
+              : "";
+          const fallback =
+            "default" in spec && spec.default != null
+              ? ", default " + spec.default
+              : "";
+          return "    --" + flag + " (" + spec.type + values + fallback + ")";
+        });
+        return [title, ...details, "    Exit " + c.exits.join(", ")].join("\n");
+      });
+      stdout(
+        [
+          "Usage: nimbase <command> [options]",
+          "Global compatibility flags: " +
+            Object.entries(compatibilityFlags)
+              .map(
+                ([name, spec]) =>
+                  "--" +
+                  name +
+                  ("short" in spec ? " (-" + spec.short + ")" : ""),
+              )
+              .join(", "),
+          ...sections,
+          ...(note ? [note] : []),
+        ].join("\n"),
+      );
+    }
+    return 0;
+  }
   const projectToken = isProject
     ? io.env.NIMBASE_TOKEN || undefined
     : undefined;
-  const json = isProject && args.includes("--json");
-  function projectCode(e: unknown): string {
+
+  function projectCode(e: unknown): (typeof codes)[number] {
     if (!(e instanceof Error)) return "error";
     if (
       /^(ERR_PARSE_ARGS|ERR_INVALID_URL$)/.test(
@@ -110,6 +180,8 @@ export async function run(
       return "usage";
     if (e instanceof ProjectError) return e.code;
     if (e.cause instanceof Error) return projectCode(e.cause);
+    if (e.cause === 409 && e.message.includes("archived")) return "archived";
+    if (e.cause === 409) return "changed";
     if (e.cause === 404) return "not_found";
     if (
       e.cause === 401 ||
@@ -122,77 +194,52 @@ export async function run(
   }
   let quiet = false;
   try {
-    const local = [
-      ...projectCommands,
-      "login",
-      "logout",
-      "publish",
-      "sync",
-      "status",
-      "import",
-      "auto-sync",
-    ];
-    const remoteCommand =
-      args[0] && !args[0].startsWith("-") && !local.includes(args[0]);
+    if (map && args.length === 2 && args[1] === "--help") {
+      stdout(usage + machineHelp);
+      return 0;
+    }
+    if (map && (args.length > 2 || (args[1] && args[1] !== "json")))
+      throw new ProjectError("usage", usage);
     const {
       values,
       positionals: [command, arg, ...extra],
     } = parseArgs({
-      args: remoteCommand ? [args[0]] : args,
+      args: map ? ["commands"] : remoteCommand ? [args[0]] : args,
       allowPositionals: true,
-      options: {
-        ...(isProject
-          ? {
-              json: { type: "boolean" as const },
-              ...(args[0] === "install"
-                ? { frozen: { type: "boolean" as const } }
-                : {}),
-              ...(args[0] === "add"
-                ? {
-                    target: {
-                      type: "string" as const,
-                      multiple: true as const,
-                    },
-                    stack: { type: "string" as const },
-                  }
-                : {}),
-            }
-          : {}),
-        version: { type: "boolean" },
-        ...(args[0] === "publish" ? { bump: { type: "string" as const } } : {}),
-        help: { type: "boolean" },
-        url: { type: "string" },
-        ...(args[0] === "import"
-          ? {
-              "dry-run": { type: "boolean" as const },
-              only: { type: "string" as const },
-            }
-          : {}),
-        ...(args[0] === "sync" ? { quiet: { type: "boolean" as const } } : {}),
-        ...(args[0] === "auto-sync"
-          ? { off: { type: "boolean" as const } }
-          : {}),
-        yes: { type: "boolean" },
-        force: { type: "boolean" },
-        message: { type: "string", short: "m" },
-      },
+      options: parserOptions(entry),
     });
     if (values.version || values.help || !command) {
       io.write(values.version ? manifest.version : usage);
       return 0;
     }
     if (
-      (!remoteCommand && !local.includes(command)) ||
+      (!remoteCommand &&
+        !commands.some((c) => c.name === command && c.name !== "commands") &&
+        !map) ||
       (!isProject && (extra.length || (command === "publish" ? !arg : arg)))
     )
-      throw new Error(usage);
+      throw new ProjectError("usage", usage);
+    if (
+      entry?.name === "commands" &&
+      json &&
+      args.slice(1).some((a) => a !== "--json")
+    )
+      throw new ProjectError("usage", "Usage: nimbase commands [--json]");
+    if (
+      values.bump !== undefined &&
+      !["patch", "minor", "major"].includes(values.bump)
+    )
+      throw new ProjectError(
+        "usage",
+        "Invalid --bump. Expected patch, minor or major.",
+      );
     const config = io.env.NIMBASE_HOME || join(io.home, ".nimbase"),
       authPath = join(config, "auth.json"),
       index = join(config, "skills.json");
     if (command === "logout") {
       await fs.rm(authPath, { force: true });
       io.write("Signed out.");
-      return 0;
+      return success({ signedIn: false });
     }
     if (command === "auto-sync") {
       const { lines, active } = await autoSync(
@@ -203,7 +250,7 @@ export async function run(
       if (!lines.length) io.write("No coding agents installed.");
       if (active.length && !(await stat(authPath)))
         io.write("Sync will start working after nimbase login.");
-      return 0;
+      return success({ active });
     }
     if (command === "status") {
       const { active } = await autoSync(io.home, "status");
@@ -231,6 +278,7 @@ export async function run(
         expiry: Infinity,
       };
     } else if (command !== "login") {
+      if (map && !(await stat(authPath))) return showMap();
       if (!(await stat(authPath)))
         throw new AuthenticationRequired("Sign in first with nimbase login.");
       auth = JSON.parse(await fs.readFile(authPath, "utf8"));
@@ -299,15 +347,23 @@ export async function run(
       });
       if (!res.ok) {
         if (res.status === 409 && data.message === "The team's copy changed.")
-          throw new Error(
+          throw new ProjectError(
+            "changed",
             "The team's copy changed since the last sync. --force publishes this copy on top while the other version stays in history.",
           );
         throw new Error(data.message, { cause: res.status });
       }
       return data;
     }
-    if (remoteCommand)
-      return await connector(command, args.slice(1), request, io.write);
+    if (remoteCommand || map)
+      return await connector(
+        command,
+        args.filter((a, i) => !outputFlag(a, i)).slice(1),
+        request,
+        io.write,
+        json ? success : undefined,
+        map ? showMap : undefined,
+      );
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
     if (isProject) {
@@ -339,7 +395,7 @@ export async function run(
         io.platform,
       );
       if (json)
-        io.write(
+        stdout(
           JSON.stringify(
             values.frozen && result.status === 3
               ? {
@@ -393,7 +449,12 @@ export async function run(
     const reportSync = () => api("sync", { method: "PUT" }).catch(() => {});
     if (command === "login") {
       const address = new URL(
-        values.url ?? io.env.NIMBASE_URL ?? "https://skills.nimbase.ai",
+        values.url ??
+          io.env.NIMBASE_URL ??
+          (json && (await stat(authPath))
+            ? JSON.parse(await fs.readFile(authPath, "utf8")).address
+            : undefined) ??
+          "https://skills.nimbase.ai",
       ).origin;
       let s;
       try {
@@ -402,10 +463,13 @@ export async function run(
           s = await api("session");
           if (!s?.user) s = await request("/api/session", undefined, true);
         }
-      } catch {
+      } catch (e) {
+        if (json && (e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
         s = undefined;
       }
       if (!s?.user) {
+        if (json)
+          throw new AuthenticationRequired("Sign in first with nimbase login.");
         auth = await login(address, io.fetch, io.open, io.write);
         await fs.mkdir(config, { recursive: true, mode: 0o700 });
         await fs.chmod(config, 0o700);
@@ -417,7 +481,11 @@ export async function run(
           ? "Signed in as " + s.user.email + " in " + s.workspace.name + "."
           : "Create or join a workspace in the web app.",
       );
-      return 0;
+      return success({
+        email: s.user.email,
+        address,
+        workspace: s.workspace?.name ?? null,
+      });
     }
     let records: RecordEntry[] = (await stat(index))
       ? JSON.parse(await fs.readFile(index, "utf8"))
@@ -554,7 +622,8 @@ export async function run(
       const only =
         typeof values.only === "string" ? values.only.split(",") : undefined;
       for (const n of only ?? [])
-        if (!groups.has(n)) throw new Error("Unknown skill: " + n);
+        if (!groups.has(n))
+          throw new ProjectError("not_found", "Unknown skill: " + n);
       type Row = {
         n: string;
         folder: string;
@@ -669,7 +738,7 @@ export async function run(
           await report(null, true);
           await reportSync();
         }
-        return 0;
+        return success([]);
       }
       for (const r of rows)
         if (r.state !== "synced")
@@ -708,9 +777,26 @@ export async function run(
           counts.join(", ") +
           ".",
       );
-      if (values["dry-run"]) return failed ? 1 : 0;
+      const importResult = () => {
+        const data = rows.map((r) => ({ name: r.n, state: r.state }));
+        if (json && failed) {
+          const message = rows
+            .filter((r) => r.state === "failed")
+            .map((r) => r.n + ": " + r.reason)
+            .join("\n");
+          stdout(
+            JSON.stringify({
+              ok: false,
+              error: { code: "error", message, data },
+            }),
+          );
+        }
+        return failed ? 1 : success(data);
+      };
+      if (values["dry-run"]) return importResult();
       if (!values.yes) {
-        if (!io.terminal) throw new Error("Rerun with --yes to import.");
+        if (!io.terminal)
+          throw new ProjectError("usage", "Rerun with --yes to import.");
         io.write("Press Enter to import, or Ctrl+C to cancel.");
         await io.enter();
       }
@@ -723,7 +809,8 @@ export async function run(
             limits,
           );
           const digest = hash(files);
-          if (digest !== r.digest) throw new Error("Local folder changed.");
+          if (digest !== r.digest)
+            throw new ProjectError("edited", "Local folder changed.");
           importDocument(textFiles(files), r.n);
           const importedVersion =
             r.state === "new"
@@ -755,6 +842,7 @@ export async function run(
             );
           }
           imported++;
+          r.state = "imported";
           for (const dir of [root, links]) {
             const copy = join(dir, r.n);
             copyPath = copy;
@@ -792,9 +880,12 @@ export async function run(
             );
           else if (e instanceof Error && e.cause === 409) {
             skipped++;
+            r.state = "name taken";
             io.write("name taken   " + r.n);
           } else {
             failed++;
+            r.state = "failed";
+            r.reason = e instanceof Error ? e.message : String(e);
             io.write(
               "failed   " +
                 r.n +
@@ -815,12 +906,15 @@ export async function run(
           (failed ? ", " + failed + " failed" : "") +
           ".",
       );
-      return failed ? 1 : 0;
+      return importResult();
     }
     async function teamCopy(n: string, version: number): Promise<Copy> {
       const detail = await api("skills/" + n);
       if (detail.version !== version)
-        throw new Error("The team's copy changed. Run nimbase sync again.");
+        throw new ProjectError(
+          "changed",
+          "The team's copy changed. Run nimbase sync again.",
+        );
       return [
         ...detail.files.filter(
           (file: File) => file.path.split("/").at(-1) !== ".DS_Store",
@@ -915,7 +1009,7 @@ export async function run(
           await fs.rename(folder, backup);
           try {
             if ((await current(backup, r?.alias, true)) !== expected)
-              throw new Error("Local folder changed.");
+              throw new ProjectError("edited", "Local folder changed.");
             await fs.rename(stage, folder);
           } catch (e) {
             await fs.rename(backup, folder);
@@ -950,13 +1044,14 @@ export async function run(
         requested !== basename(requested) ||
         [".", ".."].includes(requested)
       )
-        throw new Error("Invalid skill name.");
+        throw new ProjectError("usage", "Invalid skill name.");
       const r = records.find((s) => s.name === requested);
       let n = requested;
       let folder = r?.path ?? join(root, n);
       if (!r && !(await stat(folder))?.isDirectory()) folder = join(links, n);
       if (!(await (r?.alias ? fs.stat(folder) : stat(folder)))?.isDirectory())
-        throw new Error(
+        throw new ProjectError(
+          "not_found",
           "No skill folder named " +
             n +
             " in ~/.agents/skills or ~/.claude/skills.",
@@ -971,7 +1066,8 @@ export async function run(
       if (!values.force && r && latest !== undefined && latest !== base) {
         const prepared = await prepare(n, latest, r, files);
         if (prepared.plan.kind === "conflict")
-          throw new Error(
+          throw new ProjectError(
+            "changed",
             n +
               " needs a decision: " +
               prepared.plan.paths.join(", ") +
@@ -982,7 +1078,7 @@ export async function run(
         if (
           !(await install(folder, r, other(n, folder), files, prepared.digest))
         )
-          throw new Error("Skipped changed folder " + n + ".");
+          throw new ProjectError("edited", "Skipped changed folder " + n + ".");
         base = latest;
       }
       if (!files.some((f) => f.path === "SKILL.md"))
@@ -992,7 +1088,8 @@ export async function run(
         throw new Error("SKILL.md names " + meta.name + ".");
       n = meta.name;
       if (!r && !values.force && remote.some((s) => s.name === n))
-        throw new Error(
+        throw new ProjectError(
+          "changed",
           n +
             " already exists in the team's registry. Use --force to publish this folder as its next version.",
         );
@@ -1059,8 +1156,10 @@ export async function run(
       );
       await link(n, folder);
       for (const note of meta.notes) io.write(n + " · " + note);
+      const changed =
+        remote.find((skill) => skill.name === n)?.version !== result.version;
       io.write(
-        remote.find((skill) => skill.name === n)?.version === result.version
+        !changed
           ? "Nothing changed."
           : "Published " +
               n +
@@ -1069,7 +1168,11 @@ export async function run(
               ".",
       );
       await reportSync();
-      return 0;
+      return success({
+        name: n,
+        changed,
+        version: result.semver ?? `0.${result.version}.0`,
+      });
     }
     const rows = [];
     for (const n of new Set([...remote, ...records].map((s) => name(s.name)))) {
@@ -1114,6 +1217,26 @@ export async function run(
     rows.sort(
       (a, b) => a.state.localeCompare(b.state) || a.n.localeCompare(b.n),
     );
+    const syncData = rows.map(({ n, r, team, state }) => ({
+      name: n,
+      state,
+      local: r && (r.semver ?? `0.${r.version}.0`),
+      team: team && (team.semver ?? `0.${team.version}.0`),
+      note: team ? retirementNote(team) || undefined : undefined,
+    }));
+    const outcomes = new Map<string, { action: string; note?: string }>();
+    const syncResult = () =>
+      success(
+        command === "status"
+          ? syncData
+          : syncData.map((row) => ({
+              ...row,
+              ...(outcomes.get(row.name) ??
+                (row.state === "up to date"
+                  ? { action: "unchanged" }
+                  : { action: "skipped", note: row.state })),
+            })),
+      );
     for (const { n, r, team, state, prepared } of rows.filter(
       (x) => x.state !== "up to date",
     )) {
@@ -1155,7 +1278,7 @@ export async function run(
         }[state];
         if (hint) io.write(state + ": " + hint);
       }
-      return 0;
+      return syncResult();
     }
     const plan = rows.filter((x) =>
       ["new", "removed", "update", "can be merged"].includes(x.state),
@@ -1167,10 +1290,11 @@ export async function run(
           : "Nothing to sync.",
       );
       await reportSync();
-      return 0;
+      return syncResult();
     }
     if (!values.yes) {
-      if (!io.terminal) throw new Error("Rerun with --yes to sync.");
+      if (!io.terminal)
+        throw new ProjectError("usage", "Rerun with --yes to sync.");
       io.write("Press Enter to sync, or Ctrl+C to cancel.");
       await io.enter();
     }
@@ -1182,7 +1306,11 @@ export async function run(
           (await current(folder, r?.alias, true)) === (r!.teamHash ?? r!.hash)
         ) {
           await fs.rm(folder, { recursive: true });
-        } else if (await stat(folder)) io.write("Kept local folder " + n + ".");
+          outcomes.set(n, { action: "removed" });
+        } else if (await stat(folder)) {
+          outcomes.set(n, { action: "skipped", note: "Kept local folder." });
+          io.write("Kept local folder " + n + ".");
+        } else outcomes.set(n, { action: "removed" });
         if (!(await stat(folder))) {
           for (const dir of [root, links]) {
             const copy = join(dir, n);
@@ -1210,6 +1338,10 @@ export async function run(
             (state === "update" ? (r!.teamHash ?? r!.hash) : undefined),
         ))
       ) {
+        outcomes.set(n, {
+          action: "skipped",
+          note: "Folder changed during sync.",
+        });
         io.write("Skipped changed folder " + n + ".");
         continue;
       }
@@ -1223,15 +1355,25 @@ export async function run(
         team!.semver,
       );
       await link(n, folder);
+      outcomes.set(n, {
+        action:
+          state === "new"
+            ? "installed"
+            : state === "update"
+              ? "updated"
+              : "merged",
+      });
       count++;
     }
     if (count === plan.length) await reportSync();
     io.write(count + (count === 1 ? " skill synced." : " skills synced."));
-    return 0;
+    return syncResult();
   } catch (e) {
-    if (quiet && e instanceof Unavailable) return 0;
-    if (json)
-      io.write(
+    if (map && !(e instanceof ProjectError && e.code === "usage"))
+      return showMap(undefined, true);
+    if (!json && quiet && e instanceof Unavailable) return 0;
+    if (json || (map && args[1] === "json"))
+      stdout(
         JSON.stringify({
           ok: false,
           error: {
@@ -1241,6 +1383,6 @@ export async function run(
         }),
       );
     else io.error(e instanceof Error ? e.message : String(e));
-    return 1;
+    return quiet && e instanceof Unavailable ? 0 : 1;
   }
 }

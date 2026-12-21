@@ -21,6 +21,7 @@ for (const file of [
 ])
   cpSync("dist/shared/" + file, "dist/npm/shared/" + file);
 cpSync("dist/shared/sync", "dist/npm/shared/sync", { recursive: true });
+cpSync("tests/schemas/cli.schema.json", "dist/npm/cli/schema.json");
 cpSync("LICENSE", "dist/npm/LICENSE");
 cpSync("cli/README.md", "dist/npm/README.md");
 writeFileSync(
