@@ -1340,6 +1340,96 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
   );
 });
 
+const runningFiles = {
+  paths: ["hooks/start", "LICENSE", "commands/read.md"],
+  hooks: 1,
+  agents: 0,
+  commands: 0,
+  rules: 0,
+  other: 1,
+  hasHooks: true,
+  running: {
+    description: "1 hook, 2 other files",
+    fingerprint: "current",
+    summary: [
+      { label: "hook", paths: ["hooks/start"] },
+      { label: "other file", paths: ["LICENSE", "commands/read.md"] },
+    ],
+  },
+};
+test.each(["admin", "member"])(
+  "confirms a plugin import as %s",
+  async (role) => {
+    const { user, fetch } = open("/", {
+      session: { ...session, workspace: { ...workspace, role } },
+      stacks: [],
+      "POST imports/github/preview": {
+        repo: "fern/kit",
+        ref: "main",
+        folder: "",
+        plugin: { name: "kit", description: "Tools" },
+        skills: [],
+        carried: runningFiles,
+      },
+      "POST imports/github": { stack: "kit", notes: [], skipped: [] },
+    });
+    await user.click(await screen.findByRole("link", { name: "All stacks" }));
+    await user.click(await button("New stack"));
+    await user.click(screen.getByText("From GitHub"));
+    await user.type(screen.getByLabelText("Public GitHub link"), "fern/kit");
+    await user.click(await button("Find skills"));
+    await user.click(await button("Create"));
+    await screen.findByRole("dialog", { name: "This plugin runs code" });
+    await user.click(screen.getByText("1 hook"));
+    expect(screen.getByText("hooks/start")).toBeTruthy();
+    await user.click(screen.getByText("2 other files"));
+    expect(screen.getByText("LICENSE")).toBeTruthy();
+    if (role === "member") {
+      expect(screen.getByText("An admin needs to import it.")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Import" })).toBeNull();
+    } else {
+      expect(((await button("Import")) as HTMLButtonElement).disabled).toBe(
+        true,
+      );
+      await user.click(screen.getByRole("checkbox"));
+      await user.click(await button("Import"));
+      expect(
+        fetch.mock.calls.some(
+          ([url, options]) =>
+            url === "/api/imports/github" &&
+            JSON.parse(String(options.body)).allow_code === true,
+        ),
+      ).toBe(true);
+    }
+  },
+);
+test.each(["admin", "member"])(
+  "shows accepted files and the held update to a %s",
+  async (role) => {
+    const { user } = open("/stacks/bundle", {
+      session: { ...session, workspace: { ...workspace, role } },
+      "stacks/bundle": {
+        ...bundle,
+        pluginFiles: runningFiles,
+        allowedBy: "Fern Vale",
+        allowedAt: "2026-12-03T12:00:00Z",
+        held: { fingerprint: "pending", changes: ["Added bin/watch"] },
+      },
+      "stacks/bundle/access": permission,
+    });
+    await screen.findByText("Runs code");
+    expect(screen.getByText(/Runs code on your computer: 1 hook/)).toBeTruthy();
+    expect(screen.getByText(/Allowed by Fern Vale on 3 Dec/)).toBeTruthy();
+    await user.click(screen.getByText("See changes"));
+    expect(screen.getByText("Added bin/watch")).toBeTruthy();
+    expect(!!screen.queryByRole("button", { name: "Accept" })).toBe(
+      role === "admin",
+    );
+    expect(!!screen.queryByRole("button", { name: "Keep current" })).toBe(
+      role === "admin",
+    );
+  },
+);
 test("selects available upstream changes and leaves local edits and removals unchecked", async () => {
   const origin = {
     url: "https://github.com/fen/kit",

@@ -7,9 +7,11 @@ import {
 import { zipArchive } from "./public-import.js";
 import {
   pluginBundle,
-  marketplaceFile,
   storedPluginFiles,
-  storedPluginSummary,
+  publicPluginFiles,
+  storedMemberFiles,
+  runningCode,
+  pluginSummary,
 } from "./plugin-files.js";
 import { stackMembers } from "./stacks.js";
 import { stackPluginFile } from "./db/schema.js";
@@ -438,6 +440,24 @@ export function createApp(
               repo.prUrl &&
               repo.prNumber === payload.number)
           ) {
+            if (
+              event === "push" &&
+              repo.lastSha &&
+              payload.after === repo.lastSha &&
+              !repo.dirty
+            ) {
+              const [held] = await tx
+                .select({ id: stack.id })
+                .from(stack)
+                .where(
+                  and(
+                    eq(stack.repoId, repo.id),
+                    eq(stack.heldSha, repo.lastSha),
+                  ),
+                )
+                .limit(1);
+              if (held) continue;
+            }
             const deferred =
               event === "pull_request" &&
               (
@@ -746,7 +766,10 @@ export function createApp(
             name,
             description,
             workspace,
-            pluginFiles: await storedPluginSummary(tx, source.id),
+            pluginFiles: pluginSummary([
+              ...(await publicPluginFiles(tx, source.id)),
+              ...(await storedMemberFiles(tx, source.id)),
+            ]),
             updatedAt: members.reduce(
               (last, m) => (m.createdAt > last ? m.createdAt : last),
               source.createdAt,
@@ -1973,13 +1996,15 @@ export function createApp(
                 .from(stack)
                 .where(and(eq(stack.id, source.id), policy.scope))
             ).length > 0;
-          return c.json({ taken, open, local });
+          return c.json({ taken, open, local, admin: policy.admin });
         }
         if (local) throw new SkillError(403, "Choose a different workspace.");
         const input = await body(
           c,
           z.object({
             name: api.skillName,
+            allow_code: z.boolean().optional(),
+            fingerprint: z.string().optional(),
             names: z.array(api.skillName).min(1),
           }),
         );
@@ -1995,9 +2020,31 @@ export function createApp(
           name: input.name,
           description: source.description,
         });
-        const carried = (await storedPluginFiles(tx, source.id)).filter(
-          (f) => !marketplaceFile.test(f.path),
+        const carried = await publicPluginFiles(tx, source.id);
+        const members = await storedMemberFiles(tx, source.id);
+        const running = runningCode([...carried, ...members]);
+        if (running.fingerprint) {
+          if (!policy.admin || !input.allow_code)
+            throw new SkillError(403, "An admin needs to allow this code.");
+          if (input.fingerprint !== running.fingerprint)
+            throw new SkillError(409, "The stack changed. Open it again.");
+        }
+        const folders = new Set(
+          selected.map((m) => m.folder ?? "skills/" + m.name),
         );
+        const acceptedSource = runningCode([
+          ...carried,
+          ...members.filter((f) => folders.has(f.folder)),
+        ]);
+        await tx
+          .update(stack)
+          .set({
+            acceptedSource,
+            ...(acceptedSource.fingerprint
+              ? { allowedBy: a.userId, allowedAt: new Date() }
+              : {}),
+          })
+          .where(eq(stack.id, created.id));
         if (carried.length)
           await tx.insert(stackPluginFile).values(
             carried.map((f) => ({
@@ -2051,6 +2098,56 @@ export function createApp(
       ),
     ),
   );
+  app.post("/api/stacks/:name/code-update", async (c) => {
+    const a = c.get("access");
+    const input = await body(
+      c,
+      z.object({ accept: z.boolean(), fingerprint: z.string() }),
+    );
+    const row = await db.transaction(async (tx) => {
+      await lockWorkspace(tx, a.workspaceId);
+      if (!(await access(tx, a)).admin)
+        throw new SkillError(403, "An admin needs to accept it.");
+      const [row] = await tx
+        .select()
+        .from(stack)
+        .where(
+          and(
+            eq(stack.name, c.req.param("name")),
+            eq(stack.workspaceId, a.workspaceId),
+          ),
+        );
+      if (!row?.repoId || row.heldFingerprint !== input.fingerprint)
+        throw new SkillError(409, "The held update changed.");
+      if (!input.accept)
+        await tx
+          .update(stack)
+          .set({
+            heldChanges: null,
+            heldFingerprint: null,
+            declinedFingerprint: input.fingerprint,
+          })
+          .where(eq(stack.id, row.id));
+      return row;
+    });
+    if (input.accept) {
+      const result = await syncRepo(
+        db,
+        client,
+        row.repoId!,
+        a.workspaceId,
+        undefined,
+        false,
+        {
+          stackId: row.id,
+          userId: a.userId,
+          fingerprint: input.fingerprint,
+        },
+      );
+      return c.json({ ok: true, message: result.message });
+    }
+    return c.json({ ok: true });
+  });
   app.post("/api/imports/zip", async (c) => {
     const form = await c.req.formData();
     const input = stackInput.partial({ description: true }).parse({
@@ -2070,8 +2167,17 @@ export function createApp(
         await importArchive(
           db,
           c.get("access"),
-          { stack: input, names: names.length ? names : undefined },
-          false,
+          {
+            stack: input,
+            allow_code:
+              form.get("allow_code") === "true" && !!form.get("fingerprint"),
+            fingerprint: z
+              .string()
+              .optional()
+              .parse(form.get("fingerprint") ?? undefined),
+            names: names.length ? names : undefined,
+          },
+          form.get("preview") === "true",
           archive,
         )
       ).web,
@@ -2085,6 +2191,8 @@ export function createApp(
           url: z.string(),
           names: preview ? z.array(z.string()).optional() : z.array(z.string()),
           stack: stackInput.optional(),
+          allow_code: z.boolean().optional(),
+          fingerprint: z.string().optional(),
         }),
       );
       return c.json(
@@ -2657,6 +2765,8 @@ export function createApp(
           : await body(
               c,
               z.object({
+                allow_code: z.boolean().optional(),
+                fingerprint: z.string().optional(),
                 sha: z.string(),
                 add: z.array(z.string()),
                 update: z.array(z.string()),

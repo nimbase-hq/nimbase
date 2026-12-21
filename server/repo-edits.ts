@@ -115,6 +115,14 @@ async function refreshPass(
         folder && !folder.startsWith("./") ? folder + "/" + path : path,
       ),
     );
+    const held = new Set(
+      (
+        await db
+          .select({ folders: stack.heldFolders })
+          .from(stack)
+          .where(eq(stack.repoId, repoId))
+      ).flatMap((row) => row.folders ?? []),
+    );
     const changes: TreeChange[] = [];
     const tracking: {
       id: string;
@@ -126,7 +134,7 @@ async function refreshPass(
       "Nimbase rebuilds this branch. Commits pushed to it are overwritten.",
     ];
     for (const row of rows) {
-      if (row.state === "archived") continue;
+      if (row.state === "archived" || held.has(row.folder ?? "")) continue;
       const latest = await latestRepoVersion(db, row.id);
       if (
         latest === row.repoBase &&

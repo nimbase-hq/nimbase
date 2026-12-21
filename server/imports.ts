@@ -1,11 +1,24 @@
 import {
+  changeGroups,
+  memberFiles,
+  preparePluginFiles,
+  runningCode,
+  runningChanges,
   replacePluginFiles,
   pluginSummary,
+  storedRunningCode,
   storedPluginSummary,
 } from "./plugin-files.js";
-import { storeAttachments } from "./blob-store.js";
+import { heldNotice } from "../shared/skills.js";
+import { digest, storeAttachments } from "./blob-store.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { skill, stack, stackSkill } from "./db/schema.js";
+import {
+  skill,
+  skillVersion,
+  skillVersionFile,
+  stack,
+  stackSkill,
+} from "./db/schema.js";
 import { publicArchive } from "./public-import.js";
 import {
   access,
@@ -23,11 +36,56 @@ import {
   type Db,
 } from "./skills.js";
 import { createStack, stackDetail } from "./stacks.js";
+function confirmationListing(
+  running: ReturnType<typeof pluginSummary>["running"],
+) {
+  return running.summary
+    .map(({ label, paths }) =>
+      label.startsWith("and ")
+        ? label
+        : paths.length +
+          " " +
+          label +
+          (paths.length === 1 ? "" : "s") +
+          " · " +
+          paths.join(", "),
+    )
+    .join("\n");
+}
+function approvalCode(...parts: string[]) {
+  return digest(Buffer.from(JSON.stringify(parts))).slice(0, 16);
+}
+function requireAllowance(
+  admin: boolean,
+  allowed: boolean | string | undefined,
+  description: string,
+  code: string | undefined,
+  notice = "",
+) {
+  if (!admin || (code ? allowed !== code : allowed !== true))
+    throw new SkillError(
+      admin ? 409 : 403,
+      (notice ? notice + " " : "") +
+        "Runs code: " +
+        description +
+        ". " +
+        (admin
+          ? code
+            ? "Ask the person, then call again with allow_code (CLI --allow-code <code>) set to " +
+              code
+            : "Confirm the listed files to continue."
+          : notice
+            ? "An admin needs to accept it."
+            : "An admin needs to import it."),
+    );
+}
 export async function importFromGithub(
   db: Db,
   a: Access,
   input: {
     url: string;
+    allow_code?: boolean | string;
+    fingerprint?: string;
     names?: string[];
     stack?: { name: string; description?: string };
   },
@@ -44,10 +102,25 @@ export async function importFromGithub(
     connector,
   );
 }
+function archiveMembers(archive: Awaited<ReturnType<typeof publicArchive>>) {
+  return archive.skills
+    .filter((s) => !s.reason)
+    .flatMap((s) =>
+      memberFiles(
+        s.folder.slice(archive.folder ? archive.folder.length + 1 : 0),
+        [...s.files, ...s.attachments],
+      ),
+    );
+}
 export async function importArchive(
   db: Db,
   a: Access,
-  input: { names?: string[]; stack?: { name: string; description?: string } },
+  input: {
+    allow_code?: boolean | string;
+    fingerprint?: string;
+    names?: string[];
+    stack?: { name: string; description?: string };
+  },
   preview: boolean,
   archive: Awaited<ReturnType<typeof publicArchive>>,
   connector = false,
@@ -70,19 +143,18 @@ export async function importArchive(
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
     const policy = await access(tx, a);
-    const created =
-      !preview && input.stack
-        ? await createStack(tx, a, {
-            ...input.stack,
-            description:
-              input.stack.description ??
-              archive.plugin?.description ??
-              "Imported from " + archive.repo,
-            originUrl: archive.sha ? archive.url : null,
-            originSha: archive.sha,
-            originVersion: archive.plugin?.version,
-          })
-        : undefined;
+    const description =
+      input.stack?.description ??
+      archive.plugin?.description ??
+      "Imported from " + archive.repo;
+    const files =
+      input.stack && archive.plugin
+        ? await preparePluginFiles(
+            { name: input.stack.name, description },
+            archive.pluginFiles,
+            archive.pluginNotes,
+          )
+        : [];
     const existing = await tx
       .select({
         id: skill.id,
@@ -105,11 +177,13 @@ export async function importArchive(
     const editable = new Map(
       existing.filter((s) => s.level === "edit").map((s) => [s.name, s]),
     );
+    const bundle: Parameters<typeof pluginSummary>[0] = [...files];
     const imported: string[] = [],
       skipped: string[] = [],
       folders = new Map<string, string>(),
       members: string[] = [],
       skills = [];
+    const pending = [];
     for (const item of archive.skills) {
       const { name, folder, description } = item;
       const reason =
@@ -135,14 +209,64 @@ export async function importArchive(
         skipped: item.skipped,
         notes: item.notes,
       });
+      if (
+        input.stack &&
+        archive.plugin &&
+        (reusable || !reason) &&
+        (!names || names.includes(name))
+      ) {
+        bundle.push(
+          ...memberFiles(
+            folder.slice(archive.folder ? archive.folder.length + 1 : 0),
+            [...item.files, ...item.attachments],
+          ),
+        );
+      }
       if (!reason) taken.add(name);
       if (preview || (names && !names.includes(name))) continue;
-      if (reusable && created) {
+      pending.push({ item, reason, reuse: reusable ? match.id : undefined });
+    }
+    for (const name of names ?? [])
+      if (!skills.some((s) => s.name === name))
+        skipped.push(name + ": Skill not found.");
+    const incomingSummary = pluginSummary(bundle);
+    const running = incomingSummary.running;
+    if (!preview && running.fingerprint) {
+      requireAllowance(
+        policy.admin,
+        input.allow_code,
+        confirmationListing(running),
+        connector
+          ? approvalCode(
+              "import",
+              a.workspaceId,
+              archive.url,
+              input.stack!.name,
+              running.fingerprint,
+            )
+          : undefined,
+      );
+      if (!connector && input.fingerprint !== running.fingerprint)
+        throw new SkillError(409, "The source changed. Preview it again.");
+    }
+    const created =
+      !preview && input.stack
+        ? await createStack(tx, a, {
+            ...input.stack,
+            description,
+            originUrl: archive.sha ? archive.url : null,
+            originSha: archive.sha,
+            originVersion: archive.plugin?.version,
+          })
+        : undefined;
+    for (const { item, reason, reuse } of pending) {
+      const { name, folder } = item;
+      if (reuse && created) {
         folders.set(
-          match.id,
+          reuse,
           folder.slice(archive.folder ? archive.folder.length + 1 : 0),
         );
-        members.push(match.id);
+        members.push(reuse);
         continue;
       }
       if (reason) {
@@ -172,16 +296,17 @@ export async function importArchive(
       members.push(added.id);
       skipped.push(...item.skipped);
     }
-    for (const name of names ?? [])
-      if (!skills.some((s) => s.name === name))
-        skipped.push(name + ": Skill not found.");
     if (created && archive.plugin) {
-      await replacePluginFiles(
-        tx,
-        created.id,
-        archive.pluginFiles,
-        archive.pluginNotes,
-      );
+      await replacePluginFiles(tx, created.id, files);
+      await tx
+        .update(stack)
+        .set({
+          acceptedSource: runningCode(bundle),
+          ...(running.fingerprint
+            ? { allowedBy: a.userId, allowedAt: new Date() }
+            : {}),
+        })
+        .where(eq(stack.id, created.id));
       skipped.push(...archive.pluginNotes);
     }
     if (created && members.length) {
@@ -206,10 +331,15 @@ export async function importArchive(
       archive.plugin && input.stack
         ? created
           ? await storedPluginSummary(tx, created.id)
-          : pluginSummary(archive.pluginFiles)
+          : incomingSummary
         : undefined;
     return {
       kind: archive.kind,
+      runsAsStack:
+        connector && preview && archive.plugin && !input.stack
+          ? runningCode([...archive.pluginFiles, ...archiveMembers(archive)])
+              .description
+          : undefined,
       leftOut,
       carried,
       web: preview
@@ -322,7 +452,14 @@ export async function updateStackFromSource(
   a: Access,
   name: string,
   input:
-    | { sha?: string; add?: string[]; update?: string[]; remove?: string[] }
+    | {
+        allow_code?: boolean | string;
+        fingerprint?: string;
+        sha?: string;
+        add?: string[];
+        update?: string[];
+        remove?: string[];
+      }
     | undefined,
   preview: boolean,
   fetcher: typeof fetch,
@@ -349,8 +486,55 @@ export async function updateStackFromSource(
     await lockWorkspace(tx, a.workspaceId);
     const p = await skillPermission(tx, a, name, stack);
     requireEdit(p.level);
-    if (p.id !== source.id) throw new SkillError(409, "The stack changed.");
+    const [current] = await tx.select().from(stack).where(eq(stack.id, p.id));
+    if (
+      p.id !== source.id ||
+      current.repoId ||
+      current.originUrl !== source.originUrl
+    )
+      throw new SkillError(409, "The stack changed. Check for updates again.");
     const policy = await access(tx, a);
+
+    const files = archive.plugin
+      ? await preparePluginFiles(
+          source,
+          archive.pluginFiles,
+          archive.pluginNotes,
+          true,
+        )
+      : archive.pluginFiles;
+    const bundle = [...files, ...archiveMembers(archive)];
+    const before =
+      current.acceptedSource ?? (await storedRunningCode(tx, p.id, bundle));
+    const incoming = runningCode(bundle);
+    const codeChanges = runningChanges(before, incoming);
+    const groups = changeGroups(codeChanges, before, incoming);
+    const review = incoming.fingerprint ? incoming : before;
+    if (!preview && before.fingerprint !== incoming.fingerprint) {
+      if (codeChanges.length) {
+        requireAllowance(
+          policy.admin,
+          input?.allow_code,
+          confirmationListing(review) + "\n" + codeChanges.join(", "),
+          connector
+            ? approvalCode("update", a.workspaceId, p.id, incoming.bundleHash)
+            : undefined,
+          heldNotice(groups),
+        );
+        if (!connector && input?.fingerprint !== incoming.bundleHash)
+          throw new SkillError(
+            409,
+            "The source changed. Check for updates again.",
+          );
+      }
+      await tx
+        .update(stack)
+        .set({
+          allowedBy: incoming.fingerprint ? a.userId : null,
+          allowedAt: incoming.fingerprint ? new Date() : null,
+        })
+        .where(eq(stack.id, p.id));
+    }
     const members = await tx
       .select({
         id: skill.id,
@@ -409,10 +593,10 @@ export async function updateStackFromSource(
     };
     function select(group: keyof typeof requests, row: Row) {
       const selected = defaults
-        ? group !== "remove" && !row.reason
+        ? (codeChanges.length > 0 || group !== "remove") && !row.reason
         : requests[group].delete(row.name);
       if (selected && !row.reason) applied.push(group + " · " + row.name);
-      if ((selected || defaults) && row.reason)
+      if ((selected || defaults || codeChanges.length) && row.reason)
         skipped.push(row.name + ": " + row.reason);
       if (!selected && !row.reason) remaining = true;
       return selected && !row.reason;
@@ -425,8 +609,33 @@ export async function updateStackFromSource(
       if (
         sameFiles(item.files, live.files) &&
         equalAttachments(item.attachments, live.attachments)
-      )
+      ) {
+        if (!preview) {
+          const unknown = new Set(
+            [...live.files, ...live.attachments]
+              .filter((f) => f.executable === undefined)
+              .map((f) => f.path),
+          );
+          const known = [...item.files, ...item.attachments]
+            .filter((f) => f.executable === false && unknown.has(f.path))
+            .map((f) => f.path);
+          if (known.length)
+            await tx
+              .update(skillVersionFile)
+              .set({ executable: false, modeKnown: true })
+              .where(
+                and(
+                  eq(
+                    skillVersionFile.versionId,
+                    sql`(select ${skillVersion.id} from ${skillVersion} where ${skillVersion.skillId} = ${stored.id} and ${skillVersion.number} = ${live.version})`,
+                  ),
+                  eq(skillVersionFile.modeKnown, false),
+                  inArray(skillVersionFile.path, known),
+                ),
+              );
+        }
         return true;
+      }
       if (stored.baseline === null || stored.baseline === live.version)
         return false;
       const baseline = await historyVersion(tx, stored.id, stored.baseline);
@@ -583,9 +792,9 @@ export async function updateStackFromSource(
     const pluginFilesChanged = await replacePluginFiles(
       tx,
       p.id,
-      archive.pluginFiles,
-      archive.plugin ? archive.pluginNotes : undefined,
+      files,
       preview,
+      true,
     );
     const version = archive.plugin?.version;
     if (preview)
@@ -596,15 +805,32 @@ export async function updateStackFromSource(
           sha: archive.sha,
           version,
           differs:
+            !!codeChanges.length ||
             !!(added.length + changed.length + removed.length) ||
             pluginFilesChanged,
           pluginFilesChanged,
+          codeChanges,
+          groups,
+          summary: review.summary,
+          listing: confirmationListing(review),
+          fingerprint: codeChanges.length
+            ? incoming.bundleHash
+            : incoming.fingerprint,
           added,
           changed,
           removed,
           unchanged,
         },
       };
+    if (remaining && codeChanges.length)
+      throw new SkillError(
+        409,
+        "Select the reviewed skill files together with the plugin update.",
+      );
+    await tx
+      .update(stack)
+      .set({ acceptedSource: incoming })
+      .where(eq(stack.id, p.id));
     for (const names of Object.values(requests))
       for (const missing of names)
         skipped.push(missing + ": No longer available.");

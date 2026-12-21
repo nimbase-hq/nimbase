@@ -1,3 +1,4 @@
+import { connector as cliConnector } from "../cli/connector.js";
 import { expect, test } from "vitest";
 import { app, auth, connection, db, person } from "./app.js";
 import { createApp } from "../server/app.js";
@@ -15,7 +16,7 @@ async function connector(cookie: string, server = app) {
     async (input, init) => server.fetch(new Request(input, init)),
     cookie,
   );
-  return async (name: string, args = {}) => {
+  const call = async (name: string, args = {}) => {
     const response = await server.request("/mcp", {
       method: "POST",
       headers: {
@@ -33,6 +34,7 @@ async function connector(cookie: string, server = app) {
     expect(response.status).toBe(200);
     return String((await response.json()).result.content[0].text);
   };
+  return Object.assign(call, { token });
 }
 
 test("patch one grant and publish skill and stack links", async () => {
@@ -177,7 +179,9 @@ test("patch one grant and publish skill and stack links", async () => {
 });
 test("preview imports and follow their sources", async () => {
   const owner = await person("Wren", "wren@fern.example");
-  await owner.request("workspaces", "POST", { name: "Fern" });
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Fern" })
+  ).json();
   let revision = 1;
   const root = "https://github.com/fern/library/tree/main",
     plugin = root + "/kit",
@@ -199,7 +203,14 @@ test("preview imports and follow their sources", async () => {
           "fern/kit/.claude-plugin/plugin.json",
           JSON.stringify({ name: "kit", description: "Writing tools" }),
         ],
-        ["fern/kit/hooks/hooks.json", "{}"],
+        ...(revision === 4
+          ? []
+          : [
+              [
+                "fern/kit/hooks/hooks.json",
+                revision === 1 ? "{}" : JSON.stringify({ command: "watch" }),
+              ] as [string, string],
+            ]),
         ...[
           "notes",
           revision === 1 ? "old" : "new",
@@ -214,6 +225,65 @@ test("preview imports and follow their sources", async () => {
   const call = await connector(owner.cookie, server);
   const importLink = (url: string, args = {}) =>
     call("import_from_github", { url, ...args });
+  const member = await person("Ash", "ash@fern.example");
+  await db.client
+    .insert(membership)
+    .values({ userId: member.userId, workspaceId: ws.id, role: "member" });
+  const memberCall = await connector(member.cookie, server);
+  expect(
+    await memberCall("import_from_github", {
+      url: plugin,
+      stack: "kit",
+      allow_code: "stale",
+    }),
+  ).toContain("An admin needs to import it.");
+  expect(await importLink(plugin, { stack: "kit" })).toContain(
+    "Ask the person",
+  );
+  expect(await importLink(plugin, { stack: "kit", dry_run: true })).toContain(
+    "Runs code: 1 hook,",
+  );
+  const importCode = (await importLink(plugin, { stack: "kit" })).slice(-16);
+  const submit = (cookie: string, allow_code: boolean) =>
+    server.request("/api/imports/github", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        url: plugin,
+        names: ["notes"],
+        stack: { name: "kit", description: "Kit" },
+        allow_code,
+      }),
+    });
+  expect((await submit(member.cookie, true)).status).toBe(403);
+  function cliImport(token: string) {
+    return (...flags: string[]) =>
+      cliConnector(
+        "import-from-github",
+        ["--url", plugin, "--stack", "cli-kit", ...flags],
+        async (path, init) =>
+          (
+            await server.request(path, {
+              ...init,
+              headers: {
+                ...init.headers,
+                authorization: "Bearer " + token,
+                "content-type": "application/json",
+              },
+            })
+          ).json(),
+        () => {},
+      );
+  }
+  const memberImport = cliImport(memberCall.token),
+    adminImport = cliImport(call.token);
+  await expect(memberImport("--allow-code", importCode)).rejects.toThrow(
+    "An admin needs to import it.",
+  );
+  await expect(adminImport("--allow-code", importCode)).rejects.toThrow(
+    "Ask the person",
+  );
+  expect(importCode).toMatch(/^[0-9a-f]{16}$/);
   expect(await importLink(root)).toContain(plugin);
   expect(await importLink(plugin + "/skills", { dry_run: true })).toContain(
     "Folder of skills",
@@ -231,10 +301,18 @@ test("preview imports and follow their sources", async () => {
   expect(await importLink(single)).toContain("Imported 1");
   expect(await importLink(single)).toContain("already exists");
   expect(
-    await importLink(plugin, { stack: "kit", names: ["notes", "old"] }),
+    await importLink(plugin, {
+      allow_code: importCode,
+      stack: "kit",
+      names: ["notes", "old"],
+    }),
   ).toContain("/stacks/kit");
   const update = (args = {}) =>
     call("update_from_source", { kind: "stack", name: "kit", ...args });
+  expect(await call("get_stack", { name: "kit" })).toContain(
+    "Runs code: 1 hook,",
+  );
+  expect(await call("list_stacks")).toContain("Runs code: 1 hook,");
   expect(await update()).toBe("Already up to date.");
   await call("save_skill", {
     name: "notes",
@@ -252,13 +330,22 @@ test("preview imports and follow their sources", async () => {
   expect(await importLink(single)).toContain(
     "notes is archived. Restore it first.",
   );
-  expect(await update({ update: ["notes"], add: ["new"] })).toContain(
-    "notes is archived. Restore it first.",
+  const refusal = await update({ allow_code: importCode });
+  expect(refusal).toContain("Ask the person");
+  expect(refusal.slice(-16)).not.toBe(importCode);
+  await expect(adminImport("--allow-code", importCode)).rejects.toThrow(
+    "Ask the person",
   );
-  expect(await call("get_stack", { name: "kit" })).toContain("new ·");
+  expect(await update({ dry_run: true })).toContain("Changed hooks/hooks.json");
+  expect(
+    await update({
+      allow_code: refusal.slice(-16),
+      update: ["notes"],
+      add: ["new"],
+    }),
+  ).toContain("Select the reviewed skill files together");
+  expect(await call("get_stack", { name: "kit" })).not.toContain("new ·");
   await owner.request("skills/notes/state", "PUT", { state: "active" });
-  await call("save_stack", { name: "kit", remove_skills: ["new"] });
-  await owner.request("skills/new", "DELETE");
   const preview = await update({ dry_run: true });
   for (const line of [
     "Added · new",
@@ -272,8 +359,15 @@ test("preview imports and follow their sources", async () => {
   expect(await call("get_skill", { name: "notes" })).toContain("Team notes");
   const warning =
     "notes had edits from your team. They are in version v0.1.1. Read it and the new version with get_skill, then call save_skill with a version that keeps both the upstream change and your team's edit.";
-  expect(await update()).toContain(warning);
-  expect(await call("get_stack", { name: "kit" })).toContain("old ·");
+  expect(
+    await update({
+      allow_code: refusal.slice(-16),
+      add: ["new"],
+      update: ["notes"],
+      remove: ["old"],
+    }),
+  ).toContain(warning);
+  expect(await call("get_stack", { name: "kit" })).not.toContain("old ·");
   expect(await skillUpdate()).toBe("Already up to date.");
   await call("save_skill", {
     name: "notes",
@@ -284,9 +378,29 @@ test("preview imports and follow their sources", async () => {
   revision = 3;
   expect(await skillUpdate()).toContain(warning.replace("v0.1.1", "v0.1.3"));
   expect(
-    await update({ add: ["extra"], update: ["new"], remove: ["old"] }),
-  ).toContain("remove · old");
+    await update({
+      allow_code: (await update()).slice(-16),
+      add: ["extra"],
+      update: ["new"],
+      remove: [],
+    }),
+  ).toContain("add · extra");
   expect(await update({ dry_run: true })).toBe("Already up to date.");
+  await expect(adminImport("--allow-code", refusal.slice(-16))).rejects.toThrow(
+    "Ask the person",
+  );
+  const cliCode = (await importLink(plugin, { stack: "cli-kit" })).slice(-16);
+  expect(await adminImport("--allow-code", cliCode)).toBe(0);
+  revision = 4;
+  await update({
+    allow_code: (await update()).slice(-16),
+    update: ["notes", "new"],
+    remove: ["extra"],
+  });
+  expect(await call("get_stack", { name: "kit" })).not.toContain("Runs code:");
+  expect(
+    (await (await owner.request("stacks/kit")).json()).allowedAt,
+  ).toBeNull();
 });
 
 test("pending shares reuse the invite and become grants on acceptance", async () => {

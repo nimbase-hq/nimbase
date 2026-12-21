@@ -1,3 +1,15 @@
+export function hostPath(path: string) {
+  return path
+    .split("/")
+    .map((part) =>
+      part
+        .replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, "")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/[. ]+$/, ""),
+    )
+    .join("/");
+}
 export const skillDocument = (path: string) =>
   path.split("/").at(-1) === "SKILL.md" &&
   !path.split("/").some((s) => s === "node_modules" || s === ".git");
@@ -67,6 +79,14 @@ export async function repoShape<T extends { path: string }>(
   repo?: string,
 ) {
   const files = new Map(allEntries.map((e) => [e.path, e]));
+  const hostFiles = new Map(allEntries.map((e) => [hostPath(e.path), e]));
+  function hostFile(root: string, path: string) {
+    const exact = files.get(join(root, path));
+    const variant = hostFiles.get(hostPath(join(root, path)));
+    return (
+      exact ?? (variant && inside(variant.path, root) ? variant : undefined)
+    );
+  }
   async function manifests(root: string, filename: string) {
     const results: Record<string, unknown>[] = [];
     for (const dir of [
@@ -76,7 +96,7 @@ export async function repoShape<T extends { path: string }>(
       "",
       ...(filename === "marketplace.json" ? [".agents/plugins"] : []),
     ]) {
-      const entry = files.get(join(root, dir, filename));
+      const entry = hostFile(root, join(dir, filename));
       if (!entry) continue;
       const data = await read(entry);
       try {
@@ -151,7 +171,7 @@ export async function repoShape<T extends { path: string }>(
       entries: entries.filter(selected),
       readPluginNeeds: async () => {
         async function servers(path: string) {
-          const entry = files.get(join(folder, path));
+          const entry = hostFile(folder, path);
           if (!entry) return;
           try {
             const value = JSON.parse(

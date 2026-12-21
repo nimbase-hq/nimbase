@@ -1,13 +1,26 @@
 import { environmentFile, fileText } from "../shared/file-limits.js";
-import { paths, safeMcpArgs, safeMcpUrl } from "../shared/repo-shape.js";
-import { and, eq, inArray } from "drizzle-orm";
+import {
+  hostPath,
+  paths,
+  safeMcpArgs,
+  safeMcpUrl,
+} from "../shared/repo-shape.js";
+import { and, eq, inArray, sql, ne } from "drizzle-orm";
 import { resolveText, blobStore, digest, storageLimits } from "./blob-store.js";
-import { blob, stack as stackTable, stackPluginFile } from "./db/schema.js";
+import {
+  blob,
+  stackPluginFile,
+  stackSkill,
+  skill,
+  skillVersion,
+  skillVersionFile,
+} from "./db/schema.js";
 import { discardUnused } from "./settings.js";
 import type { Attachment } from "../shared/skills.js";
 import { readNeeds, type Db } from "./skills.js";
 
 export function credentialFile(path: string) {
+  path = hostPath(path);
   return (
     environmentFile(path) ||
     /^(?:\.envrc|\.env-.*|\.npmrc|\.netrc|\.pypirc|id_rsa|id_ed25519)$|\.(?:pem|key|p12|pfx)$/i.test(
@@ -15,10 +28,14 @@ export function credentialFile(path: string) {
     )
   );
 }
-export const marketplaceFile =
-  /^(?:(?:\.(?:claude|codex|cursor)-plugin\/)?marketplace\.json$|\.agents\/plugins\/)/;
+export function marketplaceFile(path: string) {
+  return /^(?:(?:\.(?:claude|codex|cursor)-plugin\/)?marketplace\.json$|\.agents\/plugins\/)/.test(
+    hostPath(path),
+  );
+}
 const pluginManifest = /^(?:\.(?:claude|codex|cursor)-plugin\/)?plugin\.json$/;
 function category(path: string) {
+  path = hostPath(path);
   if (/(^|\/)(plugin|marketplace)\.json$/.test(path)) return 0;
   if (path === "hooks.json" || /(^|\/)hooks\//.test(path)) return 1;
   if (/(^|\/)\.?mcp\.json$/.test(path)) return 2;
@@ -28,6 +45,49 @@ function category(path: string) {
   return group < 0 ? 7 : group + 3;
 }
 
+function matches(path: string, set: Set<string>) {
+  return path
+    .split("/")
+    .some((_, i, parts) => set.has(parts.slice(0, i + 1).join("/")));
+}
+function referenceScanner(reference: (value: string) => void) {
+  function rootReferences(source: string) {
+    for (const match of source.matchAll(
+      /(?:"\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^"\n]+)"|\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^\s"'`\\;$|&()<>]+))/g,
+    ))
+      reference(match[1] ?? match[2]);
+  }
+  function references(source: string) {
+    function visit(value: unknown, command = false) {
+      if (typeof value === "string") {
+        rootReferences(value);
+        if (value.startsWith("./")) reference(value);
+        if (command)
+          for (const match of value.matchAll(
+            /(?:^|\s)(?:"(\.\/[^"]+)"|'(\.\/[^']+)'|(\.\/[^\s"';&|)]+))/g,
+          ))
+            reference(match[1] ?? match[2] ?? match[3]);
+      } else if (Array.isArray(value)) {
+        for (const item of value) visit(item, command);
+      } else if (value && typeof value === "object") {
+        for (const [key, item] of Object.entries(value))
+          visit(item, key === "command" || key === "args");
+      }
+    }
+    try {
+      visit(JSON.parse(source));
+    } catch {
+      rootReferences(source);
+    }
+  }
+  return { references, rootReferences };
+}
+export type SelectionScan = {
+  hash: string;
+  references: string[];
+  roots: string[];
+  configs: string[];
+};
 export async function selectPluginFiles<
   T extends { path: string; size?: number },
 >(
@@ -35,6 +95,11 @@ export async function selectPluginFiles<
   root: string,
   read: (entries: T[]) => Promise<Buffer[]>,
   selectedPaths = new Set<string>(),
+  cache?: {
+    previous?: SelectionScan[];
+    scans: SelectionScan[];
+    hash: (entries: T[]) => string;
+  },
 ) {
   const prefix = root ? root + "/" : "";
   const skills = entries
@@ -68,13 +133,13 @@ export async function selectPluginFiles<
         ) &&
         dirs.every(
           (d, i) =>
-            d !== "node_modules" &&
-            (!d.startsWith(".") ||
+            hostPath(d) !== "node_modules" &&
+            (!hostPath(d).startsWith(".") ||
               (i === 0 &&
                 ([".claude-plugin", ".codex-plugin", ".cursor-plugin"].includes(
-                  d,
+                  hostPath(d),
                 ) ||
-                  path.startsWith(".agents/plugins/")))),
+                  hostPath(path).startsWith(".agents/plugins/")))),
         )
       );
     })
@@ -112,55 +177,24 @@ export async function selectPluginFiles<
   ]);
   const manifest = (path: string) =>
     /^(?:\.(?:claude|codex|cursor)-plugin\/|\.agents\/plugins\/|(?:plugin|marketplace|gemini-extension|qwen-extension)\.json$)/.test(
-      path,
+      hostPath(path),
     );
-  function matches(path: string, set: Set<string>) {
-    return path
-      .split("/")
-      .some((_, i, parts) => set.has(parts.slice(0, i + 1).join("/")));
-  }
-  const available = new Set(candidates.map((f) => f.path));
+  const available = new Set(candidates.map((f) => hostPath(f.path)));
   const folders = new Set<string>();
   for (const path of available) {
     const parts = path.split("/");
     while (parts.pop() && parts.length) folders.add(parts.join("/"));
   }
   const referenced = new Set<string>();
+  let scannedReferences = new Set<string>();
   function reference(value: string) {
-    for (const path of paths(value)) {
+    for (const path of paths(value).map(hostPath)) {
+      if (cache) scannedReferences.add(path);
       if (available.has(path)) referenced.add(path.split("/")[0]);
       else if (folders.has(path)) referenced.add(path);
     }
   }
-  function rootReferences(source: string) {
-    for (const match of source.matchAll(
-      /(?:"\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^"\n]+)"|\$\{(?:CLAUDE_PLUGIN_ROOT|CURSOR_PLUGIN_ROOT|PLUGIN_ROOT|extensionPath)\}\/([^\s"'`\\;$|&()<>]+))/g,
-    ))
-      reference(match[1] ?? match[2]);
-  }
-  function references(source: string) {
-    function visit(value: unknown, command = false) {
-      if (typeof value === "string") {
-        rootReferences(value);
-        if (value.startsWith("./")) reference(value);
-        if (command)
-          for (const match of value.matchAll(
-            /(?:^|\s)(?:"(\.\/[^"]+)"|'(\.\/[^']+)'|(\.\/[^\s"';&|)]+))/g,
-          ))
-            reference(match[1] ?? match[2] ?? match[3]);
-      } else if (Array.isArray(value)) {
-        for (const item of value) visit(item, command);
-      } else if (value && typeof value === "object") {
-        for (const [key, item] of Object.entries(value))
-          visit(item, key === "command" || key === "args");
-      }
-    }
-    try {
-      visit(JSON.parse(source));
-    } catch {
-      rootReferences(source);
-    }
-  }
+  const { references, rootReferences } = referenceScanner(reference);
   async function scan(
     predicate: (path: string) => boolean,
     inspect: (path: string, source: string) => void,
@@ -179,12 +213,31 @@ export async function selectPluginFiles<
       size += length;
       if (batch.length === storageLimits.files) break;
     }
-    if (!batch.length) return;
-    const data = await read(batch.map((f) => f.entry));
+    const entries = batch.map((f) => f.entry);
+    const hash = cache?.hash(entries);
+    const previous = cache?.previous?.[cache.scans.length];
+    if (cache && previous && previous.hash === hash) {
+      for (const path of previous.references) reference(path);
+      for (const path of previous.roots) roots.add(path);
+      for (const path of previous.configs) configs.add(path);
+      cache.scans.push(previous);
+      return;
+    }
+    const oldRoots = cache && new Set(roots);
+    const oldConfigs = cache && new Set(configs);
+    scannedReferences = new Set();
+    const data = entries.length ? await read(entries) : [];
     batch.forEach((f, i) => {
       const source = fileText(data[i]);
       if (source) inspect(f.path, source);
     });
+    if (cache && hash)
+      cache.scans.push({
+        hash,
+        references: [...scannedReferences],
+        roots: [...roots].filter((p) => !oldRoots!.has(p)),
+        configs: [...configs].filter((p) => !oldConfigs!.has(p)),
+      });
   }
   await scan(manifest, (path, source) => {
     references(source);
@@ -197,17 +250,17 @@ export async function selectPluginFiles<
         "lspServers",
       ]) {
         for (const ref of paths(value?.[key])) {
-          roots.add(ref);
+          roots.add(hostPath(ref));
           if (
             ["agents", "commands", "rules", "hooks", "mcpServers"].includes(key)
           )
-            configs.add(ref);
+            configs.add(hostPath(ref));
         }
       }
-      if (path === "plugin.json")
+      if (hostPath(path) === "plugin.json")
         for (const key of Object.keys(value?.extensions ?? {})) {
           if (/^(?:[a-z][a-z0-9-]*\.)+[a-z][a-z0-9-]*$/i.test(key))
-            roots.add(key);
+            roots.add(hostPath(key));
         }
     } catch {
       return;
@@ -215,22 +268,25 @@ export async function selectPluginFiles<
   });
   await scan(
     (path) =>
-      matches(path, configs) ||
-      (path.startsWith("hooks/") && path.endsWith(".json")) ||
-      (matches(path, roots) && /(?:^|\/)(?:hooks|\.?mcp)\.json$/.test(path)),
+      matches(hostPath(path), configs) ||
+      (hostPath(path).startsWith("hooks/") &&
+        hostPath(path).endsWith(".json")) ||
+      (matches(hostPath(path), roots) &&
+        /(?:^|\/)(?:hooks|\.?mcp)\.json$/.test(hostPath(path))),
     (_, source) => references(source),
   );
   const first = new Set(referenced);
   await scan(
-    (path) => matches(path, first) && !/\.(?:json|md|ya?ml|txt)$/i.test(path),
+    (path) =>
+      matches(hostPath(path), first) && !/\.(?:json|md|ya?ml|txt)$/i.test(path),
     (_, source) => rootReferences(source),
   );
   const included = (path: string) =>
     selectedPaths.has(path) ||
     manifest(path) ||
-    matches(path, roots) ||
-    matches(path, referenced) ||
-    exact.has(path) ||
+    matches(hostPath(path), roots) ||
+    matches(hostPath(path), referenced) ||
+    exact.has(hostPath(path)) ||
     /^(?:LICEN[CS]E|NOTICE|COPYING)[^/]*$/i.test(path);
   const nodeFiles = new Set([
     "package.json",
@@ -239,15 +295,15 @@ export async function selectPluginFiles<
     "bun.lock",
   ]);
   const nodeScript = (file: { path: string }) =>
-    /\.(?:[cm]?js|ts)$/.test(file.path);
+    /\.(?:[cm]?js|ts)$/.test(hostPath(file.path));
   function limit(node: boolean) {
     const overflow = [];
     const files = [];
     let total = 0;
     let omitted = 0;
     for (const file of candidates) {
-      if (marketplaceFile.test(file.path)) continue;
-      if (!(nodeFiles.has(file.path) ? node : included(file.path))) {
+      if (marketplaceFile(file.path)) continue;
+      if (!(nodeFiles.has(hostPath(file.path)) ? node : included(file.path))) {
         omitted++;
         continue;
       }
@@ -266,7 +322,7 @@ export async function selectPluginFiles<
     return { files, overflow, omitted };
   }
   const node = candidates.some(
-    (f) => !marketplaceFile.test(f.path) && nodeScript(f) && included(f.path),
+    (f) => !marketplaceFile(f.path) && nodeScript(f) && included(f.path),
   );
   let selection = limit(node);
   if (node && !selection.files.some(nodeScript)) selection = limit(false);
@@ -286,12 +342,13 @@ export function pluginBytes(
   notes: string[],
   declared = new Set<string>(),
 ) {
-  if (!declared.has(path) && !path.endsWith(".json")) return bytes;
+  const configPath = hostPath(path);
+  if (!declared.has(configPath) && !configPath.endsWith(".json")) return bytes;
   let changed = false;
   try {
     const value = JSON.parse(bytes.toString());
     if (category(path) === 0)
-      for (const ref of paths(value?.mcpServers)) declared.add(ref);
+      for (const ref of paths(value?.mcpServers)) declared.add(hostPath(ref));
     function redact(object: unknown, inside: boolean) {
       if (!object || typeof object !== "object") return;
       for (const [key, v] of Object.entries(object)) {
@@ -319,14 +376,14 @@ export function pluginBytes(
         } else redact(v, inside || key === "mcpServers");
       }
     }
-    redact(value, declared.has(path) || category(path) === 2);
+    redact(value, declared.has(configPath) || category(path) === 2);
     if (changed) {
       notes.push(path + ": Removed env or header values.");
       return Buffer.from(JSON.stringify(value));
     }
   } catch {
     if (
-      declared.has(path) ||
+      declared.has(configPath) ||
       [0, 2].includes(category(path)) ||
       bytes.includes('"mcpServers"')
     ) {
@@ -349,35 +406,36 @@ function manifests(stack: { name: string; description: string }) {
   }));
 }
 
+type IncomingFile = { path: string; executable?: boolean; bytes: Buffer };
+export async function preparePluginFiles(
+  stack: { name: string; description: string },
+  files: IncomingFile[],
+  notes: string[],
+  backfill = false,
+) {
+  const missing = manifests(stack)
+    .filter((m) => !files.some((f) => hostPath(f.path) === m.path))
+    .map((m) => ({
+      path: m.path,
+      bytes: Buffer.from(m.content),
+      executable: backfill ? false : undefined,
+    }));
+  const selected = await selectPluginFiles(
+    [...missing, ...files].map((f) => ({ ...f, size: f.bytes.length })),
+    "",
+    async (entries) => entries.map((e) => e.bytes),
+    new Set(files.map((f) => f.path)),
+  );
+  notes.push(...selected.skipped);
+  return selected.files.map((f) => f.entry);
+}
 export async function replacePluginFiles(
   db: Db,
   id: string,
-  files: { path: string; executable?: boolean; bytes: Buffer }[],
-  notes?: string[],
+  files: IncomingFile[],
   preview = false,
   backfill = false,
 ) {
-  if (notes) {
-    const [stack] = await db
-      .select()
-      .from(stackTable)
-      .where(eq(stackTable.id, id));
-    const missing = manifests(stack)
-      .filter((m) => !files.some((f) => f.path === m.path))
-      .map((m) => ({
-        path: m.path,
-        bytes: Buffer.from(m.content),
-        executable: backfill ? false : undefined,
-      }));
-    const selected = await selectPluginFiles(
-      [...missing, ...files].map((f) => ({ ...f, size: f.bytes.length })),
-      "",
-      async (entries) => entries.map((e) => e.bytes),
-      new Set(files.map((f) => f.path)),
-    );
-    files = selected.files.map((f) => f.entry);
-    notes.push(...selected.skipped);
-  }
   const old = await storedPluginFiles(db, id);
   const prior = new Map(old.map((f) => [f.path, f]));
   const current = files.map((f) => ({
@@ -396,33 +454,35 @@ export async function replacePluginFiles(
       .filter(
         (f) =>
           prior.get(f.path)?.hash === f.hash &&
-          !!prior.get(f.path)?.executable === !!f.executable,
+          ((backfill && prior.get(f.path)?.executable === undefined) ||
+            !!prior.get(f.path)?.executable === !!f.executable),
       )
       .map((f) => f.path),
   );
   const removed = old.filter((f) => !kept.has(f.path));
   const added = current.filter((f) => !kept.has(f.path));
   if (!preview) {
-    if (backfill) {
-      const paths = current
-        .filter(
-          (f) =>
-            kept.has(f.path) &&
-            prior.get(f.path)?.executable === undefined &&
-            f.executable === false,
-        )
-        .map((f) => f.path);
-      if (paths.length)
-        await db
-          .update(stackPluginFile)
-          .set({ modeKnown: true })
-          .where(
-            and(
-              eq(stackPluginFile.stackId, id),
-              inArray(stackPluginFile.path, paths),
-            ),
-          );
-    }
+    if (backfill)
+      for (const executable of [false, true]) {
+        const paths = current
+          .filter(
+            (f) =>
+              kept.has(f.path) &&
+              prior.get(f.path)?.executable === undefined &&
+              f.executable === executable,
+          )
+          .map((f) => f.path);
+        if (paths.length)
+          await db
+            .update(stackPluginFile)
+            .set({ executable, modeKnown: true })
+            .where(
+              and(
+                eq(stackPluginFile.stackId, id),
+                inArray(stackPluginFile.path, paths),
+              ),
+            );
+      }
     if (removed.length)
       await db.delete(stackPluginFile).where(
         and(
@@ -469,35 +529,331 @@ export async function storedPluginFiles(db: Db, id: string) {
     ...(modeKnown ? { executable } : {}),
   }));
 }
-export async function storedPluginSummary(db: Db, id: string) {
-  const refs = await storedPluginFiles(db, id);
-  const manifests = await resolveText(
-    db,
-    refs.filter((f) => category(f.path) === 0 && !f.binary),
+export function isManifest(path: string) {
+  path = hostPath(path);
+  return (
+    pluginManifest.test(path) || /^(gemini|qwen)-extension\.json$/.test(path)
   );
-  return pluginSummary(
-    refs.map((f) => ({
-      path: f.path,
-      content: manifests.find((m) => m.path === f.path)?.content,
+}
+
+async function storedSummaryFiles(db: Db, id: string) {
+  const refs = await storedPluginFiles(db, id);
+  const manifests = refs.filter((f) => isManifest(f.path));
+  const contents = await resolveText(
+    db,
+    manifests.filter((f) => !f.binary),
+  );
+  const text = new Map(contents.map((f) => [f.path, f.content]));
+  for (const f of manifests.filter((f) => f.binary))
+    text.set(f.path, (await blobStore(db).get(f.hash)).toString());
+  return refs.map((f) => ({ ...f, content: text.get(f.path) }));
+}
+
+export async function publicPluginFiles(db: Db, id: string) {
+  return (await storedSummaryFiles(db, id)).filter(
+    (f) => !marketplaceFile(f.path),
+  );
+}
+function exportFolder(member: { folder?: string | null; name: string }) {
+  return member.folder ?? "skills/" + member.name;
+}
+export function memberFiles(folder: string, files: PluginFile[]) {
+  return files.map((f) => ({
+    ...f,
+    folder,
+    path: [folder, f.path].filter(Boolean).join("/"),
+  }));
+}
+
+export async function storedMemberFiles(db: Db, id: string) {
+  const rows = await db
+    .select({
+      name: skill.name,
+      folder: stackSkill.folder,
+      path: skillVersionFile.path,
+      content: blob.content,
+      hash: blob.hash,
+      executable: skillVersionFile.executable,
+      known: skillVersionFile.modeKnown,
+    })
+    .from(stackSkill)
+    .innerJoin(skill, eq(skill.id, stackSkill.skillId))
+    .innerJoin(
+      skillVersionFile,
+      eq(
+        skillVersionFile.versionId,
+        sql`(select ${skillVersion.id} from ${skillVersion} where ${skillVersion.skillId} = ${skill.id} order by ${skillVersion.number} desc limit 1)`,
+      ),
+    )
+    .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))
+    .where(and(eq(stackSkill.stackId, id), ne(skill.state, "archived")));
+  return rows.flatMap((f) =>
+    memberFiles(exportFolder(f), [
+      {
+        path: f.path,
+        content: f.content,
+        hash: f.hash,
+        executable: f.known ? f.executable : undefined,
+      },
+    ]),
+  );
+}
+export async function storedPluginSummary(db: Db, id: string) {
+  return pluginSummary([
+    ...(await storedSummaryFiles(db, id)),
+    ...(await storedMemberFiles(db, id)),
+  ]);
+}
+
+export async function storedRunningCode(
+  db: Db,
+  id: string,
+  incoming: PluginFile[],
+) {
+  const modes = new Map(incoming.map((f) => [f.path, f.executable]));
+  return runningCode(
+    [
+      ...(await storedSummaryFiles(db, id)),
+      ...(await storedMemberFiles(db, id)),
+    ].map((f) => ({
+      ...f,
+      executable: f.executable ?? modes.get(f.path),
     })),
   );
 }
-export function pluginSummary(
-  files: { path: string; content?: string; bytes?: Buffer }[],
-) {
-  const paths = files.map((f) => f.path).sort();
-  const configs = new Set(["hooks.json", "hooks/hooks.json"]);
-  for (const f of files.filter((f) => category(f.path) === 0)) {
+type PluginFile = {
+  folder?: string;
+  path: string;
+  content?: string;
+  bytes?: Buffer;
+  hash?: string;
+  executable?: boolean;
+};
+export function runningCode(files: PluginFile[]) {
+  const categories = [
+    {
+      label: "hook",
+      key: "hooks",
+      roots: ["hooks"],
+      config: /^hooks\.json$/,
+    },
+    {
+      label: "MCP server",
+      key: "mcpServers",
+      roots: [],
+      config: /^\.?mcp\.json$/,
+    },
+    { label: "script", key: "bin", roots: ["bin"] },
+    { label: "monitor", key: "monitors", roots: ["monitors"] },
+    {
+      label: "LSP server",
+      key: "lspServers",
+      roots: [],
+      config: /^\.?lsp\.json$/,
+    },
+  ].map((group) => ({
+    ...group,
+    targets: new Set<string>(),
+    files: new Set<string>(),
+  }));
+  const fileHash = (f: PluginFile) =>
+    f.hash ?? digest(f.bytes ?? Buffer.from(f.content ?? ""));
+  const scripts = categories.find((group) => group.key === "bin")!;
+  const entries = new Map<string, [string, boolean]>();
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : 1));
+  const manifestHashes = new Map<string, string>();
+  const activeManifests = new Set<string>();
+  const descriptive = new Set([
+    "name",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "license",
+    "keywords",
+    "$schema",
+    "displayName",
+    "icon",
+  ]);
+  const passive = new Set([
+    ...descriptive,
+    "logo",
+    "category",
+    "tags",
+    "contextFileName",
+    "excludeTools",
+    "skills",
+    "commands",
+    "agents",
+    "rules",
+    "outputStyles",
+    "interface",
+  ]);
+  function manifestPaths(value: unknown): string[] {
+    return value && typeof value === "object"
+      ? Object.values(value).flatMap(manifestPaths)
+      : paths(value);
+  }
+  for (const f of sorted.filter((f) => isManifest(f.path))) {
     try {
-      const hooks = JSON.parse(f.content ?? f.bytes?.toString() ?? "{}").hooks;
-      if (hooks && typeof hooks === "object" && !Array.isArray(hooks))
-        configs.add(f.path);
-      for (const path of Array.isArray(hooks) ? hooks : [hooks])
-        if (typeof path === "string") configs.add(path.replace(/^\.\//, ""));
+      const value = JSON.parse(f.content ?? f.bytes?.toString() ?? "");
+      const active = Object.fromEntries(
+        Object.entries(value).filter(([key]) => !passive.has(key)),
+      );
+      for (const [key, item] of Object.entries(active)) {
+        const components =
+          key === "experimental" &&
+          item &&
+          typeof item === "object" &&
+          Object.keys(item).length
+            ? Object.entries(item)
+            : [[key, item] as const];
+        for (const [name, definition] of components) {
+          const group = categories.find((g) => g.key === name) ?? scripts;
+          group.files.add(f.path);
+          for (const ref of manifestPaths(definition)) {
+            group.targets.add(hostPath(ref));
+          }
+        }
+      }
+      if (Object.keys(active).length) activeManifests.add(f.path);
+      for (const key of descriptive) delete value[key];
+      const canonical = JSON.stringify(value, (_, v) =>
+        v && typeof v === "object" && !Array.isArray(v)
+          ? Object.fromEntries(
+              Object.keys(v)
+                .sort()
+                .map((k) => [k, v[k]]),
+            )
+          : v,
+      );
+      manifestHashes.set(f.path, digest(Buffer.from(canonical)));
     } catch {
-      continue;
+      activeManifests.add(f.path);
+      manifestHashes.set(f.path, fileHash(f));
     }
   }
+  const other: string[] = [];
+  const skillFolders = new Set<string>();
+  const skillPaths: string[] = [];
+  for (const f of sorted) {
+    const path = hostPath(f.path);
+    const groups = categories.filter(
+      (g) =>
+        g.files.has(f.path) ||
+        g.config?.test(path) ||
+        g.roots.some((root) => path.startsWith(root + "/")) ||
+        g.targets.has("") ||
+        matches(path, g.targets),
+    );
+    if (
+      !groups.length &&
+      (activeManifests.has(f.path) ||
+        (f.executable && f.folder === undefined) ||
+        path === "settings.json")
+    )
+      groups.push(scripts);
+    if (!groups.length && f.folder !== undefined) {
+      skillFolders.add(f.folder);
+      skillPaths.push(f.path);
+    } else if (!groups.length) other.push(f.path);
+    for (const g of groups) g.files.add(f.path);
+    entries.set(f.path, [
+      manifestHashes.get(f.path) ?? fileHash(f),
+      !!f.executable,
+    ]);
+  }
+  const rows = Array.from(entries, ([path, value]) => [path, ...value]);
+  const summary = categories
+    .filter((g) => g.files.size)
+    .map((g) => ({ label: g.label, paths: [...g.files].sort() }));
+  if (summary.length && (other.length || skillPaths.length)) {
+    const extras = [
+      [skillFolders.size, "skill"],
+      [other.length, "other file"],
+    ] as const;
+    const label =
+      "and " +
+      extras
+        .filter(([n]) => n)
+        .map(([n, label]) => n + " " + label + (n === 1 ? "" : "s"))
+        .join(", ");
+    summary.push({ label, paths: [...skillPaths, ...other] });
+  }
+  const description = summary
+    .map((g) =>
+      g.label.startsWith("and ")
+        ? g.label
+        : g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s"),
+    )
+    .join(", ");
+  const bundleHash = digest(Buffer.from(JSON.stringify(rows)));
+  return {
+    summary,
+    description,
+    bundleHash,
+    fingerprint: summary.length ? bundleHash : null,
+    entries: Object.fromEntries(entries),
+  };
+}
+export function runningChanges(
+  before: ReturnType<typeof runningCode>,
+  after: ReturnType<typeof runningCode>,
+) {
+  if (
+    (!before.fingerprint && !after.fingerprint) ||
+    before.bundleHash === after.bundleHash
+  )
+    return [];
+  return [
+    ...new Set([...Object.keys(before.entries), ...Object.keys(after.entries)]),
+  ]
+    .sort()
+    .flatMap((path) => {
+      const old = Object.hasOwn(before.entries, path)
+          ? before.entries[path]
+          : undefined,
+        next = Object.hasOwn(after.entries, path)
+          ? after.entries[path]
+          : undefined;
+      return JSON.stringify(old) === JSON.stringify(next)
+        ? []
+        : [(old ? (next ? "Changed " : "Removed ") : "Added ") + path];
+    });
+}
+export function changeGroups(
+  changes: string[],
+  before: ReturnType<typeof runningCode>,
+  after: ReturnType<typeof runningCode>,
+) {
+  const groups = new Map<string, string[]>();
+  for (const change of changes) {
+    const path = change.slice(change.indexOf(" ") + 1);
+    const labels = new Set(
+      [...before.summary, ...after.summary]
+        .filter((g) => !g.label.startsWith("and ") && g.paths.includes(path))
+        .map((g) => g.label),
+    );
+    if (!labels.size) labels.add(isManifest(path) ? "Manifest" : "Other files");
+    for (const label of labels) {
+      const items = groups.get(label) ?? [];
+      items.push(change);
+      groups.set(label, items);
+    }
+  }
+  return [...groups].map(([label, changes]) => ({ label, changes }));
+}
+export function pluginSummary(files: PluginFile[]) {
+  const paths = files
+    .filter((f) => f.folder === undefined)
+    .map((f) => f.path)
+    .sort();
+  const { summary, description, fingerprint } = runningCode(files);
+  const running = { summary, description, fingerprint };
+  const configs = new Set(
+    running.summary.find((g) => g.label === "hook")?.paths,
+  );
   const counts = { hooks: 0, agents: 0, commands: 0, rules: 0, other: 0 };
   for (const path of paths) {
     if (configs.has(path)) counts.hooks++;
@@ -506,7 +862,7 @@ export function pluginSummary(
     else if (path.startsWith("rules/")) counts.rules++;
     else counts.other++;
   }
-  return { ...counts, hasHooks: counts.hooks > 0, paths };
+  return { running, ...counts, hasHooks: counts.hooks > 0, paths };
 }
 
 type BundleMember = {
@@ -522,14 +878,14 @@ export async function pluginBundle(
   prefix = "",
 ) {
   const stored = (await storedPluginFiles(db, stack.id)).filter(
-    (f) => !marketplaceFile.test(f.path),
+    (f) => !marketplaceFile(f.path),
   );
   const files = await resolveText(
     db,
     stored.filter((f) => !f.binary),
   );
   for (const file of files) {
-    if (!pluginManifest.test(file.path)) continue;
+    if (!pluginManifest.test(hostPath(file.path))) continue;
     let value: unknown;
     try {
       value = JSON.parse(file.content);
@@ -546,7 +902,7 @@ export async function pluginBundle(
         JSON.stringify({ ...value, name: stack.name }, null, 2) + "\n";
   }
   const attachments = stored.filter((f) => f.binary);
-  const paths = new Set(stored.map((f) => f.path));
+  const paths = new Set(stored.map((f) => hostPath(f.path)));
   function add(path: string, value: unknown) {
     if (!paths.has(path))
       files.push({ path, content: JSON.stringify(value, null, 2) + "\n" });
@@ -580,7 +936,7 @@ export async function pluginBundle(
     { name: prefix, files, attachments },
     ...members.map((m) => ({
       ...m,
-      name: [prefix, m.folder ?? "skills/" + m.name].filter(Boolean).join("/"),
+      name: [prefix, exportFolder(m)].filter(Boolean).join("/"),
     })),
   ];
 }

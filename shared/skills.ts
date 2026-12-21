@@ -370,3 +370,13 @@ export const availableRepos = z.object({
     }),
   ),
 });
+
+export const runningGroups = z.array(
+  z.object({ label: z.string(), paths: z.array(z.string()) }),
+);
+
+export function heldNotice(groups?: { label: string }[]) {
+  return groups?.length && groups.every((g) => g.label === "Other files")
+    ? "Update held. This stack runs code, so an admin reviews its updates."
+    : "Update held. It changes what runs on people's computers.";
+}

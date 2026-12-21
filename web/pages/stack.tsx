@@ -1,7 +1,19 @@
-import { PluginFiles, pluginSummary } from "../components/plugin-files";
+import { Tag } from "../components/ui/tag";
+import { Checkbox } from "../components/ui/checkbox";
+import {
+  HeldNotice,
+  RunningFiles,
+  PluginFiles,
+  pluginSummary,
+} from "../components/plugin-files";
 import { RepoTabs, AddRepos } from "./stack-repos";
 import { Needs } from "../components/needs";
-import { retirementNote, stackNeed, stackRepos } from "../../shared/skills";
+import {
+  runningGroups,
+  retirementNote,
+  stackNeed,
+  stackRepos,
+} from "../../shared/skills";
 import { UsageCells, UsesHeader, sortedUses } from "./usage";
 import { GitHubMark } from "../components/ui/github-mark";
 import { Account } from "../session";
@@ -116,6 +128,9 @@ function AgentSwitch({
     </>
   );
 }
+const changeGroups = z
+  .array(z.object({ label: z.string(), changes: z.array(z.string()) }))
+  .optional();
 const stack = status.extend({
   published: z.boolean().optional(),
   needs: z.array(stackNeed),
@@ -139,6 +154,16 @@ const stack = status.extend({
       version: z.string().optional(),
     })
     .optional(),
+  allowedBy: z.string().optional(),
+  allowedAt: z.string().nullish(),
+  held: z
+    .object({
+      fingerprint: z.string(),
+      changes: z.array(z.string()),
+      groups: changeGroups,
+      summary: runningGroups.optional(),
+    })
+    .optional(),
   pluginFiles: pluginSummary.optional(),
   skills: skillList,
 });
@@ -153,6 +178,11 @@ const updatePreview = z.object({
   sha: z.string(),
   version: z.string().optional(),
   differs: z.boolean(),
+  pluginFilesChanged: z.boolean().optional(),
+  fingerprint: z.string().nullable().optional(),
+  groups: changeGroups,
+  summary: runningGroups.optional(),
+  codeChanges: z.array(z.string()).optional(),
   added: z.array(updateRow),
   changed: z.array(updateRow),
   removed: z.array(updateRow),
@@ -171,6 +201,7 @@ function UpdateStack({
   close: () => void;
   applied: (result: z.infer<typeof stack> & { skipped: string[] }) => void;
 }) {
+  const admin = useContext(Account)?.session?.workspace?.role === "admin";
   const [preview, setPreview] = useState<z.infer<typeof updatePreview>>();
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
@@ -185,7 +216,10 @@ function UpdateStack({
           groups.flatMap(([group]) =>
             data[group]
               .filter(
-                (row) => group !== "removed" && !row.edited && !row.reason,
+                (row) =>
+                  (data.codeChanges?.length ||
+                    (group !== "removed" && !row.edited)) &&
+                  !row.reason,
               )
               .map((row) => group + "/" + row.name),
           ),
@@ -215,6 +249,14 @@ function UpdateStack({
           [0, 1, 2].map((i) => (
             <div key={i} aria-hidden className="bg-sub h-8 rounded" />
           ))}
+        {!!preview?.codeChanges?.length && (
+          <HeldNotice
+            summary={preview.summary}
+            groups={preview.groups}
+            changes={preview.codeChanges}
+            admin={admin}
+          />
+        )}
         {preview &&
           (preview.differs ? (
             groups.map(
@@ -229,7 +271,7 @@ function UpdateStack({
                           key={key + i}
                           skill={row}
                           available={!row.reason}
-                          busy={action.busy}
+                          busy={action.busy || !!preview.codeChanges?.length}
                           checked={selected.includes(key)}
                           label={
                             row.reasonCode
@@ -264,13 +306,26 @@ function UpdateStack({
           </p>
         )}
         <DialogFooter className="justify-end gap-2">
-          <Button variant="bare" disabled={action.busy} onClick={close}>
-            {preview && !preview.differs ? "Close" : "Cancel"}
+          <Button
+            variant={preview?.codeChanges?.length && admin ? "default" : "bare"}
+            disabled={action.busy}
+            onClick={close}
+          >
+            {preview?.codeChanges?.length && admin
+              ? "Keep current"
+              : preview && !preview.differs
+                ? "Close"
+                : "Cancel"}
           </Button>
-          {preview?.differs && (
+          {preview?.differs && (!preview.codeChanges?.length || admin) && (
             <Button
-              variant="primary"
-              disabled={!selected.length || action.busy}
+              variant={preview.codeChanges?.length ? "default" : "primary"}
+              disabled={
+                (!selected.length &&
+                  !preview.pluginFilesChanged &&
+                  !preview.codeChanges?.length) ||
+                action.busy
+              }
               onClick={() =>
                 action.run(async () => {
                   applied(
@@ -280,6 +335,8 @@ function UpdateStack({
                       "POST",
                       {
                         sha: preview.sha,
+                        fingerprint: preview.fingerprint,
+                        allow_code: !!preview.codeChanges?.length,
                         ...Object.fromEntries(
                           groups.map(([group, , field]) => [
                             field,
@@ -299,7 +356,11 @@ function UpdateStack({
                 })
               }
             >
-              {action.busy ? "Updating…" : "Update (" + selected.length + ")"}
+              {action.busy
+                ? "Updating…"
+                : preview.codeChanges?.length
+                  ? "Accept"
+                  : "Update (" + selected.length + ")"}
             </Button>
           )}
         </DialogFooter>
@@ -335,6 +396,12 @@ export function NewStack({
   const action = useAction(),
     navigate = useNavigate(),
     picker = useGitHubPicker();
+  const [confirm, setConfirm] = useState(false),
+    [allow, setAllow] = useState(false);
+  const admin = useContext(Account)?.session?.workspace?.role === "admin";
+  const [selectionReview, setSelectionReview] =
+    useState<NonNullable<Preview["carried"]>["running"]>();
+  const running = confirm ? selectionReview : picker.result?.carried?.running;
   const github = mode === "From GitHub";
   const error = action.error && (
     <p className="text-danger" role="alert">
@@ -343,16 +410,29 @@ export function NewStack({
   );
   return (
     <Dialog open onOpenChange={close}>
-      <DialogContent title="New stack" className="max-h-dvh overflow-y-auto">
-        <Segmented
-          aria-label="Start"
-          className="self-start"
-          options={["Empty", "From GitHub"]}
-          value={mode}
-          disabled={action.busy}
-          onValueChange={setMode}
-        />
-        {github && (
+      <DialogContent
+        onBack={
+          confirm
+            ? () => {
+                setConfirm(false);
+                setAllow(false);
+              }
+            : undefined
+        }
+        title={confirm ? "This plugin runs code" : "New stack"}
+        className="max-h-dvh overflow-y-auto"
+      >
+        {!confirm && (
+          <Segmented
+            aria-label="Start"
+            className="self-start"
+            options={["Empty", "From GitHub"]}
+            value={mode}
+            disabled={action.busy}
+            onValueChange={setMode}
+          />
+        )}
+        {github && !confirm && (
           <GitHubPicker
             picker={picker}
             action={action}
@@ -372,7 +452,33 @@ export function NewStack({
             className="grid gap-4"
             onSubmit={(e) => {
               e.preventDefault();
+              if (confirm && (!allow || !admin)) return;
               void action.run(async () => {
+                if (github && running?.fingerprint && !confirm) {
+                  const eligible = picker.result?.skills.filter(
+                    (s) => !s.reason || s.reusable,
+                  );
+                  const selected =
+                    eligible?.length === picker.names.length
+                      ? running
+                      : (
+                          await request(
+                            "imports/github/preview",
+                            z.object({ carried: pluginSummary }),
+                            "POST",
+                            {
+                              url: picker.url,
+                              names: picker.names,
+                              stack: { name, description },
+                            },
+                          )
+                        ).carried.running;
+                  if (selected?.fingerprint) {
+                    setSelectionReview(selected);
+                    setConfirm(true);
+                    return;
+                  }
+                }
                 let skipped: string[] = [];
                 let notes: string[] = [];
                 let created: string;
@@ -387,6 +493,12 @@ export function NewStack({
                     "POST",
                     {
                       url: picker.url,
+                      ...(confirm
+                        ? {
+                            allow_code: allow,
+                            fingerprint: running?.fingerprint,
+                          }
+                        : {}),
                       names: picker.names,
                       stack: { name, description },
                     },
@@ -416,38 +528,69 @@ export function NewStack({
               });
             }}
           >
-            <label className="grid gap-1.5">
-              <span className="text-label font-medium">Name</span>
-              <Input
-                mono
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-              />
-            </label>
-            <label className="grid gap-1.5">
-              <span className="text-label font-medium">Description</span>
-              <Input
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-              />
-            </label>
+            {confirm ? (
+              <>
+                <p className="text-ink-faint">
+                  It runs on the computer of everyone who uses the stack.
+                </p>
+                <p className="bg-sub rounded-row flex items-center gap-2 px-3 py-2 font-mono">
+                  <GitHubMark />
+                  {[picker.result?.repo, picker.result?.folder]
+                    .filter(Boolean)
+                    .join("/")}
+                </p>
+                {running && <RunningFiles groups={running.summary} />}
+                {admin ? (
+                  <label className="border-line rounded-row flex items-center gap-2 border p-3">
+                    <Checkbox
+                      checked={allow}
+                      onChange={(e) => setAllow(e.target.checked)}
+                    />{" "}
+                    Let this code run for everyone who uses the stack
+                  </label>
+                ) : (
+                  <p>An admin needs to import it.</p>
+                )}
+              </>
+            ) : (
+              <>
+                <label className="grid gap-1.5">
+                  <span className="text-label font-medium">Name</span>
+                  <Input
+                    mono
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </label>
+                <label className="grid gap-1.5">
+                  <span className="text-label font-medium">Description</span>
+                  <Input
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                  />
+                </label>
+              </>
+            )}
             {error}
             <DialogFooter className="justify-end gap-2">
               <Button disabled={action.busy} variant="bare" onClick={close}>
                 Cancel
               </Button>
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={
-                  action.busy ||
-                  !name ||
-                  !description ||
-                  (github && !picker.names.length)
-                }
-              >
-                {action.busy ? "Creating…" : "Create"}
-              </Button>
+              {(!confirm || admin) && (
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={
+                    action.busy ||
+                    (confirm && !allow) ||
+                    !name ||
+                    !description ||
+                    (github && !picker.names.length && !running?.fingerprint)
+                  }
+                >
+                  {action.busy ? "Creating…" : confirm ? "Import" : "Create"}
+                </Button>
+              )}
             </DialogFooter>
           </form>
         )}
@@ -779,6 +922,40 @@ function Detail({ name }: { name: string }) {
       }
     >
       <div>
+        {data.held && (
+          <HeldNotice
+            admin={admin}
+            groups={data.held.groups}
+            summary={data.held.summary}
+            changes={data.held.changes}
+          >
+            {[false, true].map((accept) => (
+              <Button
+                key={String(accept)}
+                disabled={action.busy}
+                onClick={() =>
+                  action.run(async () => {
+                    try {
+                      await request(
+                        path + "/code-update",
+                        z.unknown(),
+                        "POST",
+                        {
+                          accept,
+                          fingerprint: data.held?.fingerprint,
+                        },
+                      );
+                    } finally {
+                      detail.setData(await request(path, stack));
+                    }
+                  })
+                }
+              >
+                {accept ? "Accept" : "Keep current"}
+              </Button>
+            ))}
+          </HeldNotice>
+        )}
         <Card className="overflow-x-auto">
           {data.skills.length ? (
             <Table
@@ -866,7 +1043,22 @@ function Detail({ name }: { name: string }) {
             <p className="p-4">No skills in this stack yet.</p>
           )}
         </Card>
-        <PluginFiles summary={data.pluginFiles} source={path} />
+        <PluginFiles
+          summary={data.pluginFiles}
+          source={path}
+          allowed={
+            data.allowedBy && data.allowedAt
+              ? "Allowed by " +
+                data.allowedBy +
+                " on " +
+                new Date(data.allowedAt).toLocaleDateString("en-GB", {
+                  day: "numeric",
+                  month: "short",
+                }) +
+                "."
+              : undefined
+          }
+        />
         {data.connection?.problems.map((p) => (
           <div
             key={p.folder}
@@ -928,6 +1120,7 @@ function Detail({ name }: { name: string }) {
                     refresh();
                   }}
                 />
+                {data.pluginFiles?.running?.fingerprint && <Tag>Runs code</Tag>}
               </div>
               <p>{data.description}</p>
               <p className="text-label text-ink-faint">

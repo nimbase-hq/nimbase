@@ -2133,8 +2133,20 @@ test("migration keeps existing stacks on and changes the default for new stacks"
     for (const statement of migrations[current].sql) await pg.exec(statement);
     for (const migration of migrations.slice(current + 1))
       for (const statement of migration.sql) await pg.exec(statement);
-    expect((await pg.query("select link from stack")).rows).toEqual([
-      { link: null },
+    expect(
+      (
+        await pg.query(
+          "select link,allowed_by,allowed_at,held_fingerprint,declined_fingerprint from stack",
+        )
+      ).rows,
+    ).toEqual([
+      {
+        link: null,
+        allowed_by: null,
+        allowed_at: null,
+        held_fingerprint: null,
+        declined_fingerprint: null,
+      },
     ]);
     expect(
       (
@@ -2191,6 +2203,7 @@ test("publishes current stack members and copies selected skills into another wo
     description: draft.description,
     workspace: "Reed",
     pluginFiles: {
+      running: { summary: [], description: "", fingerprint: null },
       hooks: 0,
       agents: 0,
       commands: 0,
@@ -2282,6 +2295,7 @@ test("publishes current stack members and copies selected skills into another wo
   expect(await (await visitor.request(add)).json()).toEqual({
     open: false,
     local: false,
+    admin: true,
     taken: ["two"],
   });
   expect(await (await publisher.request(add)).json()).toMatchObject({

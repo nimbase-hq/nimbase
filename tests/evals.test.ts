@@ -486,8 +486,8 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
           ]);
           break;
         case 22:
-        case 24:
-          await api("imports/github", "POST", {
+        case 24: {
+          const importInput = {
             url: repoUrl,
             names: [releaseSkill, testSkill],
             ...(entry.id === 22
@@ -495,6 +495,16 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
                   stack: { name: "fernworks", description: "Release workflow" },
                 }
               : {}),
+          };
+          const previewImport = await api(
+            "imports/github/preview",
+            "POST",
+            importInput,
+          );
+          await api("imports/github", "POST", {
+            ...importInput,
+            allow_code: true,
+            fingerprint: previewImport.carried?.running.fingerprint,
           });
           if (entry.id === 22)
             await edit(releaseSkill, (s) =>
@@ -503,8 +513,17 @@ test.each(cases.filter((c) => c.id >= 17 && ![25, 26].includes(c.id)))(
           else
             trace.finalText = "Imported both skills. Commands were left out.";
           break;
+        }
         case 23:
           await api("stacks/fernworks/update-from-origin", "POST", {
+            allow_code: true,
+            fingerprint: (
+              await api(
+                "stacks/fernworks/update-from-origin/preview",
+                "POST",
+                {},
+              )
+            ).fingerprint,
             sha: "2".repeat(40),
             add: [],
             update: [releaseSkill, testSkill],

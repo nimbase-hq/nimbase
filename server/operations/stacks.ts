@@ -3,7 +3,12 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { operation } from "./define.js";
 import { stack, skill, githubRepo } from "../db/schema.js";
-import { skillName, description, named } from "../../shared/skills.js";
+import {
+  heldNotice,
+  skillName,
+  description,
+  named,
+} from "../../shared/skills.js";
 import {
   requireWritable,
   lockWorkspace,
@@ -43,6 +48,8 @@ export const stackOperations = [
             "you can " + s.level,
             s.description,
             ...(s.isNew ? ["new"] : []),
+            ...(s.runs ? ["Runs code: " + s.runs + "."] : []),
+            ...(s.held ? [s.held] : []),
             ...(s.connected ? ["from GitHub"] : []),
           ].join(" · "),
         )
@@ -103,7 +110,12 @@ export const stackOperations = [
             `Plugin files: ${f.hooks} hook configs, ${f.agents} subagents, ${f.commands} commands, ${f.rules} rules, ${f.other} other.`,
             f.paths.join(", "),
           );
-        if (f.hasHooks) lines.push("Hooks run commands on your computer.");
+        if (f.running.description)
+          lines.push("Runs code: " + f.running.description + ".");
+        if (s.held)
+          lines.push(
+            heldNotice("groups" in s.held ? s.held.groups : undefined),
+          );
         if (s.needs.length)
           lines.push("Needs across these skills:", ...needLines(s.needs));
         return lines.join("\n");

@@ -1,4 +1,9 @@
-import { PluginFiles, pluginSummary } from "../components/plugin-files";
+import { Checkbox } from "../components/ui/checkbox";
+import {
+  PluginFiles,
+  RunningFiles,
+  pluginSummary,
+} from "../components/plugin-files";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { z } from "zod";
@@ -30,6 +35,7 @@ const schema = z.object({
 });
 const preview = z.object({
   open: z.boolean(),
+  admin: z.boolean().optional(),
   local: z.boolean(),
   taken: z.array(z.string()),
 });
@@ -201,6 +207,8 @@ function Add({
   const [names, select] = useState<string[]>([]),
     [name, rename] = useState(data.name),
     [open, show] = useState(false);
+  const [allow, setAllow] = useState(false);
+  const running = data.pluginFiles?.running;
   const action = useAction();
   if (error) return <span role="alert">{error}</span>;
   if (info?.local)
@@ -220,6 +228,7 @@ function Add({
               .map((s) => s.name)
               .filter((n) => !info?.taken.includes(n)),
           );
+          setAllow(false);
           show(true);
         }}
       >
@@ -248,19 +257,50 @@ function Add({
               />
             ))}
           </div>
+          {running?.fingerprint && (
+            <>
+              <p>Runs code on your computer: {running.description}.</p>
+              <RunningFiles groups={running.summary} />
+              {info?.admin ? (
+                <label>
+                  <Checkbox
+                    checked={allow}
+                    onChange={(e) => setAllow(e.target.checked)}
+                  />{" "}
+                  Let this code run for everyone who uses the stack
+                </label>
+              ) : (
+                <p>An admin needs to import it.</p>
+              )}
+            </>
+          )}
           {action.error && <p role="alert">{action.error}</p>}
           <DialogFooter className="justify-end gap-2">
             <Button onClick={() => show(false)}>Cancel</Button>
             <Button
               variant="primary"
-              disabled={action.busy || !names.length || !name}
+              disabled={
+                action.busy ||
+                !names.length ||
+                !name ||
+                (!!running?.fingerprint && !allow)
+              }
               onClick={() =>
                 action.run(async () => {
                   const result = await request(
                     path,
                     z.object({ stack: z.string() }),
                     "POST",
-                    { name, names },
+                    {
+                      name,
+                      names,
+                      ...(allow
+                        ? {
+                            allow_code: true,
+                            fingerprint: running?.fingerprint,
+                          }
+                        : {}),
+                    },
                   );
                   location.assign("/stacks/" + result.stack);
                 })

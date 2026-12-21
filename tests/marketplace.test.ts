@@ -19,7 +19,8 @@ import {
 } from "../server/db/schema.js";
 import { replacePluginFiles } from "../server/plugin-files.js";
 import { env } from "../server/env.js";
-import type { TreeChange } from "../server/github.js";
+import { github, type TreeChange } from "../server/github.js";
+import { refreshMarketplace } from "../server/marketplace.js";
 import { gzipTar } from "./tar.js";
 import { catalogs } from "../server/marketplace-catalog.js";
 
@@ -382,6 +383,25 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
           : "./plugins/kit",
       );
     }
+    const activity = opened + updates;
+    await db.client
+      .update(stack)
+      .set({
+        heldSha: "held",
+        heldFingerprint: "incoming",
+        heldFolders: ["extras/notes"],
+        heldChanges: JSON.stringify([
+          "Changed hooks/start",
+          "Changed extras/notes/SKILL.md",
+        ]),
+      })
+      .where(eq(stack.id, imported.id));
+    await refreshMarketplace(db.client, github(fetcher), imported.workspaceId);
+    expect(opened + updates).toBe(activity);
+    expect(proposal["plugins/imported/hooks/start"]).toBe("run");
+    expect(proposal["plugins/imported/extras/notes/SKILL.md"]).toContain(
+      "Middle",
+    );
     const saved = await request("skills/guide");
     const save = (text: string, instance = server) =>
       request(
@@ -782,7 +802,15 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
           ],
         })
       ).imported,
-    ).toEqual(["guide"]);
+    ).toEqual([]);
+    const held = (await request("stacks/from-library")).held;
+    await request("stacks/from-library/code-update", "POST", {
+      accept: true,
+      fingerprint: held.fingerprint,
+    });
+    expect((await request("stacks/from-library")).skills).toMatchObject([
+      { name: "guide" },
+    ]);
   } finally {
     Object.assign(env, settings);
   }

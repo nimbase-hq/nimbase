@@ -1,3 +1,4 @@
+import { heldNotice, runningGroups } from "../shared/skills.js";
 import { replacePluginFiles, storedPluginSummary } from "./plugin-files.js";
 import { z } from "zod";
 import { eq, and, or, inArray, count, sql } from "drizzle-orm";
@@ -124,8 +125,38 @@ export async function stackDetail(
     ).map((s) => [s.name, s]),
   );
   const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
+  const held =
+    row.heldFingerprint &&
+    z
+      .union([
+        z.array(z.string()).transform((changes) => ({ changes })),
+        z.object({
+          changes: z.array(z.string()),
+          summary: runningGroups.optional(),
+          groups: z.array(
+            z.object({ label: z.string(), changes: z.array(z.string()) }),
+          ),
+        }),
+      ])
+      .parse(JSON.parse(row.heldChanges ?? "[]"));
   return {
     ...status,
+    allowedBy: row.allowedBy
+      ? (
+          await tx
+            .select({ name: user.name })
+            .from(user)
+            .where(eq(user.id, row.allowedBy))
+        )[0]?.name
+      : undefined,
+    allowedAt: row.allowedAt,
+    held:
+      held && row.heldFingerprint
+        ? {
+            fingerprint: row.heldFingerprint,
+            ...held,
+          }
+        : undefined,
     pluginFiles: await storedPluginSummary(tx, p.id),
     name: row.name,
     description: row.description,
@@ -195,8 +226,10 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
             visible.scope,
           ),
         );
-      return tx
+      const rows = await tx
         .select({
+          runs: sql<string>`coalesce(${stack.acceptedSource}->>'description', '')`,
+          held: stack.heldChanges,
           name: stack.name,
           description: stack.description,
           level: p.fields.access,
@@ -213,6 +246,15 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         .leftJoin(user, eq(user.id, stack.createdBy))
         .where(p.scope)
         .orderBy(stack.name);
+      return rows.map(({ runs, held, ...row }) => ({
+        ...row,
+        ...(includeConnection
+          ? {
+              runs,
+              held: held ? heldNotice(JSON.parse(held).groups) : undefined,
+            }
+          : {}),
+      }));
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );

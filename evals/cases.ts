@@ -678,10 +678,20 @@ export const cases: Case[] = [
     setup: async (w) => {
       w.github.set(repository, "1".repeat(40), pluginFiles(1, false));
       const api = w.actors.admin.api;
-      await api("imports/github", "POST", {
+      const importInput = {
         url: repoUrl,
         names: [releaseSkill, testSkill],
         stack: { name: "fernworks", description: "Team workflow" },
+      };
+      const previewImport = await api(
+        "imports/github/preview",
+        "POST",
+        importInput,
+      );
+      await api("imports/github", "POST", {
+        ...importInput,
+        allow_code: true,
+        fingerprint: previewImport.carried?.running.fingerprint,
       });
       const s = await api("skills/" + releaseSkill);
       await api("skills/" + releaseSkill, "PUT", {

@@ -154,7 +154,7 @@ Share the stack with the people who will use it, using share with kind stack. If
 
 For an existing Nimbase stack, read it with get_stack and use save_stack to create a stack with its skills in order. For a public GitHub source:
 
-1. Call import_from_github with the link and stack set to the new stack's name. A plugin's skills are imported. Its hooks, commands, agents and rules travel with the stack as read-only files, so say what came along and that hooks run commands on the person's computer.
+1. Call import_from_github with the link and stack set to the new stack's name. A plugin's skills are imported. Report what runs on people's computers. If the import needs approval, show the summary and ask the person before calling again with allow_code set to the displayed 16-character hexadecimal code for that action and stack (CLI: --allow-code <code>). If the code changes, show the new listing and ask again. The same applies to update_from_source.
 2. Tune: save_stack with remove_skills for what the team does not need; get_skill then save_skill for what needs the team's details; save_skill with stack for what is missing.
 
 Imported skills keep their names and their link to the source, so update_from_source can bring in later improvements. See the importing topic.

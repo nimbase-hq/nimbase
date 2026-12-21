@@ -1,17 +1,26 @@
 import { nextVersion } from "../shared/skills.js";
 import {
+  preparePluginFiles,
+  runningChanges,
+  isManifest,
+  runningCode,
+  storedRunningCode,
+  memberFiles,
+  changeGroups,
   replacePluginFiles,
   marketplaceFile,
   selectPluginFiles,
+  type SelectionScan,
   pluginBytes,
 } from "./plugin-files.js";
 import {
   rawAttachment,
+  digest,
   storeAttachments,
   storageLimits,
 } from "./blob-store.js";
 import { fileText, limitMessage, megabyte } from "../shared/file-limits.js";
-import { folderOrder } from "../shared/repo-shape.js";
+import { folderOrder, hostPath } from "../shared/repo-shape.js";
 import { versionCopy, pullState } from "./stack-repos.js";
 import { planItem } from "../shared/sync/plan.js";
 import { sameCopy, type Copy } from "../shared/sync/merge.js";
@@ -36,6 +45,7 @@ import {
   saveSkill,
   importedMetadata,
   SkillError,
+  access,
   lockWorkspace,
 } from "./skills.js";
 
@@ -62,14 +72,36 @@ async function detect(
   full: string,
   scan: Awaited<ReturnType<typeof readTree>>,
   selectedFolders?: Set<string>,
+  manifestShapes = new Map<string, string>(),
 ) {
   const entries = scan.tree.tree.filter((e) => e.type === "blob");
   const cache = new Map<string, Promise<Buffer>>();
-  function read(entry: (typeof entries)[number]) {
+  async function read(entry: (typeof entries)[number]) {
+    const plugin = hostPath(entry.path).split("/").at(-1) === "plugin.json";
+    const shape = plugin && manifestShapes.get(entry.sha);
+    if (shape) return Buffer.from(shape);
     const data =
       cache.get(entry.sha) ?? client.blob(full, entry.sha, scan.token);
     cache.set(entry.sha, data);
-    return data;
+    const bytes = await data;
+    if (plugin) {
+      try {
+        const value = JSON.parse(bytes.toString());
+        manifestShapes.set(
+          entry.sha,
+          JSON.stringify(value, [
+            "name",
+            "description",
+            "version",
+            "skills",
+            "$schema",
+          ]),
+        );
+      } catch {
+        manifestShapes.set(entry.sha, "null");
+      }
+    }
+    return bytes;
   }
   const shape = await repoShape(
     entries,
@@ -158,6 +190,11 @@ export async function disconnectRepo(tx: Db, id: string) {
       repoId: null,
       folder: null,
       originUrl: null,
+      heldSha: null,
+      heldFolders: null,
+      heldChanges: null,
+      heldFingerprint: null,
+      declinedFingerprint: null,
       originVersion: null,
       originSha: null,
       syncedAt: null,
@@ -267,6 +304,7 @@ export async function syncRepo(
   workspaceId: string,
   expectedSha?: string,
   enabling = false,
+  approval?: { stackId: string; userId: string; fingerprint: string },
 ) {
   for (let attempt = 0; attempt < 3; attempt++) {
     const [repo] = await db
@@ -283,6 +321,7 @@ export async function syncRepo(
       notes: { name: string; notes: string[] }[] = [],
       warnings: string[] = [],
       problems: { folder: string; reason: string }[] = [];
+    let reviewChanged = false;
     try {
       const changes: {
         attachments: ReturnType<typeof rawAttachment>[];
@@ -325,15 +364,80 @@ export async function syncRepo(
         kind: z.infer<typeof connectionPreview>["kind"];
         grants: z.infer<typeof connectionChoice>["grants"];
       } | null = repo.selection ? JSON.parse(repo.selection) : null;
-      const linked = config
-        ? await db.select().from(stack).where(eq(stack.repoId, id))
-        : [];
+      const linked =
+        config || approval
+          ? await db.select().from(stack).where(eq(stack.repoId, id))
+          : [];
+      if (
+        !expectedSha &&
+        !approval &&
+        !enabling &&
+        state === "none" &&
+        repo.lastSha === head.sha &&
+        linked.length &&
+        linked.some((row) => row.heldSha === head.sha) &&
+        linked.every((row) => row.acceptedSource || row.heldSha === head.sha) &&
+        existing.every(
+          (row) =>
+            !row.unknownModes ||
+            linked.some((s) => s.heldFolders?.includes(row.folder ?? "")),
+        )
+      )
+        return { imported, skipped, notes };
       const selectedFolders = new Set(
         linked.flatMap((row) => (row.folder === null ? [] : [row.folder])),
       );
+      const manifestShapes = new Map(
+        linked.flatMap((row) =>
+          Object.entries(row.acceptedSource?.manifestShapes ?? {}),
+        ),
+      );
       const shape = config
-        ? await detect(client, full, scan, selectedFolders)
+        ? await detect(client, full, scan, selectedFolders, manifestShapes)
         : null;
+      const reviewed = linked.find((row) => row.id === approval?.stackId);
+      if (approval && !reviewed)
+        throw new SkillError(409, "The held update changed.");
+      if (
+        approval &&
+        reviewed &&
+        (!(shape?.kind === "Plugin" || shape?.kind === "Marketplace") ||
+          !shape.groups.some((group) => group.folder === reviewed.folder))
+      ) {
+        await db.transaction(async (tx) => {
+          await lockWorkspace(tx, workspaceId);
+          if (
+            !(await access(tx, { userId: approval.userId, workspaceId })).admin
+          )
+            throw new SkillError(403, "An admin needs to accept it.");
+          const cleared = await tx
+            .update(stack)
+            .set({
+              heldSha: null,
+              heldFolders: null,
+              heldChanges: null,
+              heldFingerprint: null,
+              declinedFingerprint: null,
+            })
+            .where(
+              and(
+                eq(stack.id, reviewed.id),
+                eq(stack.repoId, id),
+                eq(stack.heldFingerprint, approval.fingerprint),
+              ),
+            )
+            .returning({ id: stack.id });
+          if (!cleared.length)
+            throw new SkillError(409, "The held update changed.");
+        });
+        return {
+          imported,
+          skipped,
+          notes,
+          message:
+            "Hold cleared because this stack is no longer in the repository's plugin layout.",
+        };
+      }
       const mixedRoot =
         config?.kind === "Skill" &&
         shape?.kind === "Folder of skills" &&
@@ -356,8 +460,23 @@ export async function syncRepo(
         (f) => !config || included.has(f),
       );
       const names = new Set<string>();
+      const sourceMembers = new Map<
+        string,
+        Parameters<typeof memberFiles>[1]
+      >();
+      const modeBackfills = new Map<string, (tx: Db) => Promise<void>>();
       const copies = new Map<string, string>();
       for (const folder of folders.sort(folderOrder)) {
+        if (
+          !approval &&
+          !expectedSha &&
+          repo.lastSha === head.sha &&
+          linked.some(
+            (row) =>
+              row.heldSha === head.sha && row.heldFolders?.includes(folder),
+          )
+        )
+          continue;
         const treeSha = folder
           ? tree.tree.find((e) => e.path === folder && e.type === "tree")!.sha
           : tree.sha;
@@ -376,8 +495,7 @@ export async function syncRepo(
                   .filter((e) => e.mode === "100755")
                   .map((e) => e.path.slice(folder ? folder.length + 1 : 0)),
               );
-              await db.transaction(async (tx) => {
-                await lockWorkspace(tx, workspaceId);
+              const backfill = async (tx: Db) => {
                 const [row] = await tx
                   .select()
                   .from(skill)
@@ -438,7 +556,14 @@ export async function syncRepo(
                     .update(skillVersionFile)
                     .set({ modeKnown: true })
                     .where(eq(skillVersionFile.versionId, version.id));
-              });
+              };
+              if (config?.kind === "Plugin" || config?.kind === "Marketplace")
+                modeBackfills.set(folder, backfill);
+              else
+                await db.transaction(async (tx) => {
+                  await lockWorkspace(tx, workspaceId);
+                  await backfill(tx);
+                });
             }
             names.add(old.name);
             continue;
@@ -456,6 +581,7 @@ export async function syncRepo(
               skipped.push(message);
             },
           );
+          sourceMembers.set(folder, [...files, ...attachments]);
           if (names.has(name)) {
             copies.set(folder, name);
             const warning = (folder || ".") + ": Copy of " + name;
@@ -491,24 +617,45 @@ export async function syncRepo(
         repo.problems ?? "{}",
       );
       const carried = new Map<string, { path: string; bytes: Buffer }[]>();
+      const sourceTrees = new Map<
+        string,
+        {
+          treeHash: string;
+          scans: SelectionScan[];
+          memberTrees: Record<string, string>;
+          manifestShapes: Record<string, string>;
+        }
+      >();
+      function treeHash(entries: typeof tree.tree) {
+        return digest(
+          Buffer.from(
+            JSON.stringify(
+              entries
+                .map((e) => [e.path, e.mode, e.sha])
+                .sort(([a], [b]) => (a ?? "").localeCompare(b ?? "")),
+            ),
+          ),
+        );
+      }
       if (config?.kind === "Plugin" || config?.kind === "Marketplace")
         for (const row of linked) {
-          if (!expectedSha && repo.lastSha === head.sha) {
-            const files = await db
-              .select({
-                path: stackPluginFile.path,
-                known: stackPluginFile.modeKnown,
-              })
-              .from(stackPluginFile)
-              .where(eq(stackPluginFile.stackId, row.id));
-            if (files.every((f) => f.known && !marketplaceFile.test(f.path))) {
-              skippedPluginRead = true;
-              continue;
-            }
-          }
+          const prefix =
+            row.folder && !row.folder.startsWith("./") ? row.folder + "/" : "";
+          const folders =
+            groups.find((g) => g.folder === row.folder)?.folders ?? [];
+          const blobs = tree.tree.filter(
+            (e) => e.type === "blob" && e.path.startsWith(prefix),
+          );
+          const memberTrees = Object.fromEntries(
+            folders.map((folder) => [
+              folder,
+              treeHash(grouped.get(folder) ?? []),
+            ]),
+          );
+          const scans: SelectionScan[] = [];
           const cache = new Map<string, Buffer>();
           const selected = await selectPluginFiles(
-            tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000"),
+            blobs.filter((e) => e.mode !== "120000"),
             row.folder?.startsWith("./") ? "" : (row.folder ?? ""),
             async (batch) => {
               const buffers = [];
@@ -521,7 +668,92 @@ export async function syncRepo(
               }
               return buffers;
             },
+            undefined,
+            { previous: row.acceptedSource?.scans, scans, hash: treeHash },
           );
+          const signature = digest(
+            Buffer.from(
+              JSON.stringify([
+                treeHash(selected.files.map((f) => f.entry)),
+                memberTrees,
+              ]),
+            ),
+          );
+          sourceTrees.set(row.id, {
+            treeHash: signature,
+            scans,
+            memberTrees,
+            manifestShapes: Object.fromEntries(
+              blobs
+                .filter((e) => manifestShapes.has(e.sha))
+                .map((e) => [e.sha, manifestShapes.get(e.sha)!]),
+            ),
+          });
+          if (
+            approval?.stackId !== row.id &&
+            !expectedSha &&
+            (repo.lastSha === head.sha ||
+              (!row.heldSha && row.acceptedSource?.treeHash === signature))
+          ) {
+            const files = await db
+              .select({
+                path: stackPluginFile.path,
+                known: stackPluginFile.modeKnown,
+              })
+              .from(stackPluginFile)
+              .where(eq(stackPluginFile.stackId, row.id));
+            if (
+              row.heldSha === head.sha ||
+              (row.acceptedSource &&
+                files.every((f) => f.known && !marketplaceFile(f.path)))
+            ) {
+              skippedPluginRead = true;
+              continue;
+            }
+          }
+          for (const folder of folders) {
+            if (
+              sourceMembers.has(folder) ||
+              problems.some((p) => p.folder === (folder || "."))
+            )
+              continue;
+            const candidates = grouped.get(folder);
+            if (!candidates) continue;
+            const accepted = row.acceptedSource;
+            if (
+              accepted &&
+              accepted.memberTrees?.[folder] === memberTrees[folder]
+            ) {
+              const cached = candidates.flatMap((entry) => {
+                const path = entry.path.slice(prefix.length);
+                const saved =
+                  Object.hasOwn(accepted.entries, path) &&
+                  accepted.entries[path];
+                return saved && !isManifest(path)
+                  ? [
+                      {
+                        path: entry.path.slice(folder ? folder.length + 1 : 0),
+                        hash: saved[0],
+                        executable: saved[1],
+                      },
+                    ]
+                  : [];
+              });
+              if (cached.length === candidates.length) {
+                sourceMembers.set(folder, cached);
+                continue;
+              }
+            }
+            const source = await readFolder(
+              client,
+              full,
+              token,
+              folder,
+              candidates,
+              !!config,
+            );
+            sourceMembers.set(folder, [...source.files, ...source.attachments]);
+          }
           const files = [];
           const declared = new Set<string>();
           for (const { path, entry } of selected.files) {
@@ -535,11 +767,19 @@ export async function syncRepo(
             if (bytes)
               files.push({ path, bytes, executable: entry.mode === "100755" });
           }
-          carried.set(row.id, files);
+          carried.set(
+            row.id,
+            await preparePluginFiles(row, files, selected.skipped, true),
+          );
           warnings.push(...selected.skipped);
         }
       const applied = await db.transaction(async (scan) => {
         await lockWorkspace(scan, workspaceId);
+        if (
+          approval &&
+          !(await access(scan, { userId: approval.userId, workspaceId })).admin
+        )
+          throw new SkillError(403, "An admin needs to accept it.");
         const [current] = await scan
           .select()
           .from(githubRepo)
@@ -602,11 +842,114 @@ export async function syncRepo(
               .where(eq(githubRepo.id, repo.id));
           } else await scan.delete(skill).where(eq(skill.id, id));
         }
+        const heldStacks = new Set<string>();
+        const heldFolders = new Set<string>();
+        for (const connectedStack of linked) {
+          const files = carried.get(connectedStack.id);
+          if (!files && connectedStack.heldSha)
+            heldStacks.add(connectedStack.id);
+          if (!files)
+            for (const folder of connectedStack.heldFolders ?? [])
+              heldFolders.add(folder);
+          if (files) {
+            const [row] = await scan
+              .select()
+              .from(stack)
+              .where(eq(stack.id, connectedStack.id));
+            const prefix =
+              row.folder && !row.folder.startsWith("./")
+                ? row.folder + "/"
+                : "";
+            const folders =
+              groups.find((g) => g.folder === row.folder)?.folders ?? [];
+
+            const members = folders.flatMap((folder) =>
+              memberFiles(
+                folder.slice(prefix.length),
+                sourceMembers.get(folder) ?? [],
+              ),
+            );
+            const bundle = [...files, ...members];
+            const before =
+              row.acceptedSource ??
+              (await storedRunningCode(scan, row.id, bundle));
+            const incoming = runningCode(bundle);
+            const differences = runningChanges(before, incoming);
+            const reviewed = approval?.stackId === row.id;
+            if (reviewed && row.heldFingerprint !== approval.fingerprint)
+              throw new SkillError(409, "The held update changed.");
+            const accepting =
+              reviewed && incoming.bundleHash === approval.fingerprint;
+            if (reviewed && !accepting && differences.length)
+              reviewChanged = true;
+            const clear = {
+              heldSha: null,
+              heldFolders: null,
+              heldChanges: null,
+              heldFingerprint: null,
+              declinedFingerprint: null,
+            };
+            if (differences.length && !accepting) {
+              heldStacks.add(row.id);
+              const prior = await scan
+                .select({ folder: skill.folder })
+                .from(stackSkill)
+                .innerJoin(skill, eq(skill.id, stackSkill.skillId))
+                .where(eq(stackSkill.stackId, row.id));
+              const held = new Set([
+                ...folders,
+                ...prior.map((s) => s.folder ?? ""),
+              ]);
+              for (const folder of held) heldFolders.add(folder);
+              await scan
+                .update(stack)
+                .set(
+                  row.declinedFingerprint === incoming.bundleHash
+                    ? {
+                        ...clear,
+                        heldSha: head.sha,
+                        heldFolders: [...held],
+                        declinedFingerprint: incoming.bundleHash,
+                      }
+                    : {
+                        ...clear,
+                        heldSha: head.sha,
+                        heldFolders: [...held],
+                        heldFingerprint: incoming.bundleHash,
+                        heldChanges: JSON.stringify({
+                          summary: (incoming.fingerprint ? incoming : before)
+                            .summary,
+                          changes: differences,
+                          groups: changeGroups(differences, before, incoming),
+                        }),
+                      },
+                )
+                .where(eq(stack.id, row.id));
+            } else {
+              await replacePluginFiles(scan, row.id, files, false, true);
+              await scan
+                .update(stack)
+                .set({
+                  ...clear,
+                  acceptedSource: { ...incoming, ...sourceTrees.get(row.id) },
+                  ...(accepting
+                    ? { allowedBy: approval.userId, allowedAt: new Date() }
+                    : !incoming.fingerprint
+                      ? { allowedBy: null, allowedAt: null }
+                      : {}),
+                })
+                .where(eq(stack.id, row.id));
+            }
+          }
+        }
+        for (const [folder, backfill] of modeBackfills)
+          if (!heldFolders.has(folder)) await backfill(scan);
         const moved = new Map<string, (typeof existing)[number]>();
         if (config)
           for (const removed of existing.filter(
             (s) => !included.has(s.folder ?? ""),
           )) {
+            if (heldFolders.has(removed.folder ?? "")) continue;
             const destination = changes.find(
               (c) => !c.old && c.name === removed.name,
             );
@@ -622,6 +965,7 @@ export async function syncRepo(
           treeSha,
           commit,
         } of changes) {
+          if (heldFolders.has(folder)) continue;
           try {
             await scan.transaction(async (tx) => {
               const previous =
@@ -853,21 +1197,10 @@ export async function syncRepo(
                 .where(eq(skill.id, member.id));
           }
           for (const connectedStack of linked) {
-            if (carried.has(connectedStack.id))
-              await replacePluginFiles(
-                scan,
-                connectedStack.id,
-                carried.get(connectedStack.id)!,
-                warnings,
-                false,
-                true,
-              );
+            if (heldStacks.has(connectedStack.id)) continue;
             const group = groups.find(
               (g) => g.folder === connectedStack.folder,
             );
-            await scan
-              .delete(stackSkill)
-              .where(eq(stackSkill.stackId, connectedStack.id));
             const rows = (group?.folders ?? []).flatMap((folder, position) => {
               const member = members.find(
                 (m) => m.folder === folder || m.name === copies.get(folder),
@@ -892,8 +1225,28 @@ export async function syncRepo(
                   ]
                 : [];
             });
-            if (rows.length)
-              await scan.insert(stackSkill).values(rows).onConflictDoNothing();
+            const membership = eq(stackSkill.stackId, connectedStack.id);
+            const previous = await scan
+              .select()
+              .from(stackSkill)
+              .where(membership)
+              .orderBy(stackSkill.position);
+            if (
+              rows.length !== previous.length ||
+              rows.some(
+                (r, i) =>
+                  r.skillId !== previous[i].skillId ||
+                  r.folder !== previous[i].folder ||
+                  r.position !== previous[i].position,
+              )
+            ) {
+              await scan.delete(stackSkill).where(membership);
+              if (rows.length)
+                await scan
+                  .insert(stackSkill)
+                  .values(rows)
+                  .onConflictDoNothing();
+            }
             await scan
               .update(stack)
               .set({
@@ -951,6 +1304,11 @@ export async function syncRepo(
         return true;
       });
       if (!applied) continue;
+      if (reviewChanged)
+        throw new SkillError(
+          409,
+          "The source changed. Review the current files.",
+        );
       if (
         (state === "merged" || state === "closed") &&
         branch !== "nimbase/skill-edits"
@@ -962,7 +1320,7 @@ export async function syncRepo(
           repo.branchHead,
         );
     } catch (error) {
-      if (expectedSha || enabling) throw error;
+      if (expectedSha || enabling || approval) throw error;
       imported.length = 0;
       const warning =
         error instanceof Error ? error.message : "GitHub sync failed.";

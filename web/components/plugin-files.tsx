@@ -1,3 +1,4 @@
+import { heldNotice, runningGroups } from "../../shared/skills";
 import { byFolder, fileSize } from "../lib/file-list";
 import { Fragment, useState } from "react";
 import { z } from "zod";
@@ -7,6 +8,13 @@ import { Dialog, DialogContent, DialogTrigger } from "./ui/dialog";
 import { Card } from "./ui/card";
 
 export const pluginSummary = z.object({
+  running: z
+    .object({
+      summary: runningGroups,
+      description: z.string(),
+      fingerprint: z.string().nullable(),
+    })
+    .optional(),
   hooks: z.number(),
   agents: z.number(),
   commands: z.number(),
@@ -16,6 +24,26 @@ export const pluginSummary = z.object({
   hasHooks: z.boolean(),
 });
 type Summary = z.infer<typeof pluginSummary>;
+export function RunningFiles({
+  groups,
+}: {
+  groups: NonNullable<Summary["running"]>["summary"];
+}) {
+  return groups.map((g) => (
+    <details className="border-line-soft border-t pt-2" key={g.label}>
+      <summary className="text-ink">
+        {g.label.startsWith("and ")
+          ? g.label
+          : g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s")}
+      </summary>
+      {g.paths.map((path) => (
+        <p className="font-mono" key={path}>
+          {path}
+        </p>
+      ))}
+    </details>
+  ));
+}
 export function includesLine(s: Summary) {
   const kind = (n: number, name: string) =>
     n ? n + " " + name + (n === 1 ? "" : "s") : "";
@@ -32,15 +60,32 @@ export function includesLine(s: Summary) {
 export function PluginFiles({
   summary,
   source,
+  allowed,
+  fixture,
 }: {
   summary?: Summary;
+  allowed?: string;
+  fixture?: Record<string, string>;
   source: string;
 }) {
   if (!summary?.paths.length) return null;
+  const runs = summary.running?.description;
+  const extras = [
+    summary.agents &&
+      summary.agents + " subagent" + (summary.agents === 1 ? "" : "s"),
+    summary.commands &&
+      summary.commands + " command" + (summary.commands === 1 ? "" : "s"),
+    summary.rules && summary.rules + " rule" + (summary.rules === 1 ? "" : "s"),
+  ]
+    .filter(Boolean)
+    .join(" and ");
   return (
     <div className="text-label text-ink-faint mt-3 space-y-0.5">
       <p>
-        {includesLine(summary)}.{" "}
+        {runs
+          ? "Runs code on your computer: " + runs.replaceAll(", ", " · ")
+          : includesLine(summary)}
+        .{" "}
         <Dialog>
           <DialogTrigger asChild>
             <Button
@@ -51,11 +96,17 @@ export function PluginFiles({
             </Button>
           </DialogTrigger>
           <DialogContent size="wide" title="Plugin files">
-            <Browser paths={summary.paths} source={source} />
+            <Browser paths={summary.paths} source={source} fixture={fixture} />
           </DialogContent>
         </Dialog>
       </p>
-      {summary.hasHooks && (
+      {runs && (
+        <p>
+          {extras && "Also includes " + extras + ". "}
+          {allowed}
+        </p>
+      )}
+      {!runs && summary.hasHooks && (
         <p className="text-ink-soft">
           Hooks run commands on your computer when the plugin is installed.
         </p>
@@ -63,7 +114,15 @@ export function PluginFiles({
     </div>
   );
 }
-function Browser({ paths, source }: { paths: string[]; source: string }) {
+function Browser({
+  paths,
+  source,
+  fixture,
+}: {
+  paths: string[];
+  source: string;
+  fixture?: Record<string, string>;
+}) {
   const [selected, select] = useState(
     paths.find((p) => p === "hooks/hooks.json") ?? paths[0],
   );
@@ -112,7 +171,13 @@ function Browser({ paths, source }: { paths: string[]; source: string }) {
           </Fragment>
         ))}
       </nav>
-      <Viewer key={path} path={path} name={selected} />
+      {fixture ? (
+        <Card className="p-4">
+          <pre>{fixture[selected]}</pre>
+        </Card>
+      ) : (
+        <Viewer key={path} path={path} name={selected} />
+      )}
     </div>
   );
 }
@@ -145,5 +210,42 @@ function Viewer({ path, name }: { path: string; name: string }) {
         ))
       )}
     </Card>
+  );
+}
+
+export function HeldNotice({
+  groups,
+  summary,
+  changes,
+  admin,
+  children,
+}: {
+  groups?: { label: string; changes: string[] }[];
+  summary?: z.infer<typeof runningGroups>;
+  changes: string[];
+  admin: boolean;
+  children?: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-row bg-sub space-y-2 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="flex-1">{heldNotice(groups)}</p>
+        {admin ? children : <p>An admin needs to accept it.</p>}
+      </div>
+      {summary && <RunningFiles groups={summary} />}
+      <details>
+        <summary className="text-ink">See changes</summary>
+        {(groups?.length ? groups : [{ label: "", changes }]).map((group) => (
+          <div key={group.label}>
+            {group.label && <p>{group.label}</p>}
+            {group.changes.map((change) => (
+              <p key={change} className="font-mono">
+                {change}
+              </p>
+            ))}
+          </div>
+        ))}
+      </details>
+    </section>
   );
 }

@@ -103,7 +103,7 @@ function reservedRootFile(
   return (
     repo.marketplaceId &&
     member.folder === "" &&
-    (marketplaceFile.test(path) ||
+    (marketplaceFile(path) ||
       path === "plugin.json" ||
       path === ".claude-plugin/plugin.json")
   );

@@ -4,7 +4,7 @@ import {
   updateStackFromSource,
 } from "../imports.js";
 import { z } from "zod";
-import { skillName } from "../../shared/skills.js";
+import { heldNotice, skillName } from "../../shared/skills.js";
 import { skill, stack } from "../db/schema.js";
 import { setPublicLink, shareResource, SkillError } from "../skills.js";
 import { operation } from "./define.js";
@@ -110,6 +110,12 @@ export const sharingOperations = [
         .optional()
         .describe("Import only these skills."),
       stack: skillName.optional().describe("Create a stack with this name."),
+      allow_code: z
+        .string()
+        .optional()
+        .describe(
+          "Confirmation code from the latest refusal, after the person approves the listed files.",
+        ),
       dry_run: z
         .boolean()
         .optional()
@@ -117,12 +123,12 @@ export const sharingOperations = [
     }),
     run: async (
       { db, access, origin, fetcher = fetch },
-      { url, names, stack, dry_run },
+      { url, names, stack, dry_run, allow_code },
     ) => {
       const result = await importFromGithub(
         db,
         access,
-        { url, names, stack: stack ? { name: stack } : undefined },
+        { url, names, allow_code, stack: stack ? { name: stack } : undefined },
         !!dry_run,
         fetcher,
         true,
@@ -139,6 +145,10 @@ export const sharingOperations = [
       const left = Object.entries(result.leftOut ?? {})
         .filter(([, count]) => count)
         .map(([part, count]) => "Left out · " + part + " · " + count);
+      if (result.runsAsStack)
+        left.push("As a stack, runs code: " + result.runsAsStack + ".");
+      if (result.carried?.running.description)
+        left.push("Runs code: " + result.carried.running.description + ".");
       if (result.carried)
         for (const part of ["hooks", "agents", "commands", "rules"] as const)
           if (result.carried[part])
@@ -190,6 +200,12 @@ export const sharingOperations = [
     input: z.object({
       kind,
       name,
+      allow_code: z
+        .string()
+        .optional()
+        .describe(
+          "Confirmation code from the latest refusal, after the person approves the listed files.",
+        ),
       dry_run: z.boolean().optional().describe("Preview upstream changes."),
       add: z.array(skillName).optional().describe("Stack skills to add."),
       update: z.array(skillName).optional().describe("Stack skills to update."),
@@ -257,6 +273,9 @@ export const sharingOperations = [
           : "Already up to date.";
         return [
           skills,
+          ...(web.codeChanges?.length
+            ? [heldNotice(web.groups), web.listing, ...web.codeChanges]
+            : []),
           web.pluginFilesChanged ? "Plugin files changed upstream." : "",
         ]
           .filter(Boolean)

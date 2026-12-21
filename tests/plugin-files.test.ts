@@ -10,15 +10,167 @@ import { readArchive } from "../web/lib/skill-archive.js";
 import { createApp } from "../server/app.js";
 import {
   blob,
+  membership,
   rateLimit,
   skillVersionFile,
   stackPluginFile,
 } from "../server/db/schema.js";
 import { digest, storageLimits } from "../server/blob-store.js";
-import { pluginBytes, selectPluginFiles } from "../server/plugin-files.js";
+import {
+  runningCode,
+  runningChanges,
+  pluginBytes,
+  selectPluginFiles,
+} from "../server/plugin-files.js";
 import manifestSchema from "./schemas/plugin.schema.json";
 import mcpSchema from "./schemas/mcp.schema.json";
 
+test.each([
+  "HOOKS.JSON",
+  ".MCP.json",
+  "Mcp.json",
+  "Settings.json",
+  "Gemini-Extension.json",
+  "Bin/tool",
+  "Monitors/monitors.json",
+  "hooks./hooks.json",
+  "ho\u200coks/hooks.json",
+  ".mcp\ufeff.json",
+  "Ｈｏｏｋｓ/hooks.json",
+  ".codex-plugin/Plugin.json",
+  ".cursor-plugin/Plugin.json",
+  "Hooks/SKILL.md",
+  "BIN/SKILL.md",
+])("reviews host path %s", (path) => {
+  expect(
+    runningCode([
+      { path, content: JSON.stringify({ hooks: { command: "echo ok" } }) },
+    ]).fingerprint,
+  ).toBeTruthy();
+});
+
+test("running code fingerprints include file modes and cover all carried content", () => {
+  const files = [
+    [
+      "plugin.json",
+      JSON.stringify({
+        mcpServers: { local: { command: "leaf" } },
+        lspServers: "./language.json",
+      }),
+    ],
+    ["hooks/hooks.json", JSON.stringify({ command: "./tools/run.sh" })],
+    ["tools/run.sh", "run"],
+    ["bin/leaf", "leaf"],
+    [".mcp.json", "{}"],
+    ["monitors/watch", "watch"],
+    ["language.json", "{}"],
+    ["commands/help.md", "help"],
+  ].map(([path, content]) => ({ path, content }));
+  const first = runningCode(files);
+  expect(first.summary.map((g) => g.paths)).toEqual([
+    ["hooks/hooks.json"],
+    [".mcp.json", "plugin.json"],
+    ["bin/leaf"],
+    ["monitors/watch"],
+    ["language.json", "plugin.json"],
+    ["commands/help.md", "tools/run.sh"],
+  ]);
+  expect(
+    runningCode(
+      [...files]
+        .reverse()
+        .map((f) =>
+          f.path.startsWith("commands/") ? { ...f, content: "changed" } : f,
+        ),
+    ).fingerprint,
+  ).not.toBe(first.fingerprint);
+  expect(
+    runningCode(files.map((f) => ({ ...f, executable: f.path === "bin/leaf" })))
+      .fingerprint,
+  ).not.toBe(first.fingerprint);
+});
+test("settings and command-only scripts count while manifest metadata is passive", async () => {
+  const files = [
+    {
+      path: "commands/check.md",
+      content: "Use ${CLAUDE_PLUGIN_ROOT}/tools/check",
+    },
+    { path: "tools/check", content: "check" },
+    { path: "settings.json", content: "{}" },
+  ];
+  const carried = await selectPluginFiles(files, "", async (batch) =>
+    batch.map((f) => Buffer.from(f.content)),
+  );
+  expect(runningCode(carried.files.map((f) => f.entry)).summary).toEqual([
+    { label: "script", paths: ["settings.json"] },
+    { label: "and 2 other files", paths: ["commands/check.md", "tools/check"] },
+  ]);
+  const manifest = (content: string) =>
+    runningCode([{ path: "plugin.json", content }]).fingerprint;
+  expect(
+    manifest(
+      '{"description":"before","hooks":{"alpha":1,"beta":2},"version":"1"}',
+    ),
+  ).toBe(
+    manifest('{ "author":"sample","version":"2","hooks":{"beta":2,"alpha":1}}'),
+  );
+  expect(manifest('{"hooks":{"alpha":2}}')).not.toBe(
+    manifest('{"hooks":{"alpha":1}}'),
+  );
+});
+test.each([
+  "commands/x.md",
+  "agents/x.md",
+  "rules/h.md",
+  "output-styles/x.md",
+  "Commands/X.MD",
+  "LICENSE",
+])("all carried bytes participate once a plugin runs: %s", (path) => {
+  const passive = { path, content: "first" };
+  const changed = { ...passive, content: "second" };
+  expect(runningCode([passive]).fingerprint).toBeNull();
+  expect(runningCode([changed]).fingerprint).toBeNull();
+  const hook = { path: "hooks/hooks.json", content: "{}" };
+  expect(runningCode([hook, passive]).fingerprint).toBeTruthy();
+  expect(runningCode([hook, changed]).fingerprint).not.toBe(
+    runningCode([hook, passive]).fingerprint,
+  );
+});
+test("review starts when a passive plugin gains its first running file", () => {
+  const file = { path: "commands/x.md", content: "first" };
+  const before = runningCode([file]);
+  expect(
+    runningChanges(before, runningCode([{ ...file, content: "second" }])),
+  ).toEqual([]);
+  expect(
+    runningChanges(
+      before,
+      runningCode([file, { path: "bin/check", content: "sample" }]),
+    ),
+  ).toEqual(["Added bin/check"]);
+});
+test.each([
+  "commands",
+  "agents",
+  "skills",
+  "outputStyles",
+  "settings",
+  "statusLine",
+  "env",
+  "userConfig",
+  "channels",
+  "dependencies",
+  "apps",
+])("manifest changes to %s require review", (key) => {
+  const fingerprint = (value: string) =>
+    runningCode([
+      {
+        path: "plugin.json",
+        content: JSON.stringify({ hooks: "./rules/h.md", [key]: value }),
+      },
+    ]).fingerprint;
+  expect(fingerprint("./first")).not.toBe(fingerprint("./second"));
+});
 test("only regular Unix zip entries carry an executable flag", () => {
   const entries = Object.fromEntries(
     Object.entries({
@@ -43,6 +195,16 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   const owner = await person("Fern", "fern@bundle.example");
   await owner.request("workspaces", "POST", { name: "Grove" });
   let revision = 1;
+  let library = "first";
+  let metadata = "first";
+  const carriedPaths = [
+    "agents/leaf.md",
+    "commands/read.md",
+    "rules/leaf.md",
+    "output-styles/style.md",
+    "Commands/Case.MD",
+    "LICENSE",
+  ];
   const source = createApp(
     db,
     auth,
@@ -55,9 +217,18 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
             "root/.claude-plugin/plugin.json",
             JSON.stringify({
               name: "upstream",
+              version: metadata === "first" ? "1.0.0" : "1.0.1",
+              description: metadata,
+              author: { name: metadata },
               skills: "./packs",
+              hooks: "./rules/leaf.md",
+              commands: library === "first" ? "./commands" : "./new",
               mcpServers: {
-                local: { command: "sample", env: { TOKEN: "secret" } },
+                local: {
+                  command: "sample",
+                  args: ["${CLAUDE_PLUGIN_ROOT}/server/index.js"],
+                  env: { TOKEN: "secret" },
+                },
               },
             }),
           ],
@@ -78,17 +249,21 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
           [
             "root/hooks/hooks.json",
             JSON.stringify({
+              args: carriedPaths.map((path) => "./" + path),
               command:
                 revision === 1
                   ? "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh"
                   : "./bin/new",
             }),
           ],
-          ["root/scripts/run.sh", "run", "0", 0o755],
+          ["root/scripts/lib.js", library],
+          ["root/server/index.js", 'require("./lib/util.js")'],
+          ["root/server/lib/util.js", library],
+          ["root/scripts/run.sh", 'require("./lib.js")', "0", 0o755],
           ["root/packs/leaf/scripts/check", "run", "0", 0o755],
-          ["root/agents/leaf.md", "Review leaves."],
-          ["root/commands/read.md", "Read leaves."],
-          ["root/README.md", "Guide"],
+          ...carriedPaths.map(
+            (path) => ["root/" + path, library] as [string, string],
+          ),
           ["root/" + (revision === 1 ? "bin/data" : "bin/new"), "binary\0one"],
           [
             "root/packs/leaf/SKILL.md",
@@ -104,8 +279,30 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
       headers: { cookie: owner.cookie, "content-type": "application/json" },
       body: JSON.stringify(body),
     });
+  expect(
+    (
+      await post("imports/github", {
+        url: "https://github.com/fern/kit",
+        names: ["leaf"],
+        stack: { name: "kit", description: "Leaves" },
+      })
+    ).status,
+  ).toBe(409);
+  const importInput = {
+    url: "https://github.com/fern/kit",
+    stack: { name: "kit", description: "Leaves" },
+    names: ["leaf"],
+  };
+  const previewImport = await (
+    await post("imports/github/preview", importInput)
+  ).json();
+  expect(
+    (await post("imports/github", { ...importInput, allow_code: true })).status,
+  ).toBe(409);
   const imported = await (
     await post("imports/github", {
+      fingerprint: previewImport.carried.running.fingerprint,
+      allow_code: true,
       url: "https://github.com/fern/kit",
       names: ["leaf"],
       stack: { name: "kit", description: "Leaves" },
@@ -119,18 +316,31 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
     .where(eq(skillVersionFile.executable, false));
   await db.client
     .update(stackPluginFile)
-    .set({ modeKnown: false })
-    .where(eq(stackPluginFile.executable, false));
+    .set({ modeKnown: false, executable: false })
+    .where(eq(stackPluginFile.executable, true));
   expect(
     await (await post("stacks/kit/update-from-origin/preview", {})).json(),
-  ).toMatchObject({ differs: false, pluginFilesChanged: false, changed: [] });
+  ).toMatchObject({
+    differs: false,
+    pluginFilesChanged: false,
+    codeChanges: [],
+    changed: [],
+  });
+  const allowedAt = (await (await owner.request("stacks/kit")).json())
+    .allowedAt;
   const apply = await post("stacks/kit/update-from-origin", {
+    allow_code: true,
+    fingerprint: previewImport.carried.running.fingerprint,
     sha: "1".repeat(40),
     add: [],
     update: [],
     remove: [],
   });
   expect(apply.status).toBe(200);
+  expect(allowedAt).toBeTruthy();
+  expect((await (await owner.request("stacks/kit")).json()).allowedAt).toBe(
+    allowedAt,
+  );
   expect(await (await owner.request("skills/leaf")).json()).toMatchObject({
     version: 1,
   });
@@ -138,27 +348,51 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
     await db.client
       .select({ known: stackPluginFile.modeKnown })
       .from(stackPluginFile)
-      .where(eq(stackPluginFile.path, "bin/data")),
-  ).toEqual([{ known: false }]);
+      .where(eq(stackPluginFile.path, "scripts/run.sh")),
+  ).toEqual([{ known: true }]);
   await owner.request("skills/leaf", "PUT", {
     description: "Read leaves",
     instructions: "Edited leaves.",
   });
   const summary = async (user: typeof owner) =>
     (await (await user.request("stacks/kit")).json()).pluginFiles;
+  const dataHash = digest(Buffer.from("binary\0one"));
+  const [dataBlob] = await db.client
+    .select()
+    .from(blob)
+    .where(eq(blob.hash, dataHash));
+  await db.client
+    .update(blob)
+    .set({ storage: "s3", size: 1048577 })
+    .where(eq(blob.hash, dataHash));
   const first = await summary(owner);
+  await db.client
+    .update(blob)
+    .set({ storage: dataBlob.storage, size: dataBlob.size })
+    .where(eq(blob.hash, dataHash));
+  expect(first.running.fingerprint).not.toBe(
+    imported.carried.running.fingerprint,
+  );
+  expect(first.running).not.toHaveProperty("entries");
   expect(first).toMatchObject({
-    hooks: 1,
+    hooks: 3,
     hasHooks: true,
     paths: [
       ".claude-plugin/plugin.json",
       ".mcp.json",
+      "Commands/Case.MD",
+      "LICENSE",
       "agents/leaf.md",
       "bin/data",
       "commands/read.md",
       "hooks/hooks.json",
+      "output-styles/style.md",
       "plugin.json",
+      "rules/leaf.md",
+      "scripts/lib.js",
       "scripts/run.sh",
+      "server/index.js",
+      "server/lib/util.js",
     ],
   });
   const download = async (user: typeof owner) =>
@@ -194,21 +428,86 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   const reader = await person("Cedar", "cedar@bundle.example");
   await reader.request("workspaces", "POST", { name: "Glade" });
   const form = new FormData();
+
   form.set("name", "kit");
   form.set("file", new File([bytes], "kit.zip"));
-  const copy = await app.request("/api/imports/zip", {
-    method: "POST",
-    headers: { cookie: reader.cookie },
-    body: form,
-  });
+  const submitZip = () =>
+    app.request("/api/imports/zip", {
+      method: "POST",
+      headers: { cookie: reader.cookie },
+      body: form,
+    });
+  expect((await submitZip()).status).toBe(409);
+  form.set("preview", "true");
+  const zipPreview = await (await submitZip()).json();
+  form.delete("preview");
+  form.set("allow_code", "true");
+  form.set("fingerprint", zipPreview.carried.running.fingerprint);
+  const copy = await submitZip();
   expect(await copy.json()).toMatchObject({ imported: ["leaf"] });
-  expect(await summary(reader)).toEqual(first);
+  expect((await summary(reader)).paths).toEqual(first.paths);
   expect(zipModes(await download(reader))).toEqual(modes);
   expect(unzipSync(await download(reader))).toEqual(bundle);
+  metadata = "revised";
+  expect(
+    (
+      await post("stacks/kit/update-from-origin", {
+        sha: "1".repeat(40),
+        add: [],
+        update: [],
+        remove: [],
+      })
+    ).status,
+  ).toBe(200);
+  const copier = await person("Ash", "ash@bundle.example");
+  await copier.request("workspaces", "POST", { name: "Meadow" });
+  const { token } = await (
+    await owner.request("stacks/kit/link", "PUT", { enabled: true })
+  ).json();
+  const publicPreview = await (
+    await source.request("/api/public/stacks/" + token)
+  ).json();
+  const copyStack = (fingerprint?: string) =>
+    copier.request("imports/stack/" + token, "POST", {
+      name: "copied",
+      names: ["leaf"],
+      allow_code: true,
+      fingerprint,
+    });
+  expect((await copyStack()).status).toBe(409);
+  expect(
+    (await copyStack(publicPreview.pluginFiles.running.fingerprint)).status,
+  ).toBe(201);
+  expect(
+    (await (await copier.request("stacks/copied")).json()).pluginFiles.running,
+  ).toEqual(publicPreview.pluginFiles.running);
+  library = "second";
+  const libraryUpdate = await post("stacks/kit/update-from-origin", {
+    sha: "1".repeat(40),
+    add: [],
+    update: [],
+    remove: [],
+  });
+  expect(libraryUpdate.status).toBe(409);
+  const changeList = await libraryUpdate.text();
+  for (const path of [
+    ...carriedPaths,
+    ".claude-plugin/plugin.json",
+    "scripts/lib.js",
+    "server/lib/util.js",
+  ])
+    expect(changeList).toContain("Changed " + path);
+  const heldFiles = unzipSync(await download(owner));
+  for (const path of carriedPaths)
+    expect(strFromU8(heldFiles[path])).toBe("first");
   revision++;
   expect(
     (
       await post("stacks/kit/update-from-origin", {
+        allow_code: true,
+        fingerprint: (
+          await (await post("stacks/kit/update-from-origin/preview", {})).json()
+        ).fingerprint,
         sha: "2".repeat(40),
         add: [],
         update: [],
@@ -219,6 +518,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   expect((await summary(owner)).paths).toContain("bin/new");
   expect((await summary(owner)).paths).not.toContain("bin/data");
   expect((await summary(owner)).paths).not.toContain("scripts/run.sh");
+  expect((await copier.request("stacks/copied", "DELETE")).status).toBe(204);
   for (const user of [owner, reader])
     expect((await user.request("stacks/kit", "DELETE")).status).toBe(204);
   expect(
@@ -445,4 +745,290 @@ test("repository plugins carry declared runtime files and two levels of referenc
   expect(await select()).toEqual(
     [...expected, "scripts/worker.mjs", "package.json", "bun.lock"].sort(),
   );
+});
+
+const skillCommands: Record<string, string> = {
+  reference: "bash ${CLAUDE_PLUGIN_ROOT}/skills/tool/run.sh",
+  quoted: '"${CLAUDE_PLUGIN_ROOT}"/skills/tool/run.sh',
+  variable: "$CLAUDE_PLUGIN_ROOT/skills/tool/run.sh",
+  relative: "cd skills/tool && ./run.sh",
+  parent: "cd hooks && ../skills/tool/run.sh",
+  glob: "bash skills/tool/*.sh",
+  sibling: "bash skills/tool/start.sh",
+  document: "echo ok",
+};
+
+test.each([
+  "hooks",
+  "monitors",
+  "redirect",
+  "variant",
+  ...Object.keys(skillCommands),
+  "experimental",
+])(
+  "review follows exported files through import, update and zip for %s",
+  async (layout) => {
+    const owner = await person("Fern", layout + "@review.example");
+    const reader = await person("Reed", layout + "@member.example");
+    const workspace = await (
+      await owner.request("workspaces", "POST", { name: "Garden" })
+    ).json();
+    await db.client.insert(membership).values({
+      userId: reader.userId,
+      workspaceId: workspace.id,
+      role: "member",
+    });
+    const folder =
+      layout === "redirect"
+        ? "hooks"
+        : ["hooks", "monitors"].includes(layout)
+          ? layout
+          : "skills/tool";
+    const doc = "---\nname: tool\ndescription: Garden notes\n---\nNotes.";
+    let revision = 1;
+    function fixture(): [string, string][] {
+      const command = "echo ok";
+      const manifest = {
+        name: "garden",
+        ...(layout === "variant" ? { commands: "./Hooks" } : {}),
+        ...(layout === "redirect" ? { skills: ["./skills", "./hooks"] } : {}),
+        ...(layout === "experimental"
+          ? {
+              experimental: {
+                monitors: [{ command, name: "leaf" + revision }],
+              },
+            }
+          : {}),
+      };
+      const files: [string, string][] = [
+        [".claude-plugin/plugin.json", JSON.stringify(manifest)],
+        [folder + "/SKILL.md", doc],
+      ];
+      if (layout === "variant")
+        files.push([
+          "Hooks/hooks.json",
+          JSON.stringify({ SessionStart: [{ command }] }, null, revision),
+        ]);
+      if (layout in skillCommands)
+        files.push(
+          [
+            "hooks/hooks.json",
+            JSON.stringify({
+              command: skillCommands[layout],
+            }),
+          ],
+          [folder + "/run.sh", command + "\n".repeat(revision)],
+        );
+      if (layout === "sibling")
+        files.push([folder + "/start.sh", ". ./run.sh"]);
+      if (layout === "document") {
+        files[1][1] += " " + revision;
+        files.pop();
+      }
+      if (folder === "hooks" || folder === "monitors")
+        files.push([
+          folder + "/" + folder + ".json",
+          JSON.stringify({ command }, null, revision),
+        ]);
+      return files;
+    }
+    const source = createApp(
+      db,
+      auth,
+      null,
+      async () =>
+        new Response(
+          gzipTar([
+            ["pax", "52 comment=" + String(revision).repeat(40) + "\n", "g"],
+            ...fixture().map(([path, content]): [string, string] => [
+              "root/" + path,
+              content,
+            ]),
+          ]),
+        ),
+    );
+    const post = (path: string, body: unknown, cookie = owner.cookie) =>
+      source.request("/api/" + path, {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const input = {
+      url: "https://github.com/fern/garden",
+      stack: { name: "garden", description: "Garden notes" },
+      names: ["tool"],
+    };
+    const preview = await (await post("imports/github/preview", input)).json();
+    expect(preview, JSON.stringify(preview)).toHaveProperty("carried");
+    const fingerprint = preview.carried.running.fingerprint;
+    expect(fingerprint).toBeTruthy();
+    expect(
+      (
+        await post(
+          "imports/github",
+          { ...input, fingerprint, allow_code: true },
+          reader.cookie,
+        )
+      ).status,
+    ).toBe(403);
+    expect((await post("imports/github", input)).status).toBe(409);
+    expect(
+      (
+        await post("imports/github", {
+          ...input,
+          fingerprint,
+          allow_code: true,
+        })
+      ).status,
+    ).toBe(200);
+    const download = async () =>
+      unzipSync(
+        new Uint8Array(
+          await (await owner.request("stacks/garden/download")).arrayBuffer(),
+        ),
+      );
+    const current = await download();
+    const zipOwner = await person("Ash", layout + "@zip.example");
+    await zipOwner.request("workspaces", "POST", { name: "Terrace" });
+    const form = new FormData();
+    form.set("name", "copy");
+    form.set("file", new File([zipSync(current)], "garden.zip"));
+    const submit = (cookie = zipOwner.cookie) =>
+      source.request("/api/imports/zip", {
+        method: "POST",
+        headers: { cookie },
+        body: form,
+      });
+    const zipMember = await person("Moss", layout + "@zip-member.example");
+    const [zipWorkspace] = await db.client
+      .select()
+      .from(membership)
+      .where(eq(membership.userId, zipOwner.userId));
+    await db.client.insert(membership).values({
+      userId: zipMember.userId,
+      workspaceId: zipWorkspace.workspaceId,
+      role: "member",
+    });
+    expect((await submit(zipMember.cookie)).status).toBe(403);
+    expect((await submit()).status).toBe(409);
+    form.set("preview", "true");
+    const zip = await (await submit()).json();
+    form.delete("preview");
+    form.set("allow_code", "true");
+    form.set("fingerprint", zip.carried.running.fingerprint);
+    expect((await submit()).status).toBe(200);
+    if (layout === "variant")
+      await owner.request("skills/tool/state", "PUT", { state: "archived" });
+    const beforeUpdate = await download();
+    revision++;
+    const route = "stacks/garden/update-from-origin";
+    const update = {
+      sha: "2".repeat(40),
+      add: [],
+      remove: [],
+      update: layout === "variant" ? [] : ["tool"],
+    };
+    const next = await (await post(route + "/preview", update)).json();
+    expect(next.codeChanges.length).toBeGreaterThan(0);
+    expect((await post(route, update)).status).toBe(409);
+    expect(await download()).toEqual(beforeUpdate);
+    const applied = await post(route, {
+      ...update,
+      fingerprint: next.fingerprint,
+      allow_code: true,
+    });
+    expect(applied.status).toBe(200);
+    if (layout === "variant")
+      expect((await applied.json()).skipped).toContain(
+        "tool: tool is archived. Restore it first.",
+      );
+    expect(await download()).not.toEqual(beforeUpdate);
+    if (layout === "variant")
+      expect(
+        (await (await post(route + "/preview", update)).json()).codeChanges,
+      ).toEqual([]);
+  },
+);
+
+test("instruction and asset paths import without code approval", async () => {
+  const admin = await person("Fern", "fern@passive.example");
+  const member = await person("Reed", "reed@passive.example");
+  const workspace = await (
+    await admin.request("workspaces", "POST", { name: "Garden" })
+  ).json();
+  await db.client.insert(membership).values({
+    userId: member.userId,
+    workspaceId: workspace.id,
+    role: "member",
+  });
+  const entries: [string, string][] = [
+    [
+      "root/.cursor-plugin/plugin.json",
+      JSON.stringify({
+        name: "garden",
+        icon: "./assets/icon.svg",
+        logo: "./assets/logo.svg",
+        commands: ["./custom/c.md"],
+        agents: "./helpers",
+      }),
+    ],
+    [
+      "root/.claude-plugin/plugin.json",
+      JSON.stringify({ name: "garden", category: "notes" }),
+    ],
+    [
+      "root/skills/bin/SKILL.md",
+      "---\nname: bin\ndescription: Garden notes\n---\nNotes.",
+    ],
+    [
+      "root/.codex-plugin/plugin.json",
+      JSON.stringify({
+        name: "garden",
+        interface: { logo: "./assets/logo.svg" },
+      }),
+    ],
+    [
+      "root/skills/tool/SKILL.md",
+      "---\nname: tool\ndescription: Garden notes\n---\nNotes.",
+    ],
+    ...[
+      "skills/tool/bin/y.py",
+      "skills/tool/examples/hooks.json",
+      "skills/tool/assets/settings.json",
+      "skills/tool/examples/mcp.json",
+      "rules/style.mdc",
+      "agents/README.txt",
+      "commands/img.png",
+      "custom/c.md",
+      "helpers/read.md",
+      "assets/icon.svg",
+      "assets/logo.svg",
+    ].map((path): [string, string] => ["root/" + path, "sample"]),
+  ];
+  const source = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+          ...entries,
+        ]),
+      ),
+  );
+  const response = await source.request("/api/imports/github", {
+    method: "POST",
+    headers: { cookie: member.cookie, "content-type": "application/json" },
+    body: JSON.stringify({
+      url: "https://github.com/fern/garden",
+      stack: { name: "garden", description: "Garden notes" },
+      names: ["tool", "bin"],
+    }),
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+  expect((await response.json()).carried.running).toMatchObject({
+    description: "",
+    fingerprint: null,
+  });
 });

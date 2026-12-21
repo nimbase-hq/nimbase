@@ -1,7 +1,13 @@
 import { unzipSync, strFromU8 } from "fflate";
 import { gzipTar } from "./tar.js";
-import { generateKeyPairSync, verify, createHmac } from "node:crypto";
-import { expect, test } from "vitest";
+import {
+  generateKeyPairSync,
+  verify,
+  createHmac,
+  createHash,
+} from "node:crypto";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { expect, test, vi } from "vitest";
 import { app, auth, connector, db, person } from "./app.js";
 import { createApp } from "../server/app.js";
 import { env } from "../server/env.js";
@@ -62,9 +68,23 @@ test("verifies installations, imports and reconciles skills through signed pushe
       failed = false,
       revision = 1;
     let pauseCommit: (() => Promise<void>) | undefined;
-    let extra: { path: string; type: string; sha: string; size: number }[] = [];
+    let extra: {
+      path: string;
+      type: string;
+      sha: string;
+      size: number;
+      mode?: string;
+    }[] = [];
     const manifests: Record<string, string> = {};
     const fetched: string[] = [];
+    const blobNames = new Map<string, string>();
+    const blobText = (name: string) =>
+      manifests[name] ??
+      (name === "invalid"
+        ? ""
+        : "---\nname: " + name + "\ndescription: Notes\n---\n" + revision);
+    let requests = 0;
+    const pullWrites: string[] = [];
     let folders = ["", "notes", "notes/draft"];
     const repo = {
       id: 12,
@@ -81,8 +101,11 @@ test("verifies installations, imports and reconciles skills through signed pushe
     };
     const tasks: Promise<void>[] = [];
     const fetcher: typeof fetch = async (input, init) => {
+      requests++;
       const url = new URL(String(input)),
         path = url.pathname;
+      if (path.includes("/pulls") && init?.method === "POST")
+        pullWrites.push(path);
       if (path.endsWith("/oauth/access_token"))
         return Response.json({ access_token: "user" });
       if (path === "/user/installations")
@@ -137,7 +160,13 @@ test("verifies installations, imports and reconciles skills through signed pushe
             ...extra,
             ...folders.flatMap((f) => [
               ...(f
-                ? [{ type: "tree", path: f, sha: names[f] + revision }]
+                ? [
+                    {
+                      type: "tree",
+                      path: f,
+                      sha: f === "a/one" ? "one-tree" : names[f] + revision,
+                    },
+                  ]
                 : []),
               {
                 type: "blob",
@@ -145,23 +174,23 @@ test("verifies installations, imports and reconciles skills through signed pushe
                 sha: names[f],
               },
             ]),
-          ],
+          ].map((entry) => {
+            if (entry.type !== "blob") return entry;
+            const sha = createHash("sha1")
+              .update(blobText(entry.sha))
+              .update(entry.sha)
+              .digest("hex");
+            blobNames.set(sha, entry.sha);
+            return { ...entry, sha };
+          }),
         });
       if (path.includes("/git/blobs/")) {
-        fetched.push(path);
+        const name = blobNames.get(path.split("/").at(-1)!)!;
+        fetched.push("/" + name);
         if (failed) return new Response(null, { status: 503 });
-        const name = path.split("/").at(-1);
         return Response.json({
           encoding: "base64",
-          content: Buffer.from(
-            manifests[name!] ??
-              (name === "invalid"
-                ? ""
-                : "---\nname: " +
-                  name +
-                  "\ndescription: Notes\n---\n" +
-                  revision),
-          ).toString("base64"),
+          content: Buffer.from(blobText(name)).toString("base64"),
         });
       }
       throw new Error(path);
@@ -447,6 +476,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       folder: string,
       name: string,
       grants: { kind: string; subjectId: string }[] = [],
+      others: { folder: string; name: string; grants: [] }[] = [],
     ) {
       const preview = await (
         await request("repos/preview", "POST", target)
@@ -454,7 +484,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       const input = {
         ...target,
         sha: preview.sha,
-        choices: [{ folder, name, grants }],
+        choices: [{ folder, name, grants }, ...others],
       };
       expect(
         (await request("repos", "POST", input, member.cookie)).status,
@@ -518,13 +548,45 @@ test("verifies installations, imports and reconciles skills through signed pushe
     }
     folders = ["pack/notes", "elsewhere"];
     names["pack/notes"] = "packed";
+    const packedDoc = "---\nname: packed\ndescription: Notes\n---\nNotes.";
+    manifests.packed = packedDoc;
     names.elsewhere = "outside";
     manifest(".codex-plugin/plugin.json", {
       name: "bundle",
       description: "Notes",
       skills: "pack",
       version: "2.1.0",
+      mcpServers: {
+        local: {
+          command: "node",
+          args: ["${CLAUDE_PLUGIN_ROOT}/server/index.js"],
+        },
+      },
     });
+    manifest("hooks/start.json", {
+      command: "node ${CLAUDE_PLUGIN_ROOT}/scripts/hook.js",
+    });
+    const carriedPaths = [
+      "agents/leaf.md",
+      "commands/read.md",
+      "rules/h.md",
+      "output-styles/style.md",
+      "Commands/Upper.MD",
+      "LICENSE",
+    ];
+    for (const path of carriedPaths) manifest(path, {});
+    const sourceManifest = JSON.parse(manifests["plugin.json"]);
+    sourceManifest.hooks = "./rules/h.md";
+    sourceManifest.commands = "./commands";
+    manifests["plugin.json"] = JSON.stringify(sourceManifest);
+    manifest("hooks/files.json", {
+      args: carriedPaths.map((path) => "./" + path),
+    });
+    manifest("scripts/hook.js", {});
+    extra.at(-1)!.mode = "100755";
+    manifest("scripts/lib.js", {});
+    manifest("server/index.js", {});
+    manifest("server/lib/util.js", {});
     manifest("private.pem", {});
     manifest(".mcp.json", { mcpServers: { tracker: { command: "track" } } });
     const group = await (
@@ -536,24 +598,36 @@ test("verifies installations, imports and reconciles skills through signed pushe
     const plugin = await choose("", "chosen", [
       { kind: "team", subjectId: group.id },
     ]);
+    const [pluginStack] = await db.client
+      .select()
+      .from(stack)
+      .where(eq(stack.repoId, plugin));
+    expect(pluginStack.heldFingerprint).toBeTruthy();
+    const approve = () =>
+      server.request("/api/stacks/chosen/code-update", {
+        method: "POST",
+        headers: { cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify({
+          accept: true,
+          fingerprint: pluginStack.heldFingerprint,
+        }),
+      });
+    expect((await approve()).status).toBe(200);
     expect(
       (await (await owner.request("skills/packed")).json()).files.map(
         (f: { path: string }) => f.path,
       ),
     ).not.toContain("nimbase.json");
-    const [pluginStack] = await db.client
-      .select()
-      .from(stack)
-      .where(eq(stack.repoId, plugin));
     await db.client
       .update(stackPluginFile)
-      .set({ modeKnown: false })
+      .set({ modeKnown: false, executable: false })
       .where(eq(stackPluginFile.stackId, pluginStack.id));
     const pluginReads = () =>
       fetched.filter((p) => p.endsWith("/.mcp.json")).length;
     const beforeBackfill = pluginReads();
     await webhook("push");
     expect(pluginReads()).toBeGreaterThan(beforeBackfill);
+    expect((await stackDetail("chosen")).held).toBeUndefined();
     const afterBackfill = pluginReads();
     const modes = await db.client
       .select({ known: stackPluginFile.modeKnown })
@@ -604,13 +678,60 @@ test("verifies installations, imports and reconciles skills through signed pushe
       ).reachesAgents,
     ).toBe(false);
     expect((await owner.request("skills/outside")).status).toBe(404);
+    expect(
+      (await request("repos/" + plugin, "PATCH", { writeBack: true })).status,
+    ).toBe(200);
+    for (const path of carriedPaths)
+      manifests[path.split("/").at(-1)!] = "second";
+    manifests["plugin.json"] = JSON.stringify({
+      ...sourceManifest,
+      commands: "./other",
+    });
+    manifests["lib.js"] = "second";
+    manifests["util.js"] = "second";
+    revision++;
+    await webhook("push");
+    const libraries = (await stackDetail("chosen")).held;
+    expect(libraries.changes).toEqual(
+      [
+        "Changed .codex-plugin/plugin.json",
+        ...carriedPaths.map((path) => "Changed " + path),
+        "Changed scripts/lib.js",
+        "Changed server/lib/util.js",
+      ].sort(),
+    );
+    const storedBundle = unzipSync(
+      new Uint8Array(
+        await (await owner.request("stacks/chosen/download")).arrayBuffer(),
+      ),
+    );
+    for (const path of carriedPaths) {
+      expect(strFromU8(storedBundle[path])).toBe("{}");
+      manifests[path.split("/").at(-1)!] = "{}";
+    }
+    manifests["plugin.json"] = JSON.stringify(sourceManifest);
+    manifests["lib.js"] = "{}";
+    manifests["util.js"] = "{}";
+    revision++;
+    const reverted = await server.request("/api/stacks/chosen/code-update", {
+      method: "POST",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        accept: true,
+        fingerprint: libraries.fingerprint,
+      }),
+    });
+    expect(reverted.status).toBe(200);
+    expect((await stackDetail("chosen")).held).toBeUndefined();
+    const priorPackedVersion = (await skill("packed")).version;
+    const initialPulls = pullWrites.length;
     manifest("hooks/hooks.json", {});
     folders.push("pack/extra", "pack/bad");
     names["pack/extra"] = "extra";
     names["pack/bad"] = "invalid";
     revision++;
     await webhook("push");
-    expect((await skill("packed")).version).toBe(2);
+    expect((await skill("packed")).version).toBe(priorPackedVersion);
     extra.push(
       ...Array.from({ length: 500 }, (_, i) => ({
         type: "blob",
@@ -621,8 +742,200 @@ test("verifies installations, imports and reconciles skills through signed pushe
     );
     revision++;
     await webhook("push");
+    const held = await stackDetail("chosen");
+    expect(held.pluginFiles.paths).not.toContain("hooks/hooks.json");
+    expect(held.held.changes).toEqual([
+      "Added hooks/hooks.json",
+      "Added pack/extra/SKILL.md",
+    ]);
+    const heldExport = await owner.request("stacks/chosen/download");
+    const bundle = unzipSync(new Uint8Array(await heldExport.arrayBuffer()));
+    expect(bundle["hooks/hooks.json"]).toBeUndefined();
+    expect(bundle[".mcp.json"]).toBeDefined();
+    const { token: publicToken } = await (
+      await owner.request("stacks/chosen/link", "PUT", { enabled: true })
+    ).json();
+    const publicStack = await (
+      await server.request("/api/public/stacks/" + publicToken)
+    ).json();
+    expect(publicStack.pluginFiles.paths).toEqual(held.pluginFiles.paths);
+    expect(publicStack).not.toHaveProperty("allowedBy");
+    const reads = pluginReads();
+    await webhook("push");
+    expect(pluginReads()).toBe(reads);
+    const decide = (
+      accept: boolean,
+      fingerprint: string,
+      cookie = owner.cookie,
+    ) =>
+      server.request("/api/stacks/chosen/code-update", {
+        method: "POST",
+        headers: { cookie, "content-type": "application/json" },
+        body: JSON.stringify({ accept, fingerprint }),
+      });
+    expect(
+      (await decide(true, held.held.fingerprint, member.cookie)).status,
+    ).toBe(403);
+    expect((await decide(false, held.held.fingerprint)).status).toBe(200);
+    await webhook("push");
+    expect(pluginReads()).toBe(reads);
+    expect((await stackDetail("chosen")).held).toBeUndefined();
+    manifests["hooks.json"] = '{"command":"watch"}';
+    revision++;
+    await webhook("push");
+    expect((await stackDetail("chosen")).held.fingerprint).not.toBe(
+      held.held.fingerprint,
+    );
+    const hookEntry = extra.find((e) => e.path === "hooks/hooks.json")!;
+    extra = extra.filter((e) => e !== hookEntry);
+    folders = folders.filter((f) => f !== "pack/extra");
+    revision++;
+    await webhook("push");
+    expect((await stackDetail("chosen")).held).toBeUndefined();
+    extra.push(hookEntry);
+    folders.push("pack/extra");
+    revision++;
+    await webhook("push");
+    const incoming = await stackDetail("chosen");
+    expect((await decide(true, incoming.held.fingerprint)).status).toBe(200);
+    const currentBundle = async () =>
+      unzipSync(
+        new Uint8Array(
+          await (await owner.request("stacks/chosen/download")).arrayBuffer(),
+        ),
+      );
+    const passiveManifest = manifests["plugin.json"];
+    const commands: Record<string, string> = {
+      reference: "bash ${CLAUDE_PLUGIN_ROOT}/pack/notes/run.sh",
+      quoted: '"${CLAUDE_PLUGIN_ROOT}"/pack/notes/run.sh',
+      variable: "$CLAUDE_PLUGIN_ROOT/pack/notes/run.sh",
+      relative: "cd pack/notes && ./run.sh",
+      parent: "cd hooks && ../pack/notes/run.sh",
+      glob: "bash pack/notes/*.sh",
+      sibling: "bash pack/notes/start.sh",
+    };
+    for (const layout of [
+      "hooks",
+      "monitors",
+      ...Object.keys(commands),
+      "experimental",
+    ]) {
+      const referenced = layout in commands;
+      const prior = await currentBundle();
+      const folder = referenced ? "pack/notes" : layout;
+      const path =
+        layout === "experimental"
+          ? ".codex-plugin/plugin.json"
+          : folder + "/" + (referenced ? "run.sh" : layout + ".json");
+      const addedFolders = layout === "hooks" || layout === "monitors";
+      if (addedFolders) {
+        folders.push(folder);
+        names[folder] = "guard-" + layout;
+        manifests["plugin.json"] = JSON.stringify({
+          ...sourceManifest,
+          skills: ["./pack", "./" + folder],
+        });
+        if (layout === "hooks")
+          manifests["hooks.json"] = JSON.stringify({ command: "echo ok" });
+        else manifest(path, { command: "echo ok" });
+      } else if (referenced) {
+        if (layout === "sibling") {
+          manifest("pack/notes/start.sh", {});
+          manifests["start.sh"] = ". ./run.sh";
+        }
+        manifest(path, "echo ok");
+        manifests["run.sh"] = "echo ok";
+        manifests["hooks.json"] = JSON.stringify({
+          command: commands[layout],
+        });
+      } else
+        manifests["plugin.json"] = JSON.stringify({
+          ...sourceManifest,
+          experimental: { monitors: [{ command: "echo ok" }] },
+        });
+      revision++;
+      await webhook("push");
+      const firstHold = (await stackDetail("chosen")).held;
+      expect(firstHold, layout).toBeDefined();
+      expect(firstHold.changes).toContainEqual(expect.stringContaining(path));
+      expect((await currentBundle())[path]).toEqual(prior[path]);
+      expect((await decide(true, firstHold.fingerprint)).status).toBe(200);
+      await webhook("push");
+      expect((await stackDetail("chosen")).held).toBeUndefined();
+      const accepted = await currentBundle();
+      expect(accepted[path]).toBeDefined();
+      const governed = referenced
+        ? "packed"
+        : addedFolders
+          ? "guard-" + layout
+          : undefined;
+      const acceptedVersion = governed && (await skill(governed)).version;
+      const ordinary = (await skill("extra")).version;
+      if (layout === "experimental")
+        manifests["plugin.json"] = JSON.stringify({
+          ...sourceManifest,
+          experimental: { monitors: [{ command: "echo ok", name: "leaf" }] },
+        });
+      else
+        manifests[path.split("/").at(-1)!] += referenced ? "\necho ok" : "\n";
+      revision++;
+      await webhook("push");
+      const hold = (await stackDetail("chosen")).held;
+      expect(hold.changes).toContain("Changed " + path);
+      expect(
+        hold.groups.flatMap((g: { changes: string[] }) => g.changes),
+      ).toContain("Changed " + path);
+      if (governed)
+        expect((await skill(governed)).version).toBe(acceptedVersion);
+      expect((await skill("extra")).version).toBe(ordinary);
+      expect((await currentBundle())[path]).toEqual(accepted[path]);
+      const sameHeadRequests = requests;
+      await webhook("push", true, { after: "head" + revision });
+      expect(requests).toBe(sameHeadRequests);
+      const readCount = fetched.length;
+      await webhook("push");
+      expect(fetched).toHaveLength(readCount);
+      expect(pullWrites.length).toBe(initialPulls);
+      expect((await decide(true, hold.fingerprint)).status).toBe(200);
+      expect((await currentBundle())[path]).not.toEqual(accepted[path]);
+      if (addedFolders) folders = folders.filter((f) => f !== folder);
+      if (layout !== "experimental" && layout !== "hooks")
+        extra = extra.filter((e) => e.path !== path);
+      manifests["plugin.json"] = passiveManifest;
+      manifests["hooks.json"] = '{"command":"echo ok"}';
+      revision++;
+      await webhook("push");
+      const restore = (await stackDetail("chosen")).held;
+      if (restore)
+        expect((await decide(true, restore.fingerprint)).status).toBe(200);
+    }
+    manifests.extra = "---\nname: extra\ndescription: Notes\n---\n" + revision;
+    manifests.packed = packedDoc.replace("Notes.", "Upstream.");
+    revision++;
+    await webhook("push");
+    const skillHold = (await stackDetail("chosen")).held;
+    expect(skillHold.changes).toEqual(["Changed pack/notes/SKILL.md"]);
+    expect(skillHold.groups).toEqual([
+      { label: "Other files", changes: skillHold.changes },
+    ]);
+    const edited = await owner.request("skills/packed", "PUT", {
+      description: "Notes",
+      instructions: "Local.",
+    });
+    expect(edited.status).toBe(200);
+    expect(pullWrites).toHaveLength(initialPulls);
+    expect((await decide(true, skillHold.fingerprint)).status).toBe(200);
+    expect((await stackDetail("chosen")).held).toBeUndefined();
+    expect((await skill("packed")).source.needsReview).toBe(true);
+    revision++;
+    await webhook("push");
+    expect((await stackDetail("chosen")).held).toBeUndefined();
+    expect(pullWrites.length).toBe(initialPulls);
+    expect(
+      (await request("repos/" + plugin, "PATCH", { writeBack: false })).status,
+    ).toBe(200);
     const updated = await stackDetail("chosen");
-    expect(updated.pluginFiles).toMatchObject({ hooks: 1, hasHooks: true });
+    expect(updated.pluginFiles).toMatchObject({ hooks: 5, hasHooks: true });
     expect(updated.skills.map((s: { name: string }) => s.name)).toEqual([
       "extra",
       "packed",
@@ -640,11 +953,15 @@ test("verifies installations, imports and reconciles skills through signed pushe
     failed = false;
     expect(await stackDetail("chosen")).toEqual(updated);
     await webhook("push");
+    const removal = (await stackDetail("chosen")).held;
+    expect((await decide(true, removal.fingerprint)).status).toBe(200);
     expect((await owner.request("skills/packed")).status).toBe(404);
     const lastVersion = (await skill("extra")).version;
     names["pack/extra"] = "revised";
     revision++;
     await request("repos/" + plugin + "/sync", "POST");
+    const rename = (await stackDetail("chosen")).held;
+    expect((await decide(true, rename.fingerprint)).status).toBe(200);
     expect((await skill("revised")).version).toBe(lastVersion + 1);
     expect((await stackDetail("chosen")).skills).toMatchObject([
       { name: "revised" },
@@ -655,6 +972,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     extra = [];
     folders = ["a/one", "b/two"];
     names["a/one"] = "one";
+    manifests.one = "---\nname: one\ndescription: Notes\n---\nOne.";
     names["b/two"] = "two";
     manifest("marketplace.json", {
       plugins: [
@@ -662,7 +980,17 @@ test("verifies installations, imports and reconciles skills through signed pushe
         { name: "second", source: "b" },
       ],
     });
-    const market = await choose("a", "first");
+    manifest("a/.codex-plugin/Plugin.json", {
+      name: "first",
+      commands: "./Hooks",
+    });
+    const market = await choose(
+      "a",
+      "first",
+      [],
+      [{ folder: "b", name: "second", grants: [] }],
+    );
+    const beforePassive = fetched.length;
     folders.push("b/new", "c/later");
     names["c/later"] = "later";
     const catalog = JSON.parse(manifests["marketplace.json"]);
@@ -671,11 +999,73 @@ test("verifies installations, imports and reconciles skills through signed pushe
     names["b/new"] = "ignored";
     revision++;
     await webhook("push");
+    expect(fetched.slice(beforePassive).sort()).toEqual(
+      ["/marketplace.json", "/two", "/ignored"].sort(),
+    );
     expect((await stackDetail("first")).skills).toMatchObject([
       { name: "one" },
     ]);
-    for (const name of ["two", "ignored", "later"])
+    for (const name of ["later"])
       expect((await owner.request("skills/" + name)).status).toBe(404);
+    const beforeOutside = (await skill("two")).version;
+    manifest("a/Hooks/hooks.json", { SessionStart: [{ command: "echo ok" }] });
+    revision++;
+    await webhook("push");
+    expect((await skill("two")).version).toBe(beforeOutside + 1);
+    const disappeared = (await stackDetail("first")).held;
+    expect(disappeared.changes).toContain("Added Hooks/hooks.json");
+    const decideFirst = (fingerprint: string) =>
+      server.request("/api/stacks/first/code-update", {
+        method: "POST",
+        headers: { cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ accept: true, fingerprint }),
+      });
+    expect((await decideFirst(disappeared.fingerprint)).status).toBe(200);
+    const beforeOutsidePush = fetched.length;
+    revision++;
+    await webhook("push");
+    expect(
+      fetched
+        .slice(beforeOutsidePush)
+        .filter((path) =>
+          ["/one", "/hooks.json", "/Plugin.json"].includes(path),
+        ),
+    ).toEqual([]);
+    const list = await connector(owner.cookie, server);
+    const queries = vi.spyOn(PgDialect.prototype, "sqlToQuery");
+    try {
+      expect(await list("list_stacks")).toContain("Runs code");
+      expect(
+        queries.mock.results.map((r) => r.value.sql).join("\n"),
+      ).not.toContain('"blob"."content"');
+    } finally {
+      queries.mockRestore();
+    }
+    manifests["hooks.json"] = JSON.stringify(
+      { SessionStart: [{ command: "echo ok" }] },
+      null,
+      2,
+    );
+    revision++;
+    await webhook("push");
+    const changed = (await stackDetail("first")).held;
+    expect(changed.changes).toContain("Changed Hooks/hooks.json");
+    catalog.plugins.shift();
+    manifests["marketplace.json"] = JSON.stringify(catalog);
+    revision++;
+    const cleared = await server.request("/api/stacks/first/code-update", {
+      method: "POST",
+      headers: { cookie: owner.cookie, "content-type": "application/json" },
+      body: JSON.stringify({
+        accept: true,
+        fingerprint: changed.fingerprint,
+      }),
+    });
+    expect(await cleared.json()).toMatchObject({
+      ok: true,
+      message: expect.stringContaining("Hold cleared"),
+    });
+    expect((await stackDetail("first")).held).toBeUndefined();
     await request("repos/" + market, "DELETE");
     extra = [];
     folders = ["loose"];

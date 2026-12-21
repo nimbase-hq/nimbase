@@ -506,6 +506,23 @@ export const stack = pgTable(
     }),
     folder: text(),
     problems: text(),
+    allowedBy: text("allowed_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    allowedAt: time("allowed_at"),
+    heldFolders: text("held_folders").array(),
+    heldSha: text("held_sha"),
+    heldFingerprint: text("held_fingerprint"),
+    acceptedSource: jsonb("accepted_source").$type<
+      ReturnType<typeof import("../plugin-files.js").runningCode> & {
+        treeHash?: string;
+        scans?: import("../plugin-files.js").SelectionScan[];
+        memberTrees?: Record<string, string>;
+        manifestShapes?: Record<string, string>;
+      }
+    >(),
+    heldChanges: text("held_changes"),
+    declinedFingerprint: text("declined_fingerprint"),
     syncedAt: time("synced_at"),
     link: text().unique(),
     defaultOn: boolean("default_on").notNull().default(false),
