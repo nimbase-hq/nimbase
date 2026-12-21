@@ -1,3 +1,4 @@
+import { detachTokenCreator } from "./people.js";
 import { syncSeats, cancelWorkspaceBilling } from "./billing.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
@@ -195,6 +196,7 @@ export async function deleteAccount(tx: Db, uid: string) {
     }
     await discardUnused(tx, hashes);
   }
+  await detachTokenCreator(tx, uid);
   await tx.delete(user).where(eq(user.id, uid));
   await syncSeats(tx, current.workspaceId);
 }

@@ -12,6 +12,7 @@ import { inviteMessage, type Sender } from "./email.js";
 import * as api from "../shared/skills.js";
 import { SkillError, lockWorkspace, type Db } from "./skills.js";
 import {
+  automationToken,
   agentConnection,
   oauthAccessToken,
   oauthRefreshToken,
@@ -173,6 +174,15 @@ export async function agents(db: Db, uid: string) {
     rows.map((r) => ({ ...r, lastUsedAt: r.lastUsedAt!.toISOString() })),
   );
 }
+export async function detachTokenCreator(tx: Db, uid: string) {
+  await tx
+    .update(automationToken)
+    .set({
+      creatorName: sql`(select ${user.name} from ${user} where ${user.id}=${uid})`,
+      creatorId: null,
+    })
+    .where(eq(automationToken.creatorId, uid));
+}
 export async function changeMember(
   tx: Db,
   workspaceId: string,
@@ -226,6 +236,7 @@ export async function changeMember(
           ),
         ),
       );
+    await detachTokenCreator(tx, uid);
     await tx.delete(membership).where(eq(membership.userId, uid));
     await syncSeats(tx, workspaceId);
   }

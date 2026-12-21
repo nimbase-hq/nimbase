@@ -220,7 +220,7 @@ test("documents laptop installs and stable JSON results", async () => {
     await fs.readFile(new URL("../cli/README.md", import.meta.url), "utf8"),
   ]) {
     expect(doc).toContain("signed-in laptop");
-    expect(doc).not.toContain("NIMBASE_TOKEN");
+    expect(doc).toContain("NIMBASE_TOKEN");
   }
   const output: string[] = [];
   await run(["install", "--help", "--json"], { write: (s) => output.push(s) });

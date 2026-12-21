@@ -1,3 +1,4 @@
+import { AccessTokens } from "../components/access-tokens";
 import { Billing } from "../components/billing";
 import { type ReactNode, useContext, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -198,6 +199,7 @@ export function Settings() {
                 </Button>
               </Row>
             </Card>
+            <AccessTokens key={ws.id} />
             {remove("workspace")}
           </section>
         )}

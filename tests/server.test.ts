@@ -2155,6 +2155,9 @@ test("migration keeps existing stacks on and changes the default for new stacks"
         )
       ).rows,
     ).toEqual([{ state: "active", reason: null, replacement_id: null }]);
+    expect((await pg.query("select id from automation_token")).rows).toEqual(
+      [],
+    );
     await insert("fresh");
     expect(
       (await pg.query("select name,default_on from stack order by name")).rows,

@@ -53,7 +53,7 @@ Import scans the user-level skills folders for Agents, Claude, Codex and Cursor.
 
 ## Project skills
 
-Run `nimbase add <name>[@<version>]` or `nimbase add --stack <stack>`. Repeat `--target <dir>` to add installation folders. Commit `nimbase.json` and `nimbase.lock`. Use `nimbase install --frozen` on a signed-in laptop to install the locked versions. Run `nimbase outdated` to check for updates, `nimbase update` to advance floating versions and `nimbase remove <name>` to remove a skill.
+Run `nimbase add <name>[@<version>]` or `nimbase add --stack <stack>`. Repeat `--target <dir>` to add installation folders. Commit `nimbase.json` and `nimbase.lock`. Use `nimbase install --frozen` on a signed-in laptop to install the locked versions. For CI, create a read-only access token in Settings, set `NIMBASE_TOKEN` to its value and run `nimbase install --frozen`. Run `nimbase outdated` to check for updates, `nimbase update` to advance floating versions and `nimbase remove <name>` to remove a skill.
 
 ## Connector commands
 

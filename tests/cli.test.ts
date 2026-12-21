@@ -1127,189 +1127,260 @@ test("CLI installs and imports executable files", async () => {
   }
 });
 
-test("resolves, locks and verifies project skill copies with a project token", async () => {
-  const owner = await person("Fern", "fern@pins.example");
-  await owner.request("workspaces", "POST", { name: "Grove" });
-  const send: typeof fetch = async (input, init) =>
-    app.fetch(new Request(input, init));
-  const { token: access } = await connection(send, owner.cookie, "Nimbase CLI");
-  const output: string[] = [];
-  const home = await fs.mkdtemp(join(tmpdir(), "nimbase-project-"));
-  const update = (n: string) =>
-    owner.request("skills/" + n, "PUT", {
-      description: "Guide",
-      instructions: "Second",
-    });
-  try {
-    for (const name of ["keep", "same", "both", "update"])
-      await owner.request("skills", "POST", {
-        name,
+test.each(["workspace", "stack", "oauth"])(
+  "resolves, locks and verifies project skill copies with %s credentials",
+  async (scope) => {
+    const owner = await person("Fern", scope + "@pins.example");
+    await owner.request("workspaces", "POST", { name: "Grove" });
+    const send: typeof fetch = async (input, init) =>
+      app.fetch(new Request(input, init));
+
+    const output: string[] = [];
+    const home = await fs.mkdtemp(join(tmpdir(), "nimbase-project-"));
+    const update = (n: string) =>
+      owner.request("skills/" + n, "PUT", {
         description: "Guide",
-        instructions: "First",
+        instructions: "Second",
       });
-    const checkout = join(home, "checkout");
-    await fs.mkdir(checkout);
-    const requests: string[] = [];
-    const projectCommand = (...args: string[]) => {
-      output.length = 0;
-      return run([...args, "--json"], {
-        cwd: () => checkout,
-        home,
-        env: {
-          NIMBASE_TOKEN: access,
-          NIMBASE_URL: "http://localhost:5173",
-          NIMBASE_HOME: join(home, "unused"),
-        },
-        fetch: async (input, init) => {
-          requests.push(String(input));
-          return send(input, init);
-        },
-        write: (s) => output.push(s),
-        error: (s) => output.push(s),
+    try {
+      const bytes = new Uint8Array([0, 255, 3]);
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      await owner.request("blobs/prepare", "POST", [
+        { hash: digest, size: bytes.length },
+      ]);
+      await app.request("/api/blobs/" + digest, {
+        method: "PUT",
+        body: bytes,
+        headers: { cookie: owner.cookie },
       });
-    };
-    expect(
-      await projectCommand("add", "same", "keep@0.1.0", "--target", "copies"),
-    ).toBe(0);
-    expect(JSON.parse(output[0]).ok).toBe(true);
-    const lockPath = join(checkout, "nimbase.lock"),
-      manifestPath = join(checkout, "nimbase.json");
-    const locked = await fs.readFile(lockPath, "utf8"),
-      manifestText = await fs.readFile(manifestPath, "utf8");
-    expect(manifestText).toBe(
-      JSON.stringify(
-        {
-          targets: [".claude/skills", "copies"],
-          skills: { keep: "0.1.0", same: "latest" },
-        },
-        null,
-        2,
-      ) + "\n",
-    );
-    const lockedData = JSON.parse(locked);
-    expect(locked).toBe(JSON.stringify(lockedData, null, 2) + "\n");
-    expect(Object.keys(lockedData.skills)).toEqual(["keep", "same"]);
-    await fs.writeFile(
-      manifestPath,
-      JSON.stringify({ ...JSON.parse(manifestText), unexpected: 1 }),
-    );
-    expect(await projectCommand("install")).toBe(1);
-    expect(JSON.parse(output[0]).error.message).toContain("unexpected");
-    await fs.writeFile(manifestPath, manifestText);
-    expect(lockedData.skills.keep.hash).toMatch(/^sha256-[a-f0-9]{64}$/);
-    requests.length = 0;
-    expect(await projectCommand("install", "--frozen")).toBe(0);
-    expect(requests).toEqual(["http://localhost:5173/api/skills?locked=1"]);
-    await fs.rm(join(checkout, "copies"), { recursive: true });
-    expect(await projectCommand("install", "--frozen")).toBe(0);
-    const edited = join(checkout, "copies", "same", "extra");
-    await fs.writeFile(edited, "edited");
-    expect(await projectCommand("install", "--frozen")).toBe(3);
-    expect(await projectCommand("remove", "same")).toBe(1);
-    expect(await fs.readFile(edited, "utf8")).toBe("edited");
-    expect(await projectCommand("install", "--force")).toBe(0);
-    await fs.unlink(lockPath);
-    expect(await projectCommand("install", "--frozen")).toBe(3);
-    await fs.writeFile(
-      lockPath,
-      JSON.stringify({
-        ...lockedData,
-        skills: { keep: lockedData.skills.keep },
-      }),
-    );
-    expect(await projectCommand("install", "--frozen")).toBe(3);
-    await fs.writeFile(
-      lockPath,
-      locked.replace(lockedData.skills.keep.hash, "sha256-" + "0".repeat(64)),
-    );
-    await fs.rm(join(checkout, "copies", "keep"), { recursive: true });
-    expect(await projectCommand("install", "--force")).toBe(1);
-    expect(JSON.parse(output[0]).error.message).toContain("hash mismatch");
-    await fs.writeFile(lockPath, locked);
-    expect(await projectCommand("add", "../escape")).toBe(1);
-    expect(await projectCommand("add", "same", "--target", "../escape")).toBe(
-      1,
-    );
-    await fs.symlink(join(checkout, "copies"), join(checkout, "linked"), "dir");
-    expect(await projectCommand("add", "same", "--target", "linked")).toBe(1);
-    expect(await fs.stat(join(home, "unused")).catch(() => null)).toBeNull();
-    await owner.request("skills/keep/state", "PUT", { state: "archived" });
-    await owner.request("skills/same/state", "PUT", {
-      state: "deprecated",
-      reason: "Replaced",
-      replacement: "update",
-    });
-    await update("both");
-    await update("update");
-    await fs.writeFile(
-      manifestPath,
-      manifestText.replace('"keep": "0.1.0"', '"keep": "latest"'),
-    );
-    expect(await projectCommand("update", "keep")).toBe(1);
-    expect(output[0]).toContain("archived");
-    await fs.writeFile(manifestPath, manifestText);
-    await fs.writeFile(
-      lockPath,
-      JSON.stringify({
-        ...lockedData,
-        skills: {
-          ...lockedData.skills,
-          same: { ...lockedData.skills.same, version: "9.9.9" },
-        },
-      }),
-    );
-    expect(await projectCommand("install", "--frozen")).toBe(0);
-    await fs.writeFile(lockPath, locked);
-    expect(await projectCommand("add", "keep")).toBe(1);
-    expect(await projectCommand("install", "--frozen")).toBe(0);
-    expect(output[0]).toContain("archived");
-    expect(output[0]).toContain("Use update instead");
-    expect(await projectCommand("add", "missing")).toBe(1);
-    expect(await projectCommand("add", "same@9.9.9")).toBe(1);
-    expect(JSON.parse(output[0]).error.message).toContain("same@9.9.9");
-    expect(await projectCommand("add", "update@0.1.0", "both@0.1.0")).toBe(0);
-    expect(await projectCommand("outdated")).toBe(0);
-    expect(output[0]).toContain("both");
-    expect(await projectCommand("add", "update@latest")).toBe(0);
-    await owner.request("skills/update", "PUT", {
-      description: "Guide",
-      instructions: "Third",
-    });
-    expect(await projectCommand("outdated")).toBe(3);
-    const editedUpdate = join(checkout, "copies", "update", "SKILL.md");
-    await fs.writeFile(editedUpdate, "local edit");
-    expect(await projectCommand("update")).toBe(1);
-    expect(await fs.readFile(editedUpdate, "utf8")).toBe("local edit");
-    expect(await projectCommand("update", "--force")).toBe(0);
-    const updated = JSON.parse(await fs.readFile(lockPath, "utf8"));
-    expect(updated.skills.both.version).toBe("0.1.0");
-    expect(updated.skills.update.version).toBe("0.1.2");
-    expect(await projectCommand("remove", "both")).toBe(0);
-    await owner.request("stacks", "POST", {
-      name: "kit",
-      description: "Guides",
-    });
-    await owner.request("stacks/kit", "PUT", { skills: ["same", "both"] });
-    expect(await projectCommand("add", "--stack", "kit")).toBe(0);
-    expect(
-      JSON.parse(await fs.readFile(manifestPath, "utf8")).skills.both,
-    ).toBe("latest");
-    const homeCopy = join(home, "other", "SKILL.md");
-    await fs.mkdir(dirname(homeCopy));
-    await fs.writeFile(homeCopy, "Home copy");
-    const content = await fs.readFile(homeCopy, "utf8");
-    await fs.rm(join(checkout, "copies", "same"), { recursive: true });
-    await fs.symlink(
-      dirname(homeCopy),
-      join(checkout, "copies", "same"),
-      "dir",
-    );
-    expect(await projectCommand("remove", "same", "--force")).toBe(1);
-    expect(await fs.readFile(homeCopy, "utf8")).toBe(content);
-  } finally {
-    await fs.rm(home, { force: true, recursive: true });
-  }
-});
+      expect(
+        (
+          await owner.request("skills/keep/files", "PUT", {
+            files: [
+              {
+                path: "SKILL.md",
+                content: "---\nname: keep\ndescription: Guide\n---\nFirst",
+              },
+            ],
+            attachments: [
+              { path: "icon.bin", hash: digest, size: bytes.length },
+            ],
+            message: "Add icon",
+          })
+        ).status,
+      ).toBe(200);
+      for (const name of ["same", "both", "update"])
+        await owner.request("skills", "POST", {
+          name,
+          description: "Guide",
+          instructions: "First",
+        });
+      const names = ["keep", "same", "both", "update"];
+      await owner.request("stacks", "POST", {
+        name: "kit",
+        description: "Guides",
+      });
+      await owner.request("stacks/kit", "PUT", { skills: names });
+      if (scope === "workspace") {
+        for (const path of [...names.map((n) => "skills/" + n), "stacks/kit"])
+          await owner.request(path + "/access", "PUT", {
+            grants: [{ kind: "workspace", level: "use" }],
+          });
+      }
+      const issued =
+        scope === "oauth"
+          ? null
+          : await (
+              await owner.request("access-tokens", "POST", {
+                name: "Fixture",
+                stack: scope === "stack" ? "kit" : null,
+              })
+            ).json();
+      const access =
+        scope === "oauth"
+          ? (await connection(send, owner.cookie, "Nimbase CLI")).token
+          : issued.value;
+      const checkout = join(home, "checkout");
+      await fs.mkdir(checkout);
+      const requests: string[] = [];
+      const projectCommand = (...args: string[]) => {
+        output.length = 0;
+        return run([...args, "--json"], {
+          cwd: () => checkout,
+          home,
+          env: {
+            NIMBASE_TOKEN: access,
+            NIMBASE_URL: "http://localhost:5173",
+            NIMBASE_HOME: join(home, "unused"),
+          },
+          fetch: async (input, init) => {
+            requests.push(String(input));
+            return send(input, init);
+          },
+          write: (s) => output.push(s),
+          error: (s) => output.push(s),
+        });
+      };
+      expect(
+        await projectCommand("add", "same", "keep@0.1.0", "--target", "copies"),
+        output.join(" "),
+      ).toBe(0);
+      expect(JSON.parse(output[0]).ok).toBe(true);
+      const lockPath = join(checkout, "nimbase.lock"),
+        manifestPath = join(checkout, "nimbase.json");
+      const locked = await fs.readFile(lockPath, "utf8"),
+        manifestText = await fs.readFile(manifestPath, "utf8");
+      expect(manifestText).toBe(
+        JSON.stringify(
+          {
+            targets: [".claude/skills", "copies"],
+            skills: { keep: "0.1.0", same: "latest" },
+          },
+          null,
+          2,
+        ) + "\n",
+      );
+      const lockedData = JSON.parse(locked);
+      expect(locked).toBe(JSON.stringify(lockedData, null, 2) + "\n");
+      expect(Object.keys(lockedData.skills)).toEqual(["keep", "same"]);
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({ ...JSON.parse(manifestText), unexpected: 1 }),
+      );
+      expect(await projectCommand("install")).toBe(1);
+      expect(JSON.parse(output[0]).error.message).toContain("unexpected");
+      await fs.writeFile(manifestPath, manifestText);
+      expect(lockedData.skills.keep.hash).toMatch(/^sha256-[a-f0-9]{64}$/);
+      requests.length = 0;
+      expect(await projectCommand("install", "--frozen")).toBe(0);
+      expect(requests).toEqual(["http://localhost:5173/api/skills?locked=1"]);
+      await fs.rm(join(checkout, "copies"), { recursive: true });
+      expect(await projectCommand("install", "--frozen")).toBe(0);
+      const edited = join(checkout, "copies", "same", "extra");
+      await fs.writeFile(edited, "edited");
+      expect(await projectCommand("install", "--frozen")).toBe(3);
+      expect(await projectCommand("remove", "same")).toBe(1);
+      expect(await fs.readFile(edited, "utf8")).toBe("edited");
+      expect(await projectCommand("install", "--force")).toBe(0);
+      await fs.unlink(lockPath);
+      expect(await projectCommand("install", "--frozen")).toBe(3);
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({
+          ...lockedData,
+          skills: { keep: lockedData.skills.keep },
+        }),
+      );
+      expect(await projectCommand("install", "--frozen")).toBe(3);
+      await fs.writeFile(
+        lockPath,
+        locked.replace(lockedData.skills.keep.hash, "sha256-" + "0".repeat(64)),
+      );
+      await fs.rm(join(checkout, "copies", "keep"), { recursive: true });
+      expect(await projectCommand("install", "--force")).toBe(1);
+      expect(JSON.parse(output[0]).error.message).toContain("hash mismatch");
+      await fs.writeFile(lockPath, locked);
+      expect(await projectCommand("add", "../escape")).toBe(1);
+      expect(await projectCommand("add", "same", "--target", "../escape")).toBe(
+        1,
+      );
+      await fs.symlink(
+        join(checkout, "copies"),
+        join(checkout, "linked"),
+        "dir",
+      );
+      expect(await projectCommand("add", "same", "--target", "linked")).toBe(1);
+      expect(await fs.stat(join(home, "unused")).catch(() => null)).toBeNull();
+      await owner.request("skills/keep/state", "PUT", { state: "archived" });
+      await owner.request("skills/same/state", "PUT", {
+        state: "deprecated",
+        reason: "Replaced",
+        replacement: "update",
+      });
+      await update("both");
+      await update("update");
+      await fs.writeFile(
+        manifestPath,
+        manifestText.replace('"keep": "0.1.0"', '"keep": "latest"'),
+      );
+      expect(await projectCommand("update", "keep")).toBe(1);
+      expect(output[0]).toContain("archived");
+      await fs.writeFile(manifestPath, manifestText);
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({
+          ...lockedData,
+          skills: {
+            ...lockedData.skills,
+            same: { ...lockedData.skills.same, version: "9.9.9" },
+          },
+        }),
+      );
+      expect(await projectCommand("install", "--frozen")).toBe(0);
+      await fs.writeFile(lockPath, locked);
+      expect(await projectCommand("add", "keep")).toBe(1);
+      expect(await projectCommand("install", "--frozen")).toBe(0);
+      expect(output[0]).toContain("archived");
+      await fs.rm(join(checkout, "copies", "keep"), {
+        recursive: true,
+        force: true,
+      });
+      expect(await projectCommand("install", "--frozen")).toBe(0);
+      expect(
+        await fs.readFile(join(checkout, "copies", "keep", "icon.bin")),
+      ).toEqual(Buffer.from(bytes));
+      expect(output[0]).toContain("Use update instead");
+      expect(await projectCommand("add", "missing")).toBe(1);
+      expect(await projectCommand("add", "same@9.9.9")).toBe(1);
+      expect(JSON.parse(output[0]).error.message).toContain("same@9.9.9");
+      expect(await projectCommand("add", "update@0.1.0", "both@0.1.0")).toBe(0);
+      expect(await projectCommand("outdated")).toBe(0);
+      expect(output[0]).toContain("both");
+      expect(await projectCommand("add", "update@latest")).toBe(0);
+      await owner.request("skills/update", "PUT", {
+        description: "Guide",
+        instructions: "Third",
+      });
+      expect(await projectCommand("outdated")).toBe(3);
+      const editedUpdate = join(checkout, "copies", "update", "SKILL.md");
+      await fs.writeFile(editedUpdate, "local edit");
+      expect(await projectCommand("update")).toBe(1);
+      expect(await fs.readFile(editedUpdate, "utf8")).toBe("local edit");
+      expect(await projectCommand("update", "--force")).toBe(0);
+      const updated = JSON.parse(await fs.readFile(lockPath, "utf8"));
+      expect(updated.skills.both.version).toBe("0.1.0");
+      expect(updated.skills.update.version).toBe("0.1.2");
+      expect(await projectCommand("remove", "both")).toBe(0);
+      await owner.request("stacks/kit", "PUT", { skills: ["same", "both"] });
+      expect(await projectCommand("add", "--stack", "kit")).toBe(0);
+      expect(
+        JSON.parse(await fs.readFile(manifestPath, "utf8")).skills.both,
+      ).toBe("latest");
+      const homeCopy = join(home, "other", "SKILL.md");
+      await fs.mkdir(dirname(homeCopy));
+      await fs.writeFile(homeCopy, "Home copy");
+      const content = await fs.readFile(homeCopy, "utf8");
+      await fs.rm(join(checkout, "copies", "same"), { recursive: true });
+      await fs.symlink(
+        dirname(homeCopy),
+        join(checkout, "copies", "same"),
+        "dir",
+      );
+      expect(await projectCommand("remove", "same", "--force")).toBe(1);
+      expect(await fs.readFile(homeCopy, "utf8")).toBe(content);
+      if (issued) {
+        await owner.request("access-tokens/" + issued.id, "DELETE");
+        expect(await projectCommand("outdated")).toBe(1);
+        expect(JSON.parse(output[0]).error).toMatchObject({
+          code: "auth",
+          message: "NIMBASE_TOKEN was rejected.",
+        });
+      }
+    } finally {
+      await fs.rm(home, { force: true, recursive: true });
+    }
+  },
+);
 
 test("rolls back a project when its lock rename fails", async () => {
   const home = await fs.mkdtemp(join(tmpdir(), "project-repair-"));

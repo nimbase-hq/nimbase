@@ -131,6 +131,7 @@ function serve(
   unsent: string[] = [],
 ) {
   const fetch = vi.fn(async (path: string, options: RequestInit) => {
+    if (path === "/api/access-tokens") return Response.json([]);
     if (path === "/api/blobs/limits") return Response.json(fileLimits);
     if (path === "/api/blobs/prepare")
       return Response.json(
@@ -743,6 +744,7 @@ test("member settings preserve a failed draft and update the account name on blu
   const user = await open("/settings");
   const name = await screen.findByRole("textbox", { name: "Name" });
   expect(screen.queryByRole("heading", { name: "Workspace" })).toBeNull();
+  expect(screen.queryByText("Access tokens")).toBeNull();
   await user.clear(name);
   await user.type(name, "Jun Vale");
   fetch.mockResolvedValueOnce(
@@ -1242,3 +1244,81 @@ test.each([409, 500, 200])(
     } else expect(screen.queryByRole("dialog")).toBeNull();
   },
 );
+
+test("creates, copies once and revokes an automation token in Settings", async () => {
+  const fetch = serve(session);
+  const user = await open("/settings");
+  await screen.findByText(
+    "No tokens yet. A token lets a CI job install skills without signing in.",
+  );
+  await user.click(screen.getByText("New token"));
+  const dialog = within(screen.getByRole("dialog"));
+  fetch.mockResolvedValueOnce(Response.json([{ name: "leaf-kit" }]));
+  await user.click(dialog.getByRole("radio", { name: "One stack" }));
+  await dialog.findByText("leaf-kit");
+  expect(dialog.getByText("In 90 days")).toBeTruthy();
+  await user.type(
+    dialog.getByRole("textbox", { name: "Name" }),
+    "Nightly docs build",
+  );
+  const row = {
+    id: "fixture",
+    name: "Nightly docs build",
+    prefix: "OBVIOU",
+    stack: "leaf-kit",
+    creator: "Fern",
+    created: new Date().toISOString(),
+    lastUsed: null,
+    expires: null,
+  };
+  const value = "nb_live_OBVIOUSLY_FAKE_UI_FIXTURE";
+  fetch
+    .mockResolvedValueOnce(Response.json({ ...row, value }))
+    .mockResolvedValueOnce(Response.json([row]));
+  await user.click(dialog.getByText("Create token"));
+  await screen.findByText("Copy your token");
+  await user.click(screen.getByText("Copy"));
+  expect(await navigator.clipboard.readText()).toBe(value);
+  await user.click(screen.getByText("Done"));
+  expect(screen.queryByText(value)).toBeNull();
+  await screen.findByText("Never used");
+  await user.click(screen.getByText("Revoke"));
+  await screen.findByText("Revoke Nightly docs build?");
+  fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await user.click(screen.getByText("Revoke token"));
+  await screen.findByText(
+    "No tokens yet. A token lets a CI job install skills without signing in.",
+  );
+});
+
+test("token rows show upcoming expiry, expired access and recent use", async () => {
+  const fetch = serve(session);
+  const base = fetch.getMockImplementation()!;
+  const now = Date.now();
+  fetch.mockImplementation(async (path, options) =>
+    path === "/api/access-tokens"
+      ? Response.json(
+          [3, -1].map((days, i) => ({
+            id: String(i),
+            name: "Fixture job",
+            prefix: i ? "FAKE02" : "FAKE01",
+            creator: "Elm",
+            stack: null,
+            created: new Date(now).toISOString(),
+            expires: new Date(now + days * 86400000).toISOString(),
+            lastUsed: new Date(now - (i ? 25 : 2) * 3600000).toISOString(),
+          })),
+        )
+      : base(path, options),
+  );
+  await open("/settings");
+  await screen.findByText("In 3 days");
+  expect(screen.getByText("2h ago")).toBeTruthy();
+  const expired = within(screen.getByText("Expired").closest("tr")!);
+  for (const prefix of ["FAKE01", "FAKE02"])
+    expect(
+      screen.getByRole("cell", { name: `Fixture job nb_live_${prefix}…` }),
+    ).toBeTruthy();
+  expect(expired.getByText("Yesterday")).toBeTruthy();
+  expect(expired.getByRole("button", { name: "Revoke" })).toBeTruthy();
+});

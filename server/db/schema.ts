@@ -727,3 +727,21 @@ export const pendingUpload = pgTable(
     index().on(t.createdAt),
   ],
 );
+export const automationToken = pgTable("automation_token", {
+  id: id(),
+  workspaceId: workspaceRef(),
+  name: text().notNull(),
+  digest: text().notNull().unique(),
+  prefix: text().notNull(),
+  creatorName: text("creator_name").notNull(),
+  creatorId: text("creator_id").references(() => user.id, {
+    onDelete: "set null",
+  }),
+  stackId: text("stack_id").references(() => stack.id, {
+    onDelete: "set null",
+  }),
+  stackName: text("stack_name"),
+  createdAt: created(),
+  expiresAt: time("expires_at"),
+  lastUsedAt: time("last_used_at"),
+});

@@ -1,3 +1,10 @@
+import {
+  automationReads,
+  listTokens,
+  createToken,
+  revokeToken,
+  tokenInput,
+} from "./access-tokens.js";
 import { refreshRepoEdits } from "./repo-edits.js";
 import {
   marketplaceState,
@@ -216,6 +223,7 @@ export function createApp(
     });
   const smallBody = limitBody(64 * 1024);
   const largeBody = limitBody(4 * 1024 * 1024);
+  app.use("*", automationReads(db));
   app.post("/api/stripe/webhook", smallBody, async (c) => {
     await billingWebhook(
       db,
@@ -810,6 +818,23 @@ export function createApp(
     if (!uid) return c.json({ message: "Sign in first." }, 401);
     c.set("userId", uid);
     await next();
+  });
+  app.get("/api/access-tokens", async (c) =>
+    c.json(await db.transaction((tx) => listTokens(tx, c.get("userId")))),
+  );
+  app.post("/api/access-tokens", async (c) => {
+    const input = await body(c, tokenInput);
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      await db.transaction((tx) => createToken(tx, c.get("userId"), input)),
+      201,
+    );
+  });
+  app.delete("/api/access-tokens/:id", async (c) => {
+    await db.transaction((tx) =>
+      revokeToken(tx, c.get("userId"), c.req.param("id")),
+    );
+    return c.body(null, 204);
   });
   app.get("/api/billing", async (c) =>
     c.json(

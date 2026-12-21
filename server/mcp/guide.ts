@@ -230,7 +230,7 @@ Look for skills nobody used in the window, skills with nearly the same descripti
 Propose before you change anything: list what you would merge, rewrite or delete, and why. To merge two skills, save the better one with what is worth keeping from the other, then delete the other once the person agrees. delete cannot be undone, so delete only what the person confirmed by name.`,
   "local-files": `# Skills as local files
 
-For project pins, run nimbase add name@0.3.1 or nimbase add --stack stack-name. Commit nimbase.json and nimbase.lock. Run nimbase install --frozen on a signed-in laptop to install the locked versions. Use nimbase outdated, nimbase update and nimbase remove to maintain project copies.
+For project pins, run nimbase add name@0.3.1 or nimbase add --stack stack-name. Commit nimbase.json and nimbase.lock. Run nimbase install --frozen on a signed-in laptop to install the locked versions. For CI, create a read-only access token in Settings, set NIMBASE_TOKEN to its value and run nimbase install --frozen. Use nimbase outdated, nimbase update and nimbase remove to maintain project copies.
 
 Coding agents that read skills from disk can keep the team's skills as files with the nimbase CLI.
 

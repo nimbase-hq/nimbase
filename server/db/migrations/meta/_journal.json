@@ -204,6 +204,13 @@
       "when": 1797843237973,
       "tag": "0028_plugin_trust",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797856072053,
+      "tag": "0029_access_tokens",
+      "breakpoints": true
     }
   ]
 }
