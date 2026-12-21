@@ -1,5 +1,6 @@
 import {
   credentialFile,
+  marketplaceFile,
   storedPluginFiles,
   pluginBytes,
 } from "./plugin-files.js";
@@ -7,7 +8,7 @@ import { refreshMarketplace } from "./marketplace.js";
 import { planItem } from "../shared/sync/plan.js";
 import { memberContext } from "./people.js";
 import { z } from "zod";
-import { and, eq, desc, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, desc, inArray, isNull } from "drizzle-orm";
 import {
   fileKey,
   sameCopy,
@@ -90,6 +91,19 @@ export function skillPrefix(
     : member.name;
   return [repo.folder, folder].filter(Boolean).join("/") + "/";
 }
+function reservedRootFile(
+  repo: Repo,
+  member: { folder?: string | null },
+  path: string,
+) {
+  return (
+    repo.marketplaceId &&
+    member.folder === "" &&
+    (marketplaceFile.test(path) ||
+      path === "plugin.json" ||
+      path === ".claude-plugin/plugin.json")
+  );
+}
 async function copy(
   db: Db,
   client: Client,
@@ -108,8 +122,6 @@ async function copy(
     for (const f of inputs?.pluginFiles ??
       (await storedPluginFiles(db, repo.stackId)))
       excluded.add(prefix + f.path);
-    for (const path of ["plugin.json", ".claude-plugin/plugin.json"])
-      excluded.add(prefix + path);
   }
   const nested =
     repo.marketplaceId && member.folder === ""
@@ -121,6 +133,7 @@ async function copy(
     (e) =>
       e.type === "blob" &&
       e.path.startsWith(prefix) &&
+      !reservedRootFile(repo, member, e.path.slice(prefix.length)) &&
       !excluded.has(e.path) &&
       !nested.some((p) => e.path.startsWith(p)),
   );
@@ -408,7 +421,8 @@ export async function planStack(
     const ours = await copy(db, client, repo, scan, m, skipped, inputs);
     const permitted = (file: RepoFile) => {
       if (!repo.marketplaceId) return true;
-      if (credentialFile(file.path)) return false;
+      if (reservedRootFile(repo, m, file.path) || credentialFile(file.path))
+        return false;
       if (
         ("size" in file ? file.size : Buffer.byteLength(file.content)) <=
         100 * 1024 * 1024
@@ -597,7 +611,9 @@ async function describe(
       if (live && row && !row.resetting) {
         const files = await copy(db, live.client, repo, live.scan, m);
         const ours = displayFiles(files);
-        const shared = await versionCopy(db, m.skillId, row.base);
+        const shared = (await versionCopy(db, m.skillId, row.base)).filter(
+          (f) => !reservedRootFile(repo, m, f.path),
+        );
         const base = displayFiles(shared);
         edited = ours.length > 0 && !sameCopy(files, shared);
         if (edited || row.conflict) {
@@ -714,8 +730,11 @@ export async function promote(
     let target: RepoFile[] = files;
     let edited = false;
     if (row && row.base < m.latest) {
-      const base = await versionCopy(tx, m.skillId, row.base);
-      const latest = await versionCopy(tx, m.skillId, m.latest);
+      const visible = (f: RepoFile) => !reservedRootFile(repo, m, f.path);
+      const base = (await versionCopy(tx, m.skillId, row.base)).filter(visible);
+      const latest = (await versionCopy(tx, m.skillId, m.latest)).filter(
+        visible,
+      );
       const merged = mergeCopy(base, latest, files, {
         remote: repo.fullName,
         nimbase: name,
@@ -733,7 +752,9 @@ export async function promote(
         await versionCopy(tx, m.skillId, m.latest)
       ).filter(
         (f) =>
-          credentialFile(f.path) || ("size" in f && f.size > 100 * 1024 * 1024),
+          reservedRootFile(repo, m, f.path) ||
+          credentialFile(f.path) ||
+          ("size" in f && f.size > 100 * 1024 * 1024),
       );
       const paths = new Set(protectedFiles.map((f) => f.path));
       target = [...target.filter((f) => !paths.has(f.path)), ...protectedFiles];
@@ -785,12 +806,21 @@ export async function targetRepo(
     .where(
       and(
         eq(stackRepo.stackId, stackId),
-        byName
-          ? market
-            ? isNotNull(stackRepo.marketplaceId)
-            : isNull(stackRepo.marketplaceId)
-          : undefined,
-        eq(byName ? stackRepo.fullName : stackRepo.id, id),
+        byName && !market ? isNull(stackRepo.marketplaceId) : undefined,
+        byName && market
+          ? inArray(
+              stackRepo.marketplaceId,
+              db
+                .select({ id: marketplace.workspaceId })
+                .from(marketplace)
+                .where(
+                  and(
+                    eq(marketplace.fullName, id),
+                    eq(marketplace.enabled, true),
+                  ),
+                ),
+            )
+          : eq(byName ? stackRepo.fullName : stackRepo.id, id),
       ),
     );
   if (!repo) throw new SkillError(404, "Repo not found.");

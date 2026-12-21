@@ -7,6 +7,7 @@ import {
 import { zipArchive } from "./public-import.js";
 import {
   pluginBundle,
+  marketplaceFile,
   storedPluginFiles,
   storedPluginSummary,
 } from "./plugin-files.js";
@@ -1966,7 +1967,9 @@ export function createApp(
           name: input.name,
           description: source.description,
         });
-        const carried = await storedPluginFiles(tx, source.id);
+        const carried = (await storedPluginFiles(tx, source.id)).filter(
+          (f) => !marketplaceFile.test(f.path),
+        );
         if (carried.length)
           await tx.insert(stackPluginFile).values(
             carried.map((f) => ({

@@ -20,6 +20,7 @@ import {
 import { replacePluginFiles } from "../server/plugin-files.js";
 import { env } from "../server/env.js";
 import type { TreeChange } from "../server/github.js";
+import { gzipTar } from "./tar.js";
 import { catalogs } from "../server/marketplace-catalog.js";
 
 test("publishes workspace stacks together and reconciles marketplace edits", async () => {
@@ -66,6 +67,16 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
   const fetcher: typeof fetch = async (input, init) => {
     const path = new URL(String(input)).pathname,
       body = JSON.parse(String(init?.body ?? "{}"));
+    if (String(input).startsWith("https://codeload.github.com/"))
+      return new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+          ...Object.entries(main).map(([p, content]): [string, string] => [
+            "root/" + p,
+            content,
+          ]),
+        ]),
+      );
     if (path === "/graphql") {
       const [ref] = body.variables.input.refUpdates;
       expect(ref.name).toBe("refs/heads/nimbase/marketplace");
@@ -80,7 +91,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     if (path.endsWith("access_tokens")) return Response.json({ token: "ok" });
     if (path === "/installation/repositories")
       return Response.json({ repositories: repos, total_count: 2 });
-    const route = path.replace(/^\/repos\/vale\/(archive|library)/, "");
+    const route = path.replace(/^\/repos\/vale\/(archive|library)/i, "");
     if (!route) return Response.json(repos[0]);
     if (route === "/commits")
       return Response.json([
@@ -102,12 +113,17 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       return Response.json({
         sha: "tree",
         truncated,
-        tree: Object.keys(main).map((path) => ({
-          path,
-          sha: Buffer.from(path).toString("hex"),
-          mode: path.endsWith("/link") ? "120000" : "100644",
-          type: "blob",
-        })),
+        tree: [
+          ...Object.keys(main)
+            .filter((p) => p.endsWith("/SKILL.md"))
+            .map((p) => ({ path: p.slice(0, -9), sha: p, type: "tree" })),
+          ...Object.keys(main).map((path) => ({
+            path,
+            sha: Buffer.from(path).toString("hex"),
+            mode: path.endsWith("/link") ? "120000" : "100644",
+            type: "blob",
+          })),
+        ],
       });
     }
     if (route.startsWith("/git/blobs/"))
@@ -231,6 +247,19 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       .update(stackSkill)
       .set({ folder: "extras/notes" })
       .where(eq(stackSkill.stackId, imported.id));
+    const entry = await request("skills/entry");
+    await request("skills/entry/files", "PUT", {
+      files: [
+        ...entry.files,
+        ...[
+          "plugin.json",
+          "marketplace.json",
+          ".claude-plugin/marketplace.json",
+          ".agents/plugins/example.json",
+        ].map((path) => ({ path, content: "{}" })),
+      ],
+      message: "Add metadata",
+    });
     const [root] = await db.client
       .select()
       .from(skill)
@@ -266,8 +295,26 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       },
       {
         path: "plugin.json",
-        bytes: Buffer.from('{"name":"imported","version":"1"}'),
+        bytes: Buffer.from('{"name":"upstream","version":"1"}'),
       },
+    ]);
+    const [kit] = await db.client
+      .select()
+      .from(stack)
+      .where(eq(stack.name, "kit"));
+    const legacyCatalog = JSON.stringify({
+      plugins: [{ name: "old-kit", source: "./" }],
+    });
+    await replacePluginFiles(db.client, kit.id, [
+      {
+        path: ".claude-plugin/marketplace.json",
+        bytes: Buffer.from(legacyCatalog),
+      },
+      {
+        path: ".cursor-plugin/plugin.json",
+        bytes: Buffer.from('{"name":"old-kit","description":"Kept"}'),
+      },
+      { path: "hooks/start", bytes: Buffer.from("run") },
     ]);
     const call = await connector(owner.cookie, server);
     const setup = await call("add_stack_to_repos", {
@@ -282,7 +329,16 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       }),
     );
     expect(proposal["plugins/imported/hooks/start"]).toBe("run");
+    expect(
+      proposal["plugins/kit/.claude-plugin/marketplace.json"],
+    ).toBeUndefined();
+    expect(
+      JSON.parse(proposal["plugins/kit/.cursor-plugin/plugin.json"]),
+    ).toEqual({ name: "kit", description: "Kept" });
     const state = await request("marketplace");
+    expect(JSON.parse(proposal["plugins/imported/plugin.json"])).toEqual({
+      name: "imported",
+    });
     expect(state.connections).toHaveLength(6);
     for (const connection of state.connections)
       expect(setup).toContain(connection.instruction);
@@ -386,6 +442,42 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     await db.client
       .update(marketplace)
       .set({ pluginModes: { base: {}, pending: {} } });
+    const nested = "plugins/kit/.claude-plugin/marketplace.json";
+    main[nested] = legacyCatalog;
+    main["plugins/kit/plugin.json"] = JSON.stringify({ name: "old-kit" });
+    const reader = await person("Lark", "lark@field.example");
+    await reader.request("workspaces", "POST", { name: "Field" });
+    const read = async (route: string, body: unknown) => {
+      const result = await server.request("/api/" + route, {
+        method: "POST",
+        headers: { cookie: reader.cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const value = await result.text();
+      expect(result.ok, value).toBe(true);
+      return JSON.parse(value);
+    };
+    const url = "https://github.com/vale/library/tree/main/plugins/kit";
+    expect(
+      (await read("imports/github/preview", { url })).skills,
+    ).toMatchObject([{ name: "guide" }]);
+    expect(
+      (await read("imports/github", { url, names: ["guide"] })).imported,
+    ).toEqual(["guide"]);
+    const beforeCleanup = opened;
+    await call("update_stack_repos", { marketplace: true });
+    expect(opened).toBe(beforeCleanup + 1);
+    expect(proposal[nested]).toBeUndefined();
+    expect(JSON.parse(proposal["plugins/kit/plugin.json"]).name).toBe("kit");
+    merge();
+    for (let refresh = 0; refresh < 2; refresh++) {
+      await call("update_stack_repos", { marketplace: true });
+      expect(opened).toBe(beforeCleanup + 1);
+      expect((await request("marketplace")).status).toBe("up to date");
+    }
+    expect(
+      (await read("imports/github/preview", { url })).skills,
+    ).toMatchObject([{ name: "guide" }]);
     main[path] = main[path].replace("First", "Repo edit");
     main["plugins/imported/extras/notes/link"] = "elsewhere";
     const payload = JSON.stringify({
@@ -421,10 +513,22 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       .select()
       .from(stackRepo)
       .where(eq(stackRepo.folder, "plugins/kit"));
-    await request(
-      "stacks/kit/repos/" + target.id + "/skills/guide/promote",
-      "POST",
+    await db.client
+      .update(stackRepo)
+      .set({ fullName: repos[0].full_name.toUpperCase() })
+      .where(eq(stackRepo.id, target.id));
+    expect(await call("list_stack_repos", { marketplace: true })).toContain(
+      "repo=" + repos[0].full_name,
     );
+    expect(
+      await call("resolve_repo_edit", {
+        stack: "kit",
+        marketplace: true,
+        repo: repos[0].full_name,
+        skill: "guide",
+        action: "use_everywhere",
+      }),
+    ).toContain("Call update_stack_repos");
     expect((await request("skills/guide")).files[0].content).toContain(
       "Repo edit",
     );
@@ -643,6 +747,23 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     await share("kit");
     expect(updates + opened).toBe(count);
     expect((await request("marketplace")).status).toBe("not set up");
+    await request("marketplace", "PUT", { fullName: repos[0].full_name });
+    merge();
+    await request("marketplace", "PUT", { fullName: null });
+    await request("skills/guide", "DELETE");
+    const choice = { installationId: "91", repoId: "1" };
+    const preview = await request("github/repos/preview", "POST", choice);
+    expect(
+      (
+        await request("github/repos", "POST", {
+          ...choice,
+          sha: preview.sha,
+          choices: [
+            { folder: "plugins/kit", name: "from-library", grants: [] },
+          ],
+        })
+      ).imported,
+    ).toEqual(["guide"]);
   } finally {
     Object.assign(env, settings);
   }

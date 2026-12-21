@@ -1,5 +1,6 @@
 import {
   replacePluginFiles,
+  marketplaceFile,
   selectPluginFiles,
   pluginBytes,
 } from "./plugin-files.js";
@@ -491,17 +492,14 @@ export async function syncRepo(
       if (config?.kind === "Plugin" || config?.kind === "Marketplace")
         for (const row of linked) {
           if (!expectedSha && repo.lastSha === head.sha) {
-            const [unknown] = await db
-              .select({ path: stackPluginFile.path })
+            const files = await db
+              .select({
+                path: stackPluginFile.path,
+                known: stackPluginFile.modeKnown,
+              })
               .from(stackPluginFile)
-              .where(
-                and(
-                  eq(stackPluginFile.stackId, row.id),
-                  eq(stackPluginFile.modeKnown, false),
-                ),
-              )
-              .limit(1);
-            if (!unknown) {
+              .where(eq(stackPluginFile.stackId, row.id));
+            if (files.every((f) => f.known && !marketplaceFile.test(f.path))) {
               skippedPluginRead = true;
               continue;
             }

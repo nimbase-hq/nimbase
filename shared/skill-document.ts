@@ -1,7 +1,7 @@
 import { Document, isMap, parseDocument } from "yaml";
 import { skillName, description as descriptionSchema } from "./skills.js";
 
-export const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)/m;
+export const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)(\r?\n)?/m;
 function frontMatter(raw: string) {
   if (new TextEncoder().encode(raw).length > 8192)
     throw new Error("Keep front matter within 8 KB.");
@@ -26,7 +26,7 @@ export function editDocument(
   const doc = match?.index === 0 ? frontMatter(match[1]) : new Document({});
   doc.set("name", name);
   doc.set("description", description);
-  return render(doc, body);
+  return render(doc, (match?.index === 0 ? (match[2] ?? "") : "\n") + body);
 }
 function shorten(value: string) {
   if (value.length <= 1024) return value;
@@ -81,7 +81,11 @@ export function importDocument(
     if (found) notes.push("Added a description");
     doc.set("description", description);
   }
-  if (notes.length) file.content = render(doc, body);
+  if (notes.length)
+    file.content = render(
+      doc,
+      (match?.index === 0 ? (match[2] ?? "") : "") + body,
+    );
   if (typeof description === "string" && description.length > 1024) {
     description = shorten(description);
     notes.push("Shortened the description");

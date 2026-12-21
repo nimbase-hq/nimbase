@@ -54,7 +54,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
           [
             "root/.claude-plugin/plugin.json",
             JSON.stringify({
-              name: "kit",
+              name: "upstream",
               skills: "./packs",
               mcpServers: {
                 local: { command: "sample", env: { TOKEN: "secret" } },
@@ -72,6 +72,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
               },
             }),
           ],
+          ["root/.codex-plugin/marketplace.json", '{"plugins":[]}'],
           ["root/.env", "secret"],
           ["root/deploy.pem", "credential"],
           [
@@ -177,6 +178,10 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
     )?.executable,
   ).toBe(true);
   const bundle = unzipSync(bytes);
+  expect(JSON.parse(strFromU8(bundle[".claude-plugin/plugin.json"])).name).toBe(
+    "kit",
+  );
+  expect(bundle[".codex-plugin/marketplace.json"]).toBeUndefined();
   expect(strFromU8(bundle["packs/leaf/SKILL.md"])).toContain("Edited leaves.");
   expect(strFromU8(bundle["bin/data"])).toBe("binary\0one");
   expect(
@@ -386,6 +391,10 @@ test("repository plugins carry declared runtime files and two levels of referenc
       extensions: { "dev.sample": {} },
       hooks: "custom/config",
     }),
+    "marketplace.json": JSON.stringify({ commands: "./extras" }),
+    ".agents/plugins/index": "",
+    ".cursor-plugin/marketplace.json": "{}",
+    "extras/command": "",
     "custom/config": JSON.stringify({
       command: 'sh "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh"',
       args: ["./keys/token.pem", "./../outside.sh"],
@@ -420,6 +429,7 @@ test("repository plugins carry declared runtime files and two levels of referenc
     return result.files.map((f) => f.path).sort();
   };
   const expected = [
+    "extras/command",
     "plugin.json",
     "custom/config",
     "scripts/run.sh",

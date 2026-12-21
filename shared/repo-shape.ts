@@ -251,7 +251,16 @@ export async function repoShape<T extends { path: string }>(
       ? join(marketFolder, base, path)
       : undefined;
   }
-  if (!manifest && !markets.length && folder) {
+  const ownEntries = markets.flatMap((market) =>
+    (market.plugins as Record<string, unknown>[]).map(
+      (item) => item && pluginRoot(market, item),
+    ),
+  );
+  if (
+    folder &&
+    ((!manifest && !markets.length) ||
+      (ownEntries.length > 0 && ownEntries.every((root) => root === folder)))
+  ) {
     const parts = folder.split("/");
     while (parts.length) {
       parts.pop();
@@ -264,7 +273,7 @@ export async function repoShape<T extends { path: string }>(
             typeof item.name === "string" &&
             pluginRoot(market, item, parent) === folder,
         );
-        if (item) return pluginShape(item);
+        if (item) return pluginShape(manifest ?? item);
       }
     }
   }

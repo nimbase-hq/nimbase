@@ -72,3 +72,82 @@ test("keeps the original file when only the registry description is shortened", 
   });
   expect(files[0].content).toBe(content);
 });
+
+test.each(["", "\n"])(
+  "preserves the imported front matter separator %j on edit",
+  async (separator) => {
+    const { editDocument, importDocument } =
+      await import("../shared/skill-document.js");
+    const original =
+      "---\nname: fern\ndescription: Notes\n---\n" + separator + "Body";
+    const file = { path: "SKILL.md", content: original };
+    importDocument([file]);
+    expect(file.content).toBe(original);
+    expect(editDocument(original, "leaf", "Updated", "Changed")).toBe(
+      "---\nname: leaf\ndescription: Updated\n---\n" + separator + "Changed",
+    );
+    expect(editDocument("", "leaf", "Updated", "Changed")).toContain(
+      "---\n\nChanged",
+    );
+  },
+);
+
+test("keeps the CRLF separator after front matter on edit", async () => {
+  const { editDocument } = await import("../shared/skill-document.js");
+  expect(
+    editDocument(
+      "---\r\nname: fern\r\ndescription: Notes\r\n---\r\n\r\nBody",
+      "fern",
+      "Notes",
+      "Changed",
+    ),
+  ).toMatch(/---\r?\n\r\nChanged$/);
+});
+
+test.each(["children", "self and child", "self"])(
+  "classifies a listed folder with catalog entries for %s",
+  async (layout) => {
+    const { repoShape } = await import("../shared/repo-shape.js");
+    const folder = "vendor/team-a";
+    const sources =
+      layout === "children"
+        ? ["plugins/x", "plugins/y"]
+        : layout === "self"
+          ? ["."]
+          : [".", "plugins/y"];
+    const catalog = (sources: string[]) =>
+      JSON.stringify({
+        plugins: sources.map((source) => ({
+          name: source === "." ? "team-a" : source.split("/").at(-1),
+          source: "./" + source,
+        })),
+      });
+    const files = [
+      { path: "marketplace.json", content: catalog([folder]) },
+      { path: folder + "/marketplace.json", content: catalog(sources) },
+      ...(layout === "children"
+        ? []
+        : [{ path: folder + "/plugin.json", content: '{"name":"team-a"}' }]),
+      ...sources.map((source) => ({
+        path: [folder, source === "." ? "" : source, "skills/leaf/SKILL.md"]
+          .filter(Boolean)
+          .join("/"),
+        content: "Leaf",
+      })),
+    ];
+    const shape = await repoShape(
+      files,
+      folder,
+      (p) => p,
+      (f) => Buffer.from(f.content),
+    );
+    if (layout === "self") expect(shape.kind).toBe("Plugin");
+    else
+      expect(shape).toMatchObject({
+        kind: "Marketplace",
+        plugins: sources.map((source) => ({
+          name: source === "." ? "team-a" : source.split("/").at(-1),
+        })),
+      });
+  },
+);

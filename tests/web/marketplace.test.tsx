@@ -34,6 +34,7 @@ const empty: typeof chosen = {
   connections: [],
 };
 function open({
+  patch = "@@ -1 +1 @@\n-old\n+new",
   state = chosen,
   role = "admin",
   githubEnabled = true,
@@ -42,6 +43,7 @@ function open({
   published = false,
   path = "/integrations",
 }: {
+  patch?: string;
   state?: Partial<typeof chosen>;
   role?: string;
   githubEnabled?: boolean;
@@ -99,7 +101,7 @@ function open({
           latest: 2,
           base: 1,
           status: "edited",
-          patch: "@@ -1 +1 @@\n-old\n+new",
+          patch,
         },
       ],
     },
@@ -201,30 +203,38 @@ test("up to date with no shared stacks", async () => {
     ),
   ).toBeTruthy();
 });
-test("review opens the marketplace skill diff", async () => {
-  const user = userEvent.setup();
-  const writes = open({
-    state: {
-      ...chosen,
-      status: "needs review",
-      reviews: [
-        { stack: "eng-starter", repoId: "delivery", skill: "run-tests" },
-      ],
-    },
-  });
-  await screen.findByText("Needs a look");
-  await user.click(screen.getByText("Review"));
-  await screen.findByText("Edited here", { selector: "h2" });
-  expect(
-    screen.getByRole("button", { name: "eng-starter/run-tests" }),
-  ).toBeTruthy();
-  expect(screen.getByText("Plugin marketplace")).toBeTruthy();
-  await user.click(screen.getByText("Use shared version"));
-  await screen.findByText("Up to date");
-  expect(writes).toEqual([
-    "/api/stacks/eng-starter/repos/delivery/skills/run-tests/reset",
-  ]);
+test("returns to integrations for a published marketplace without reviews", async () => {
+  open({ path: "/integrations/marketplace" });
+  await screen.findByText("Connect apps");
 });
+test.each(["@@ -1 +1 @@\n-old\n+new", ""])(
+  "reviews a marketplace edit with SKILL.md patch %j",
+  async (patch) => {
+    const user = userEvent.setup();
+    const writes = open({
+      patch,
+      state: {
+        ...chosen,
+        status: "needs review",
+        reviews: [
+          { stack: "eng-starter", repoId: "delivery", skill: "run-tests" },
+        ],
+      },
+    });
+    await screen.findByText("Needs a look");
+    await user.click(screen.getByText("Review"));
+    await screen.findByText("Edited here", { selector: "h2" });
+    expect(
+      screen.getByRole("button", { name: "eng-starter/run-tests" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Plugin marketplace")).toBeTruthy();
+    await user.click(screen.getByText("Use shared version"));
+    await screen.findByText("Needs a look");
+    expect(writes).toEqual([
+      "/api/stacks/eng-starter/repos/delivery/skills/run-tests/reset",
+    ]);
+  },
+);
 test.each([
   { githubEnabled: false, marker: "Page not found" },
   { role: "member", marker: "Page not found" },

@@ -15,6 +15,9 @@ export function credentialFile(path: string) {
     )
   );
 }
+export const marketplaceFile =
+  /^(?:(?:\.(?:claude|codex|cursor)-plugin\/)?marketplace\.json$|\.agents\/plugins\/)/;
+const pluginManifest = /^(?:\.(?:claude|codex|cursor)-plugin\/)?plugin\.json$/;
 function category(path: string) {
   if (/(^|\/)(plugin|marketplace)\.json$/.test(path)) return 0;
   if (path === "hooks.json" || /(^|\/)hooks\//.test(path)) return 1;
@@ -27,7 +30,12 @@ function category(path: string) {
 
 export async function selectPluginFiles<
   T extends { path: string; size?: number },
->(entries: T[], root: string, read: (entries: T[]) => Promise<Buffer[]>) {
+>(
+  entries: T[],
+  root: string,
+  read: (entries: T[]) => Promise<Buffer[]>,
+  selectedPaths = new Set<string>(),
+) {
   const prefix = root ? root + "/" : "";
   const skills = entries
     .filter((e) => e.path.startsWith(prefix) && e.path.endsWith("/SKILL.md"))
@@ -218,6 +226,7 @@ export async function selectPluginFiles<
     (_, source) => rootReferences(source),
   );
   const included = (path: string) =>
+    selectedPaths.has(path) ||
     manifest(path) ||
     matches(path, roots) ||
     matches(path, referenced) ||
@@ -237,6 +246,7 @@ export async function selectPluginFiles<
     let total = 0;
     let omitted = 0;
     for (const file of candidates) {
+      if (marketplaceFile.test(file.path)) continue;
       if (!(nodeFiles.has(file.path) ? node : included(file.path))) {
         omitted++;
         continue;
@@ -255,7 +265,9 @@ export async function selectPluginFiles<
     }
     return { files, overflow, omitted };
   }
-  const node = candidates.some((f) => nodeScript(f) && included(f.path));
+  const node = candidates.some(
+    (f) => !marketplaceFile.test(f.path) && nodeScript(f) && included(f.path),
+  );
   let selection = limit(node);
   if (node && !selection.files.some(nodeScript)) selection = limit(false);
   if (selection.omitted)
@@ -361,6 +373,7 @@ export async function replacePluginFiles(
       [...missing, ...files].map((f) => ({ ...f, size: f.bytes.length })),
       "",
       async (entries) => entries.map((e) => e.bytes),
+      new Set(files.map((f) => f.path)),
     );
     files = selected.files.map((f) => f.entry);
     notes.push(...selected.skipped);
@@ -508,11 +521,30 @@ export async function pluginBundle(
   members: BundleMember[],
   prefix = "",
 ) {
-  const stored = await storedPluginFiles(db, stack.id);
+  const stored = (await storedPluginFiles(db, stack.id)).filter(
+    (f) => !marketplaceFile.test(f.path),
+  );
   const files = await resolveText(
     db,
     stored.filter((f) => !f.binary),
   );
+  for (const file of files) {
+    if (!pluginManifest.test(file.path)) continue;
+    let value: unknown;
+    try {
+      value = JSON.parse(file.content);
+    } catch {
+      continue;
+    }
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      (!("name" in value) || value.name !== stack.name)
+    )
+      file.content =
+        JSON.stringify({ ...value, name: stack.name }, null, 2) + "\n";
+  }
   const attachments = stored.filter((f) => f.binary);
   const paths = new Set(stored.map((f) => f.path));
   function add(path: string, value: unknown) {

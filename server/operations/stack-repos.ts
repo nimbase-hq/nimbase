@@ -156,7 +156,9 @@ export const repoOperations = [
                 .join(", ")
             : null,
           m.reviews.length
-            ? "Use resolve_repo_edit with marketplace to settle an edit."
+            ? "Call resolve_repo_edit with marketplace=true, repo=" +
+              m.fullName +
+              ", the listed stack and skill names, and action use_everywhere or use_shared."
             : m.prUrl
               ? "Review the pull request in GitHub."
               : "Use add_stack_to_repos with marketplace to choose a repo.",

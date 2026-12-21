@@ -356,14 +356,16 @@ function MarketplaceReviewLoader() {
       const state = await request(
         "marketplace",
         z.object({
-          stacks: z.array(z.object({ name: z.string(), id: z.string() })),
+          reviews: z.array(z.object({ stack: z.string(), repoId: z.string() })),
         }),
       );
       const rows = await Promise.all(
-        state.stacks.map(async (s) => ({
-          name: s.name,
+        Array.from(
+          new Map(state.reviews.map((r) => [r.repoId, r])).values(),
+        ).map(async (s) => ({
+          name: s.stack,
           detail: await request(
-            reposPath(s.name) + "/" + encodeURIComponent(s.id),
+            reposPath(s.stack) + "/" + encodeURIComponent(s.repoId),
             stackRepoDetail,
           ),
         })),
@@ -383,6 +385,7 @@ function MarketplaceReviewLoader() {
   const skills = entries.flatMap(({ name, detail }) =>
     detail.skills.map((s) => ({ ...s, name: name + "/" + s.name })),
   );
+  if (!skills.some(needsReview)) return <Navigate replace to="/integrations" />;
   return (
     <RepoScreen
       name="Integrations"
@@ -422,6 +425,9 @@ function RepoLoader({ path, name }: { path: string; name: string }) {
     detail.error && <p role="alert">{detail.error}</p>
   );
 }
+function needsReview(s: Detail["skills"][number]) {
+  return s.status === "edited" || s.status === "conflict";
+}
 function patchLines(patch: string) {
   const lines = patch.split(/\r?\n/);
   const start = lines.findIndex((line) => line.startsWith("@@"));
@@ -457,9 +463,11 @@ export function RepoScreen({
     action = useAction(),
     [confirm, setConfirm] = useState(false),
     [selected, select] = useState("");
+  const selectable = (s: Detail["skills"][number]) =>
+    !!s.patch || needsReview(s);
   const skill =
-    data.skills.find((s) => s.name === selected && s.patch) ??
-    data.skills.find((s) => s.patch);
+    data.skills.find((s) => s.name === selected && selectable(s)) ??
+    data.skills.find(selectable);
   const parent = marketplacePath
       ? "/integrations"
       : "/stacks/" + encodeURIComponent(name) + "?tab=repos",
@@ -537,17 +545,17 @@ export function RepoScreen({
                 {data.skills.map((s) => (
                   <Fragment key={s.name}>
                     <TableRow
-                      onClick={s.patch ? () => select(s.name) : undefined}
+                      onClick={selectable(s) ? () => select(s.name) : undefined}
                       className={
                         s.name === skill?.name
                           ? "bg-accent-tint cursor-pointer"
-                          : s.patch
+                          : selectable(s)
                             ? "hover:bg-sub cursor-pointer"
                             : ""
                       }
                     >
                       <TableCell className="font-mono">
-                        {s.patch ? (
+                        {selectable(s) ? (
                           <Button
                             variant="bare"
                             className="text-ink px-0"
@@ -589,17 +597,19 @@ export function RepoScreen({
               </tbody>
             </Table>
           </Card>
-          {skill?.patch && (
+          {skill && (
             <aside className="grid gap-3">
               <h2 className="text-label flex justify-between">
                 Edited here
                 <span className="text-ink-faint">Kept on every update</span>
               </h2>
-              <DiffBlock
-                file={skill.name}
-                count=""
-                lines={patchLines(skill.patch)}
-              />
+              {skill.patch && (
+                <DiffBlock
+                  file={skill.name}
+                  count=""
+                  lines={patchLines(skill.patch)}
+                />
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   disabled={action.busy}
