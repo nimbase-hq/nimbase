@@ -21,6 +21,7 @@ export const marketplaceState = z.object({
     "needs review",
     "up to date",
   ]),
+  refreshPending: z.boolean().optional(),
   prUrl: z.string().nullable(),
   stacks: z.array(z.object({ name: z.string(), id: z.string() })),
   reviews: z.array(
@@ -77,11 +78,15 @@ export function Marketplace({
               <GitHubMark />
               <span className="flex-1 font-mono">{data.fullName}</span>
               <span>
-                {data.status === "needs review"
-                  ? (data.error ?? "Needs a look")
-                  : data.status === "pull request open"
-                    ? "Update open"
-                    : "Up to date"}
+                {data.error
+                  ? data.error
+                  : data.refreshPending
+                    ? "Refresh pending"
+                    : data.status === "needs review"
+                      ? (data.error ?? "Needs a look")
+                      : data.status === "pull request open"
+                        ? "Update open"
+                        : "Up to date"}
               </span>
               {data.prUrl && (
                 <PullRequest

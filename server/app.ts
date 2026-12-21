@@ -2674,9 +2674,15 @@ export function createApp(
       await tx
         .update(skill)
         .set({
-          state: input.state,
-          reason: input.state === "deprecated" ? input.reason : null,
-          replacementId,
+          state:
+            input.state === "active" && p.state === "archived"
+              ? sql`case when ${skill.reason} is null then 'active' else 'deprecated' end`
+              : input.state,
+          ...(input.state === "deprecated"
+            ? { reason: input.reason, replacementId }
+            : input.state === "active" && p.state !== "archived"
+              ? { reason: null, replacementId: null }
+              : {}),
           stateChangedBy: a.userId,
           stateChangedAt: new Date(),
         })

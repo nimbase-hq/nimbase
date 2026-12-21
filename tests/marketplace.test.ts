@@ -65,7 +65,13 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     opened = 0,
     lastBody = "";
   let beforeTree: (() => Promise<void>) | undefined;
+  let offline = false,
+    offlineCalls = 0;
   const fetcher: typeof fetch = async (input, init) => {
+    if (offline) {
+      offlineCalls++;
+      throw Error("Offline");
+    }
     const path = new URL(String(input)).pathname,
       body = JSON.parse(String(init?.body ?? "{}"));
     if (String(input).startsWith("https://codeload.github.com/"))
@@ -153,6 +159,13 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       if (init?.method === "DELETE") deleted++;
       return Response.json({});
     }
+    if (route === "/compare/nimbase/marketplace...main")
+      return Response.json({
+        behind_by: merged && branchTip === "proposal" ? 0 : 1,
+        base_commit: { sha: branchTip },
+      });
+    if (route === "/pulls" && init?.method !== "POST")
+      return Response.json(merged ? [] : [{ number: opened }]);
     if (route === "/pulls") {
       expect(body.base).toBe("main");
       expect(body.head).toBe("nimbase/marketplace");
@@ -199,7 +212,15 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     await Promise.all(tasks);
     const value = await res.text();
     expect(res.ok, value).toBe(true);
-    return value ? JSON.parse(value) : null;
+    const result = value ? JSON.parse(value) : null;
+    if (path === "marketplace")
+      expect([
+        "not set up",
+        "needs review",
+        "pull request open",
+        "up to date",
+      ]).toContain(result.status);
+    return result;
   };
   const share = (name: string, on = true) =>
     request("stacks/" + name + "/access", "PUT", {
@@ -538,7 +559,12 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         })
       ).status,
     ).toBe(204);
-    expect((await request("marketplace")).status).toBe("needs review");
+    expect(await request("marketplace")).toMatchObject({
+      status: "up to date",
+      refreshPending: true,
+      reviews: [],
+      prUrl: null,
+    });
     expect(
       writes.some((change) => change.path === "plugins/imported/hooks/start"),
     ).toBe(false);
@@ -787,8 +813,27 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     expect(updates + opened).toBe(count);
     expect((await request("marketplace")).status).toBe("not set up");
     await request("marketplace", "PUT", { fullName: repos[0].full_name });
-    merge();
+    const beforeOff = { closed, deleted };
     await request("marketplace", "PUT", { fullName: null });
+    expect(closed).toBe(beforeOff.closed + 1);
+    expect(deleted).toBe(beforeOff.deleted + 1);
+    await request("marketplace", "PUT", { fullName: repos[0].full_name });
+    merge();
+    const beforeMerged = deleted;
+    await db.client.update(marketplace).set({ prNumber: null, prUrl: null });
+    await request("marketplace", "PUT", { fullName: null });
+    expect(deleted).toBe(beforeMerged + 1);
+    for (const branchHead of [null, "proposal"]) {
+      await db.client
+        .update(marketplace)
+        .set({ enabled: true, prNumber: null, branchHead });
+      offline = true;
+      expect(
+        (await request("marketplace", "PUT", { fullName: null })).status,
+      ).toBe("not set up");
+      offline = false;
+      expect(offlineCalls).toBe(branchHead ? 1 : 0);
+    }
     await request("skills/guide", "DELETE");
     const choice = { installationId: "91", repoId: "1" };
     const preview = await request("github/repos/preview", "POST", choice);

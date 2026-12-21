@@ -228,7 +228,7 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         );
       const rows = await tx
         .select({
-          runs: sql<string>`coalesce(${stack.acceptedSource}->>'description', '')`,
+          id: stack.id,
           held: stack.heldChanges,
           name: stack.name,
           description: stack.description,
@@ -246,15 +246,17 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         .leftJoin(user, eq(user.id, stack.createdBy))
         .where(p.scope)
         .orderBy(stack.name);
-      return rows.map(({ runs, held, ...row }) => ({
-        ...row,
-        ...(includeConnection
-          ? {
-              runs,
-              held: held ? heldNotice(JSON.parse(held).groups) : undefined,
-            }
-          : {}),
-      }));
+      return Promise.all(
+        rows.map(async ({ id, held, ...row }) => ({
+          ...row,
+          ...(includeConnection
+            ? {
+                runs: (await storedPluginSummary(tx, id)).running.description,
+                held: held ? heldNotice(JSON.parse(held).groups) : undefined,
+              }
+            : {}),
+        })),
+      );
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );

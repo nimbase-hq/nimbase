@@ -76,12 +76,16 @@ export async function marketplaceState(db: Db, workspaceId: string) {
     fullName: repo?.fullName ?? null,
     status: !repo
       ? "not set up"
-      : reviews.length || repo.lastError || repo.dirty
+      : reviews.length
         ? "needs review"
-        : repo.prNumber
+        : repo.prNumber && !repo.dirty && !repo.leaseUntil && !repo.lastError
           ? "pull request open"
           : "up to date",
-    prUrl: repo?.prUrl ?? null,
+    refreshPending: !!(repo?.dirty || repo?.leaseUntil),
+    prUrl:
+      repo?.lastError || repo?.dirty || repo?.leaseUntil
+        ? null
+        : (repo?.prUrl ?? null),
     connections: repo ? connections(repo.fullName) : [],
   };
 }
@@ -129,7 +133,12 @@ export async function chooseMarketplace(
           409,
           "Marketplace refresh in progress. Try again shortly.",
         );
-      if (!cleaned && prior?.prNumber && prior.repoId !== found?.repoId) {
+      if (
+        !cleaned &&
+        prior &&
+        (prior.prNumber || (prior.enabled && prior.branchHead && !found)) &&
+        prior.repoId !== found?.repoId
+      ) {
         await tx.update(marketplace).set({ leaseUntil: lease }).where(key);
         return prior;
       }
@@ -165,29 +174,41 @@ export async function chooseMarketplace(
       return null;
     });
   const old = await configure();
-  if (old?.prNumber) {
+  if (old) {
     try {
       const token = await client.token(old.installationId);
-      const pull = await client.pull(old.fullName, token, old.prNumber);
-      if (pull.state === "open")
-        await client.closePull(old.fullName, token, old.prNumber);
-      await client.deleteBranchAt(
-        old.fullName,
-        token,
-        "nimbase/marketplace",
-        old.branchHead,
-      );
+      if (!old.prNumber) {
+        const branch = "nimbase/marketplace";
+        await client.deleteBranchAt(
+          old.fullName,
+          token,
+          branch,
+          await client.mergedBranch(old.fullName, token, branch),
+        );
+      } else {
+        const pull = await client.pull(old.fullName, token, old.prNumber);
+        if (pull.state === "open")
+          await client.closePull(old.fullName, token, old.prNumber);
+        await client.deleteBranchAt(
+          old.fullName,
+          token,
+          "nimbase/marketplace",
+          old.branchHead,
+        );
+      }
     } catch {
-      await db
-        .update(marketplace)
-        .set({ leaseUntil: null, ...(!found && { enabled: false }) })
-        .where(and(key, eq(marketplace.leaseUntil, lease)));
-      throw new SkillError(
-        409,
-        "Could not clean up " +
-          old.fullName +
-          ". Check GitHub access and retry.",
-      );
+      if (old.prNumber) {
+        await db
+          .update(marketplace)
+          .set({ leaseUntil: null, ...(!found && { enabled: false }) })
+          .where(and(key, eq(marketplace.leaseUntil, lease)));
+        throw new SkillError(
+          409,
+          "Could not clean up " +
+            old.fullName +
+            ". Check GitHub access and retry.",
+        );
+      }
     }
     await configure(true);
   }
@@ -590,7 +611,8 @@ export async function refreshMarketplace(
           lastError: null,
           retryAfter: null,
           failures: 0,
-          branchHead,
+          branchHead:
+            branchHead ?? (!pr && !repo.prNumber ? repo.branchHead : null),
           prNumber: pr,
           prUrl: url,
           pluginModes: { base: pr ? baseModes : nextModes, pending: nextModes },

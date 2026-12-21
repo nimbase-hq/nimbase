@@ -233,6 +233,34 @@ export function github(fetcher: typeof fetch) {
       api("/repos/" + full + "/pulls/" + number, token, z.unknown(), "PATCH", {
         state: "closed",
       }),
+    async mergedBranch(full: string, token: string, branch: string) {
+      const base = "/repos/" + full;
+      const pulls = await api(
+        base +
+          "/pulls?" +
+          new URLSearchParams({
+            state: "open",
+            head: full.split("/")[0] + ":" + branch,
+          }),
+        token,
+        z.array(z.object({ number: z.number() })),
+      );
+      if (pulls.length) return null;
+      const info = await api(base, token, repo.pick({ default_branch: true }));
+      if (info.default_branch === branch) return null;
+      try {
+        const comparison = await api(
+          base + "/compare/" + branch + "..." + info.default_branch,
+          token,
+          z.object({ behind_by: z.number(), base_commit: sha }),
+        );
+        return comparison.behind_by === 0 ? comparison.base_commit.sha : null;
+      } catch (e) {
+        if (e instanceof Error && e.message === "GitHub request failed (404).")
+          return null;
+        throw e;
+      }
+    },
     async deleteBranchAt(
       full: string,
       token: string,

@@ -82,10 +82,7 @@ export function PluginFiles({
   return (
     <div className="text-label text-ink-faint mt-3 space-y-0.5">
       <p>
-        {runs
-          ? "Runs code on your computer: " + runs.replaceAll(", ", " · ")
-          : includesLine(summary)}
-        .{" "}
+        {runs ? "Runs code on your computer: " + runs : includesLine(summary)}.{" "}
         <Dialog>
           <DialogTrigger asChild>
             <Button

@@ -241,7 +241,7 @@ test("preview imports and follow their sources", async () => {
     "Ask the person",
   );
   expect(await importLink(plugin, { stack: "kit", dry_run: true })).toContain(
-    "Runs code: 1 hook,",
+    "Runs code: 1 hook. Comes with",
   );
   const importCode = (await importLink(plugin, { stack: "kit" })).slice(-16);
   const submit = (cookie: string, allow_code: boolean) =>
@@ -307,12 +307,27 @@ test("preview imports and follow their sources", async () => {
       names: ["notes", "old"],
     }),
   ).toContain("/stacks/kit");
+  const [legacy] = await db.client
+    .select()
+    .from(stack)
+    .where(eq(stack.name, "kit"));
+  await db.client
+    .update(stack)
+    .set({ acceptedSource: null })
+    .where(eq(stack.id, legacy.id));
+  expect(await call("list_stacks")).toContain(
+    "Runs code: 1 hook. Comes with 2 skills and 2 other files.",
+  );
+  await db.client
+    .update(stack)
+    .set({ acceptedSource: legacy.acceptedSource })
+    .where(eq(stack.id, legacy.id));
   const update = (args = {}) =>
     call("update_from_source", { kind: "stack", name: "kit", ...args });
   expect(await call("get_stack", { name: "kit" })).toContain(
-    "Runs code: 1 hook,",
+    "Runs code: 1 hook. Comes with",
   );
-  expect(await call("list_stacks")).toContain("Runs code: 1 hook,");
+  expect(await call("list_stacks")).toContain("Runs code: 1 hook. Comes with");
   expect(await update()).toBe("Already up to date.");
   await call("save_skill", {
     name: "notes",
@@ -330,6 +345,7 @@ test("preview imports and follow their sources", async () => {
   expect(await importLink(single)).toContain(
     "notes is archived. Restore it first.",
   );
+  expect(await call("list_stacks")).toContain("Comes with 1 skill and");
   const refusal = await update({ allow_code: importCode });
   expect(refusal).toContain("Ask the person");
   expect(refusal.slice(-16)).not.toBe(importCode);

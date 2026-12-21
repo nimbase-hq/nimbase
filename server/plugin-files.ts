@@ -188,11 +188,12 @@ export async function selectPluginFiles<
   const referenced = new Set<string>();
   let scannedReferences = new Set<string>();
   function reference(value: string) {
-    for (const path of paths(value).map(hostPath)) {
-      if (cache) scannedReferences.add(path);
-      if (available.has(path)) referenced.add(path.split("/")[0]);
-      else if (folders.has(path)) referenced.add(path);
-    }
+    for (const path of paths(value).map(hostPath)) recordReference(path);
+  }
+  function recordReference(path: string) {
+    if (cache) scannedReferences.add(path);
+    if (available.has(path)) referenced.add(path.split("/")[0]);
+    else if (folders.has(path)) referenced.add(path);
   }
   const { references, rootReferences } = referenceScanner(reference);
   async function scan(
@@ -217,7 +218,7 @@ export async function selectPluginFiles<
     const hash = cache?.hash(entries);
     const previous = cache?.previous?.[cache.scans.length];
     if (cache && previous && previous.hash === hash) {
-      for (const path of previous.references) reference(path);
+      for (const path of previous.references) recordReference(path);
       for (const path of previous.roots) roots.add(path);
       for (const path of previous.configs) configs.add(path);
       cache.scans.push(previous);
@@ -565,13 +566,13 @@ export function memberFiles(folder: string, files: PluginFile[]) {
   }));
 }
 
-export async function storedMemberFiles(db: Db, id: string) {
+export async function storedMemberFiles(db: Db, id: string, bodies = true) {
   const rows = await db
     .select({
       name: skill.name,
       folder: stackSkill.folder,
       path: skillVersionFile.path,
-      content: blob.content,
+      content: bodies ? blob.content : sql<string | null>`null`,
       hash: blob.hash,
       executable: skillVersionFile.executable,
       known: skillVersionFile.modeKnown,
@@ -587,21 +588,41 @@ export async function storedMemberFiles(db: Db, id: string) {
     )
     .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))
     .where(and(eq(stackSkill.stackId, id), ne(skill.state, "archived")));
-  return rows.flatMap((f) =>
+  const files = rows.flatMap((f) =>
     memberFiles(exportFolder(f), [
       {
         path: f.path,
-        content: f.content,
+        content: f.content ?? undefined,
         hash: f.hash,
         executable: f.known ? f.executable : undefined,
       },
     ]),
   );
+  if (!bodies) {
+    const manifests = files.filter((f) => isManifest(f.path));
+    if (manifests.length) {
+      const contents = new Map(
+        (
+          await db
+            .select({ hash: blob.hash, content: blob.content })
+            .from(blob)
+            .where(
+              inArray(
+                blob.hash,
+                manifests.map((f) => f.hash!),
+              ),
+            )
+        ).map((r) => [r.hash, r.content]),
+      );
+      for (const f of manifests) f.content = contents.get(f.hash!);
+    }
+  }
+  return files;
 }
 export async function storedPluginSummary(db: Db, id: string) {
   return pluginSummary([
     ...(await storedSummaryFiles(db, id)),
-    ...(await storedMemberFiles(db, id)),
+    ...(await storedMemberFiles(db, id, false)),
   ]);
 }
 
@@ -614,7 +635,7 @@ export async function storedRunningCode(
   return runningCode(
     [
       ...(await storedSummaryFiles(db, id)),
-      ...(await storedMemberFiles(db, id)),
+      ...(await storedMemberFiles(db, id, false)),
     ].map((f) => ({
       ...f,
       executable: f.executable ?? modes.get(f.path),
@@ -768,26 +789,23 @@ export function runningCode(files: PluginFile[]) {
   const summary = categories
     .filter((g) => g.files.size)
     .map((g) => ({ label: g.label, paths: [...g.files].sort() }));
+  let description = summary
+    .map(
+      (g) => g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s"),
+    )
+    .join(", ");
   if (summary.length && (other.length || skillPaths.length)) {
     const extras = [
       [skillFolders.size, "skill"],
       [other.length, "other file"],
     ] as const;
-    const label =
-      "and " +
-      extras
-        .filter(([n]) => n)
-        .map(([n, label]) => n + " " + label + (n === 1 ? "" : "s"))
-        .join(", ");
-    summary.push({ label, paths: [...skillPaths, ...other] });
+    const label = extras
+      .filter(([n]) => n)
+      .map(([n, label]) => n + " " + label + (n === 1 ? "" : "s"))
+      .join(" and ");
+    summary.push({ label: "and " + label, paths: [...skillPaths, ...other] });
+    description += ". Comes with " + label;
   }
-  const description = summary
-    .map((g) =>
-      g.label.startsWith("and ")
-        ? g.label
-        : g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s"),
-    )
-    .join(", ");
   const bundleHash = digest(Buffer.from(JSON.stringify(rows)));
   return {
     summary,

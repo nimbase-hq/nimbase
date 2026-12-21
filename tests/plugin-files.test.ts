@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { unzipSync, zipSync, strFromU8, type ZippableFile } from "fflate";
 import { eq } from "drizzle-orm";
-import { app, auth, db, person } from "./app.js";
+import { app, auth, connector, db, person } from "./app.js";
 import { gzipTar } from "./tar.js";
 import { readArchive } from "../web/lib/skill-archive.js";
 import { createApp } from "../server/app.js";
@@ -942,6 +942,14 @@ test.each([
       expect((await applied.json()).skipped).toContain(
         "tool: tool is archived. Restore it first.",
       );
+    if (layout === "variant") {
+      const call = await connector(owner.cookie, source);
+      const detail = (await call("get_stack", { name: "garden" }))
+        .split("\n")
+        .find((line) => line.startsWith("Runs code:"));
+      expect(detail).toBeTruthy();
+      expect(await call("list_stacks")).toContain(detail!);
+    }
     expect(await download()).not.toEqual(beforeUpdate);
     if (layout === "variant")
       expect(
@@ -1031,4 +1039,42 @@ test("instruction and asset paths import without code approval", async () => {
     description: "",
     fingerprint: null,
   });
+});
+
+test("replays validated command paths containing a colon", async () => {
+  const entries = [
+    {
+      path: "hooks/hooks.json",
+      content: JSON.stringify({ command: "./ab:c/run.sh" }),
+    },
+    { path: "ab:c/run.sh", content: "run" },
+  ];
+  const scans: import("../server/plugin-files.js").SelectionScan[] = [];
+  const select = (cached: boolean) =>
+    selectPluginFiles(
+      entries,
+      "",
+      async (batch) => batch.map((f) => Buffer.from(f.content)),
+      new Set(),
+      {
+        hash: () => "same",
+        scans: cached ? [] : scans,
+        previous: cached ? scans : undefined,
+      },
+    );
+  const first = await select(false);
+  expect(first.files.map((f) => f.path)).toContain("ab:c/run.sh");
+  expect((await select(true)).files).toEqual(first.files);
+});
+
+test("singular running-code descriptions omit empty companion counts", () => {
+  const hook = { path: "hooks/start" };
+  expect(runningCode([hook]).description).toBe("1 hook");
+  expect(runningCode([hook, { path: "notes" }]).description).toBe(
+    "1 hook. Comes with 1 other file",
+  );
+  expect(
+    runningCode([hook, { path: "skills/fern/SKILL.md", folder: "skills/fern" }])
+      .description,
+  ).toBe("1 hook. Comes with 1 skill");
 });

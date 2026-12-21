@@ -2,12 +2,14 @@ import * as fs from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { processTableId } from "../cli/project.js";
 import { run } from "../cli/run.js";
 
 vi.mock("node:fs/promises", async (load) => {
   const original = await load<typeof fs>();
   return {
     ...original,
+    readFile: vi.fn(original.readFile),
     rename: vi.fn(original.rename),
     writeFile: vi.fn(original.writeFile),
   };
@@ -95,7 +97,16 @@ test("reclaims abandoned work and keeps live owners", async () => {
   expect((await invoke("add", "fern")).error.code).toBe("busy");
   await fs.writeFile(
     join(guard, "owner"),
-    JSON.stringify({ ...owner, pid: 2147483647 }),
+    JSON.stringify({ ...owner, machine: "different", pid: 2147483647 }),
+  );
+  expect((await invoke("add", "fern")).error.code).toBe("busy");
+  await fs.writeFile(
+    join(guard, "owner"),
+    JSON.stringify({
+      ...owner,
+      machine: await processTableId(),
+      pid: 2147483647,
+    }),
   );
   expect((await invoke("add", "fern")).status).toBe(0);
   expect(await fs.readdir(root)).not.toContain(".nimbase-project.lock");
@@ -253,7 +264,11 @@ test("only one contender reclaims a stale guard", async () => {
   await fs.mkdir(guard);
   await fs.writeFile(
     join(guard, "owner"),
-    JSON.stringify({ pid: 2147483647, host: hostname() }),
+    JSON.stringify({
+      pid: 2147483647,
+      host: hostname(),
+      machine: await processTableId(),
+    }),
   );
   const inode = (await fs.stat(guard)).ino;
   let release!: () => void;
@@ -283,24 +298,27 @@ test("only one contender reclaims a stale guard", async () => {
   expect(results.filter((r) => r.status === 0)).toHaveLength(1);
   expect(results.filter((r) => r.error?.code === "busy")).toHaveLength(11);
 });
-test.each(["unreadable", "foreign", "live"])(
+test.each(["unreadable", "foreign", "live", "empty", "legacy"])(
   "keeps a %s owner regardless of age",
   async (kind) => {
     const guard = join(root, ".nimbase-project.lock");
     await fs.mkdir(guard);
-    await fs.writeFile(
-      join(guard, "owner"),
-      kind === "unreadable"
-        ? "{"
-        : JSON.stringify({
-            start: 0,
-            host: kind === "live" ? hostname() : "remote",
-            pid: process.pid,
-          }),
-    );
+    if (kind !== "empty")
+      await fs.writeFile(
+        join(guard, "owner"),
+        kind === "unreadable"
+          ? "{"
+          : JSON.stringify({
+              start: 0,
+              host: kind === "foreign" ? "remote" : hostname(),
+              pid: kind === "legacy" ? 2147483647 : process.pid,
+            }),
+      );
     expect((await invoke("add", "fern")).error.message).toContain(
       guard + " if no other nimbase command is running",
     );
+    await fs.rm(guard, { recursive: true });
+    expect((await invoke("add", "fern")).status).toBe(0);
   },
 );
 test("local environment files protect an installed copy", async () => {
@@ -437,4 +455,164 @@ test("adds several agent targets together", async () => {
     expect(
       await fs.readFile(join(root, dir, "skills/fern/guide"), "utf8"),
     ).toBe("guide");
+});
+
+test("exiting after the guard was replaced keeps the new owner's work", async () => {
+  let release!: () => void;
+  holdDownload = new Promise<void>((resolve) => (release = resolve));
+  const pending = invoke("add", "fern");
+  await vi.waitFor(() => expect(active).toBe(1));
+  const guard = join(root, ".nimbase-project.lock");
+  await fs.rm(guard, { recursive: true });
+  await fs.mkdir(guard);
+  await fs.writeFile(join(guard, "owner"), "second");
+  release();
+  await pending;
+  expect(await fs.readFile(join(guard, "owner"), "utf8")).toBe("second");
+});
+
+test.each(["install", "update", "remove"])(
+  "%s accepts uniform executable flags",
+  async (command) => {
+    await invoke("add", "fern");
+    const script = join(root, ".claude/skills/fern/script");
+    await fs.chmod(script, 0o644);
+    expect((await invoke("install", "--frozen")).status).toBe(0);
+    const result = await invoke(
+      command,
+      ...(command === "remove" ? ["fern"] : []),
+    );
+    expect(result.status).toBe(0);
+    if (command === "install") {
+      expect(result.data[0].action).toBe("restored flags");
+      expect((await fs.stat(script)).mode & 0o100).toBeTruthy();
+    }
+  },
+);
+
+test("preserves backups and explains manual recovery after rollback fails", async () => {
+  await invoke("add", "fern");
+  const original = await vi.importActual<typeof fs>("node:fs/promises");
+  latest = "2.0.0";
+  path = "new";
+  const folder = join(root, ".claude/skills/fern");
+  const guard = join(root, ".nimbase-project.lock");
+  let failed = false;
+  vi.mocked(fs.rename).mockImplementation(async (from, to) => {
+    if (to === join(root, "nimbase.lock")) {
+      failed = true;
+      throw Error("publish failed");
+    }
+    if (failed && to === folder) throw Error("restore failed");
+    await original.rename(from, to);
+  });
+  const result = await invoke("update");
+  vi.mocked(fs.rename).mockReset();
+  const run = join(
+    guard,
+    (await fs.readdir(guard))
+      .find((name) => name.startsWith("owner-"))!
+      .slice(6),
+  );
+  expect(result.error.message).toBe(
+    "publish failed. Rollback failed: restore failed. Backups: " + run,
+  );
+  const backups = await fs.readdir(run);
+  expect(backups.length).toBeGreaterThan(0);
+  for (const args of [["install"], ["install", "--frozen"], ["outdated"]]) {
+    expect((await invoke(...args)).error.message).toBe(
+      "Rollback failed. Copy what you need back from " +
+        run +
+        ", then delete " +
+        guard +
+        ".",
+    );
+    expect(await fs.readdir(run)).toEqual(backups);
+  }
+});
+
+test.each([[".claude/skills"], [".claude/skills", "tools"]])(
+  "installs a frozen checkout into %s",
+  async (...targets) => {
+    await invoke(
+      "add",
+      "fern",
+      ...targets.flatMap((target) => ["--target", target]),
+    );
+    const projectFiles = () =>
+      Promise.all(
+        ["nimbase.json", "nimbase.lock"].map((name) =>
+          fs.readFile(join(root, name)),
+        ),
+      );
+    const before = await projectFiles();
+    for (const target of targets)
+      await fs.rm(join(root, target), { recursive: true });
+    expect((await invoke("install", "--frozen")).status).toBe(0);
+    expect(await projectFiles()).toEqual(before);
+    for (const target of targets)
+      expect(await fs.readFile(join(root, target, "fern/guide"), "utf8")).toBe(
+        "guide",
+      );
+  },
+);
+
+test("frozen reports the edited copy when another target is missing", async () => {
+  await invoke("add", "fern", "--target", "tools");
+  await fs.chmod(join(root, ".claude/skills/fern/script"), 0o644);
+  const missing = join(root, "tools/fern");
+  await fs.rm(missing, { recursive: true });
+  expect(await invoke("install", "--frozen")).toMatchObject({
+    status: 3,
+    error: { message: "Edited copy: " + join(root, ".claude/skills/fern") },
+  });
+  expect(await fs.stat(missing).catch(() => null)).toBeNull();
+});
+
+test.each([
+  ["install"],
+  ["install", "--frozen"],
+  ["add", "fern"],
+  ["update"],
+  ["remove", "fern"],
+  ["outdated"],
+])("ignores abandoned mutation records during %s %s", async (...args) => {
+  await invoke("add", "fern");
+  const guard = join(root, ".nimbase-project.lock");
+  const id = "12345678-1234-4234-9234-123456789abc";
+  const run = join(guard, id);
+  await fs.mkdir(run, { recursive: true });
+  await fs.writeFile(
+    join(guard, "owner"),
+    JSON.stringify({
+      id,
+      pid: 2147483647,
+      host: hostname(),
+      machine: await processTableId(),
+    }),
+  );
+  const paths = [
+    join(root, ".claude/skills/personal"),
+    join(root, "private"),
+    join(root, "nimbase.json"),
+  ];
+  for (const [index, path] of paths.entries()) {
+    if (index < 2) await fs.mkdir(path);
+    await fs.writeFile(
+      join(run, "change-" + index),
+      JSON.stringify({ path, before: null, after: null, backup: id }),
+    );
+  }
+  const copy = join(root, ".claude/skills/fern");
+  if (args.includes("--frozen")) await fs.rm(copy, { recursive: true });
+  vi.mocked(fs.readFile).mockClear();
+  expect((await invoke(...args)).status).toBe(0);
+  expect(
+    vi
+      .mocked(fs.readFile)
+      .mock.calls.some(([file]) => String(file).startsWith(run + "/")),
+  ).toBe(false);
+  for (const path of paths) expect(await fs.stat(path)).toBeTruthy();
+  if (args.includes("--frozen"))
+    expect(await fs.readFile(join(copy, "guide"), "utf8")).toBe("guide");
 });

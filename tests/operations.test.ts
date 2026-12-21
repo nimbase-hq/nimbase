@@ -587,6 +587,12 @@ test("retirement respects access, preserves versions and changes discovery and d
   expect((await deprecate("Old", "review")).status).toBe(400);
   await owner.request("skills/review/state", "PUT", { state: "active" });
   expect((await deprecate("Old", "review")).status).toBe(200);
+  expect((await change({ state: "archived" })).status).toBe(200);
+  expect(await (await change({ state: "active" })).json()).toMatchObject({
+    state: "deprecated",
+    reason: "Old",
+    replacement: "review",
+  });
   const call = await connector(owner.cookie);
   expect(await call("find_skills")).toContain(
     "Deprecated · Use review instead.",
@@ -665,6 +671,10 @@ test("retirement respects access, preserves versions and changes discovery and d
   expect(await call("use_skill", { name: "outline" })).toContain("is archived");
   expect(await call("get_skill", { name: "outline" })).toMatch(/^Archived\./);
   expect((await change({ state: "active" })).status).toBe(200);
+  expect(await (await owner.request(path)).json()).toMatchObject({
+    state: "deprecated",
+    reason: "Old",
+  });
   expect((await link()).status).toBe(200);
   expect(await (await owner.request(path + "/versions")).json()).toHaveLength(
     1,

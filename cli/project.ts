@@ -107,6 +107,25 @@ type Mutation = {
   backup?: string;
   applied?: boolean;
 };
+export async function processTableId() {
+  try {
+    if (process.platform === "linux")
+      return (
+        (await fs.readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim() +
+        ":" +
+        (await fs.readlink("/proc/self/ns/pid"))
+      );
+    if (process.platform === "darwin")
+      return (
+        await promisify(execFile)("/usr/sbin/sysctl", [
+          "-n",
+          "kern.bootsessionuuid",
+        ])
+      ).stdout.trim();
+  } catch {
+    return undefined;
+  }
+}
 export async function project(
   command: string,
   args: string[],
@@ -127,17 +146,17 @@ export async function project(
 ) {
   const root = await projectRoot(cwd, home);
   const guard = join(root, ".nimbase-project.lock");
-  const needsGuard = Symbol();
   const owner = {
     pid: process.pid,
     host: hostname(),
+    machine: await processTableId(),
     start: Date.now(),
     id: randomUUID(),
   };
   let preserveWork = false;
   const capabilities = new Map<number, Promise<boolean>>();
   const work = join(guard, owner.id);
-  if (command === "outdated") return execute(false);
+  const needsGuard = Symbol();
   const busy = () =>
     new ProjectError(
       "busy",
@@ -147,48 +166,15 @@ export async function project(
     );
   const marker = "owner-" + owner.id;
   const existing = await stat(guard);
-  let staleRun: string | undefined;
+  let reclaimed: string[] = [];
+  const siblings: string[] = [];
   async function sibling(parent: string) {
-    const id = randomUUID();
-    const path = join(parent, ".nimbase-" + owner.id + "-" + id);
+    const path = join(parent, ".nimbase-" + owner.id + "-" + randomUUID());
     await fs.mkdir(path, { mode: 0o700 });
-    try {
-      await fs.writeFile(join(work, "sibling-" + id), path, { flag: "wx" });
-    } catch (e) {
-      await fs.rmdir(path);
-      throw e;
-    }
+    siblings.push(path);
     return path;
   }
-  async function cleanup(run: string) {
-    const folder = join(guard, run);
-    if (!(await stat(folder))?.isDirectory()) return;
-    for (const entry of await fs.readdir(folder, { withFileTypes: true })) {
-      if (!entry.isFile() || !/^sibling-[0-9a-f-]{36}$/.test(entry.name))
-        continue;
-      const path = await fs.readFile(join(folder, entry.name), "utf8");
-      if (
-        !path.startsWith(root + sep) ||
-        resolve(path) !== path ||
-        !path.endsWith(sep + ".nimbase-" + run + "-" + entry.name.slice(8))
-      )
-        continue;
-      if (!(await stat(path))?.isDirectory()) continue;
-      if (
-        (await fs.realpath(dirname(path))) !==
-        join(await fs.realpath(root), dirname(path).slice(root.length + 1))
-      )
-        continue;
-      await fs.rm(path, { recursive: true });
-    }
-  }
-  if (options.frozen && !existing) {
-    try {
-      return await execute(false);
-    } catch (e) {
-      if (e !== needsGuard) throw e;
-    }
-  }
+  let record: string | undefined;
   if (existing) {
     if (!existing.isDirectory()) throw busy();
     const entries = await fs.readdir(guard).catch(() => []);
@@ -196,10 +182,21 @@ export async function project(
       (entry) => entry === "owner" || /^owner-[a-f0-9-]{36}$/.test(entry),
     );
     if (!name) throw busy();
-    const record = join(guard, name);
+    record = join(guard, name);
     const previous = await read(record).catch(() => undefined);
+    if (previous?.rollbackFailed && /^[-0-9a-f]{36}$/.test(previous.id))
+      throw new ProjectError(
+        "busy",
+        "Rollback failed. Copy what you need back from " +
+          join(guard, previous.id) +
+          ", then delete " +
+          guard +
+          ".",
+      );
     if (
       previous?.host !== owner.host ||
+      !owner.machine ||
+      previous.machine !== owner.machine ||
       !Number.isSafeInteger(previous.pid) ||
       previous.pid <= 0 ||
       (name !== "owner" && name !== "owner-" + previous.id)
@@ -211,14 +208,19 @@ export async function project(
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw busy();
     }
-    if (options.frozen) {
-      try {
-        return await execute(false);
-      } catch (e) {
-        if (e !== needsGuard) throw e;
-      }
+    reclaimed = entries
+      .filter((entry) => entry !== name)
+      .concat("claimed-" + owner.id);
+  }
+  if (command === "outdated") return execute(false);
+  if (options.frozen) {
+    try {
+      return await execute(false);
+    } catch (e) {
+      if (e !== needsGuard) throw e;
     }
-    if (/^[0-9a-f-]{36}$/.test(previous.id)) staleRun = previous.id;
+  }
+  if (record) {
     await fs.rename(record, join(guard, "claimed-" + owner.id)).catch(() => {
       throw busy();
     });
@@ -229,13 +231,18 @@ export async function project(
     });
   try {
     await fs.writeFile(join(guard, marker), JSON.stringify(owner));
-    if (staleRun) await cleanup(staleRun);
     await fs.mkdir(work);
     return await execute(true);
   } finally {
-    if (!preserveWork) {
-      await cleanup(owner.id);
-      await fs.rm(guard, { recursive: true, force: true });
+    if (!preserveWork && (await read(join(guard, marker)))?.id === owner.id) {
+      for (const path of siblings)
+        await fs.rm(path, { recursive: true, force: true });
+      for (const name of [owner.id, ...reclaimed])
+        await fs.rm(join(guard, name), { recursive: true, force: true });
+      await fs.rm(join(guard, marker), { force: true });
+      await fs.rmdir(guard).catch((e) => {
+        if (!["ENOENT", "ENOTEMPTY"].includes(e.code)) throw e;
+      });
     }
   }
   async function supportsMode(path: string) {
@@ -614,9 +621,11 @@ export async function project(
             lines.push(n + "  " + note);
           }
         }
+        let restoredFlags = false;
         for (const target of targets) {
-          const path = join(target, n),
-            info = await stat(path);
+          const path = join(target, n);
+          const info = await stat(path);
+          let restoringFlags = false;
           if (info && !info.isDirectory())
             throw Error("Expected a real skill folder at " + path);
           if (info && !old) throw Error("Unowned skill folder: " + path);
@@ -644,10 +653,20 @@ export async function project(
           }
           if (info) {
             if (v && old?.version === v && actual === old.hash) continue;
-            if (actual !== old?.hash && !options.force) {
-              const message = "Edited copy: " + path;
-              if (options.frozen) return changed(message);
-              throw new ProjectError("edited", message);
+            if (actual !== old?.hash) {
+              const flagsOnly =
+                !options.frozen &&
+                old &&
+                (await diskHash(path, old.executablePaths)) === old.hash;
+              if (flagsOnly && old.version === v) {
+                restoringFlags = true;
+                restoredFlags = true;
+              }
+              if (!flagsOnly && (!options.force || options.frozen)) {
+                const message = "Edited copy: " + path;
+                if (options.frozen) return changed(message);
+                throw new ProjectError("edited", message);
+              }
             }
           }
           if (!v) {
@@ -660,6 +679,7 @@ export async function project(
             continue;
           }
           if (!writable) throw needsGuard;
+
           if (!files) await fetchFiles();
           let parent = root;
           for (const part of target.slice(root.length + 1).split(sep)) {
@@ -689,7 +709,14 @@ export async function project(
               "integrity",
               "Installed hash mismatch for " + n,
             );
-          lines.push(n + "@" + v + " -> " + path);
+          lines.push(
+            (restoringFlags ? "Restored executable flags: " : "") +
+              n +
+              "@" +
+              v +
+              " -> " +
+              path,
+          );
         }
         const pinned = requested && requested !== "latest" && selected.has(n);
         if (pinned) lines.push(n + " is pinned at " + requested + ".");
@@ -704,15 +731,17 @@ export async function project(
           ...(old && old.version !== v ? { previous: old.version } : {}),
           action: !v
             ? "removed"
-            : files
-              ? "installed"
-              : pinned
-                ? "pinned"
-                : !latest
-                  ? "unavailable"
-                  : latest.state === "archived"
-                    ? "archived"
-                    : "unchanged",
+            : restoredFlags
+              ? "restored flags"
+              : files
+                ? "installed"
+                : pinned
+                  ? "pinned"
+                  : !latest
+                    ? "unavailable"
+                    : latest.state === "archived"
+                      ? "archived"
+                      : "unchanged",
         });
         if (!v) {
           delete lock.skills[n];
@@ -779,15 +808,34 @@ export async function project(
           );
       }
     } catch (e) {
+      if (writable && (await read(join(guard, marker)))?.id !== owner.id)
+        throw busy();
       preserveWork = true;
-      for (const m of [...mutations].reverse()) {
-        if (m.applied && m.staged)
-          await fs.rm(m.path, { recursive: true, force: true });
-        if (m.backup && (m.expectedHash !== undefined || m.applied))
-          await move(m.backup, m.path);
+      try {
+        for (const m of [...mutations].reverse()) {
+          if (m.applied && m.staged)
+            await fs.rm(m.path, { recursive: true, force: true });
+          if (m.backup && (m.expectedHash !== undefined || m.applied))
+            await move(m.backup, m.path);
+        }
+        for (const dir of [...created].sort((a, b) => b.length - a.length))
+          await fs.rmdir(dir);
+      } catch (rollback) {
+        await fs.writeFile(
+          join(guard, marker),
+          JSON.stringify({ ...owner, rollbackFailed: true }),
+        );
+        const message = (error: unknown) =>
+          error instanceof Error ? error.message : String(error);
+        throw new ProjectError(
+          "busy",
+          message(e).replace(/\.$/, "") +
+            ". Rollback failed: " +
+            message(rollback).replace(/\.$/, "") +
+            ". Backups: " +
+            work,
+        );
       }
-      for (const dir of [...created].sort((a, b) => b.length - a.length))
-        await fs.rmdir(dir);
       preserveWork = false;
       throw e;
     }
