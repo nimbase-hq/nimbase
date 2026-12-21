@@ -7,7 +7,7 @@ import { sharing, skillLine, needLines } from "./display.js";
 import { operation } from "./define.js";
 import { uploadToken, downloadToken } from "../uploads.js";
 import { z } from "zod";
-import { agentSave, skillName } from "../../shared/skills.js";
+import { versionRef, agentSave, skillName } from "../../shared/skills.js";
 import {
   changesSinceUse,
   historyVersion,
@@ -26,7 +26,7 @@ import {
 } from "../skills.js";
 import { saveNotes } from "./notes.js";
 function historyLine(v: Awaited<ReturnType<typeof history>>[number]) {
-  return `v${v.number} · ${v.message} · ${v.authorName}${v.authorAgent ? " (" + v.authorAgent + ")" : ""}`.replace(
+  return `v${v.semver} · ${v.message} · ${v.authorName}${v.authorAgent ? " (" + v.authorAgent + ")" : ""}`.replace(
     /\s+/gu,
     " ",
   );
@@ -177,7 +177,7 @@ export const skillOperations = [
           "Nimbase skill: " +
           skill.name +
           " · v" +
-          skill.version +
+          skill.semver +
           "\n\n" +
           (changes?.length
             ? [
@@ -223,21 +223,17 @@ export const skillOperations = [
       "Inspect a skill before editing it. Read its instructions or one file without recording a use.",
     input: z.object({
       name,
-      version: z
-        .number()
-        .int()
-        .positive()
-        .optional()
-        .describe("The version to inspect."),
+      version: versionRef.optional().describe("The version to inspect."),
       file: z.string().optional().describe("Path of a file to read."),
     }),
     run: ({ db, access: a, origin, secret }, { name, version, file }) =>
       db.transaction(
         async (tx) => {
           const current = await readSkill(tx, a, name);
-          const { files, attachments } = version
+          const selected = version
             ? await historyVersion(tx, current.skillId, version)
             : current;
+          const { files, attachments } = selected;
           if (file !== undefined) {
             const binary = attachments.find((f) => f.path === file);
             if (binary)
@@ -249,7 +245,8 @@ export const skillOperations = [
                   name,
                   skillId: current.skillId,
                   hash: binary.hash,
-                  version: version ?? current.version,
+                  version:
+                    "number" in selected ? selected.number : current.version,
                 }),
               );
             const entry = files.find((f) => f.path === file);
@@ -263,7 +260,9 @@ export const skillOperations = [
           const lines = [
             name +
               " · v" +
-              (version ? version + " of " + current.version : current.version) +
+              (version
+                ? selected.semver + " of v" + current.semver
+                : current.semver) +
               " · you can " +
               current.access,
             "Description: " + importedMetadata(files).description,
@@ -361,7 +360,7 @@ export const skillOperations = [
       );
       return (
         "Saved v" +
-        saved.version +
+        saved.semver +
         " at " +
         origin +
         "/skills/" +
@@ -408,11 +407,9 @@ export const skillOperations = [
       "Bring an earlier version of a skill back as the live version.",
     input: z.object({
       name,
-      version: z
-        .number()
-        .int()
-        .positive()
-        .describe("Version number from skill_history to restore."),
+      version: versionRef.describe(
+        "Version from skill_history to restore, such as v0.1.0.",
+      ),
     }),
     run: async ({ access: a, db, agent, origin }, { name, version }) => {
       const saved = await saveSkill(
@@ -422,7 +419,7 @@ export const skillOperations = [
         { kind: "restore", version },
         agent,
       );
-      return "Saved v" + saved.version + " at " + origin + "/skills/" + name;
+      return "Saved v" + saved.semver + " at " + origin + "/skills/" + name;
     },
   }),
 ];

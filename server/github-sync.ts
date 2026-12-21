@@ -1,3 +1,4 @@
+import { nextVersion } from "../shared/skills.js";
 import {
   replacePluginFiles,
   marketplaceFile,
@@ -408,6 +409,7 @@ export async function syncRepo(
                     .values({
                       skillId: row.id,
                       number: version.number + 1,
+                      version: nextVersion(version.version),
                       message: "Import executable file modes",
                       authorUserId: repo.connectedBy,
                       commitSha: head.sha,

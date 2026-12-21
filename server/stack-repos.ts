@@ -59,7 +59,10 @@ async function members(db: Db, id: string) {
   return Promise.all(
     (await stackMembers(db, id, true)).map(async (m) => {
       const [v] = await db
-        .select({ latest: skillVersion.number })
+        .select({
+          latest: skillVersion.number,
+          latestSemver: skillVersion.version,
+        })
         .from(skillVersion)
         .where(eq(skillVersion.skillId, m.skillId))
         .orderBy(desc(skillVersion.number))
@@ -600,12 +603,20 @@ async function describe(
   live?: { client: Client; scan: Scan; allFiles: boolean },
 ) {
   const rows = await db
-    .select()
+    .select({ row: stackRepoSkill, semver: skillVersion.version })
     .from(stackRepoSkill)
+    .leftJoin(
+      skillVersion,
+      and(
+        eq(skillVersion.skillId, stackRepoSkill.skillId),
+        eq(skillVersion.number, stackRepoSkill.base),
+      ),
+    )
     .where(eq(stackRepoSkill.stackRepoId, repo.id));
   const skills = await Promise.all(
     (await members(db, repo.stackId)).map(async (m) => {
-      const row = rows.find((r) => r.skillId === m.skillId);
+      const stored = rows.find((r) => r.row.skillId === m.skillId);
+      const row = stored?.row;
       let edited = row?.edited,
         patch: string | undefined;
       if (live && row && !row.resetting) {
@@ -634,6 +645,8 @@ async function describe(
       return {
         name: m.name,
         latest: m.latest,
+        latestSemver: m.latestSemver,
+        baseSemver: stored?.semver ?? null,
         base: row?.base ?? null,
         status: row?.resetting
           ? row.pending !== null
@@ -658,7 +671,7 @@ async function describe(
   const status = pr
     ? skills.some((s) => s.status === "behind")
       ? "behind"
-      : rows.some((r) => r.conflict)
+      : rows.some(({ row }) => row.conflict)
         ? "conflict"
         : "open"
     : skills.some((s) => s.base === null || s.base < s.latest)
@@ -673,7 +686,7 @@ async function describe(
       pr,
       skills,
     },
-    edits: rows.filter((r) => r.edited && !r.resetting).length,
+    edits: rows.filter(({ row }) => row.edited && !row.resetting).length,
     count: rows.length,
   };
 }

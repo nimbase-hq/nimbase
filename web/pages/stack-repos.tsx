@@ -569,10 +569,10 @@ export function RepoScreen({
                         )}
                       </TableCell>
                       <TableCell>
-                        v{s.base ?? s.latest}
+                        v{s.baseSemver ?? s.latestSemver}
                         {s.base !== null &&
                           s.base < s.latest &&
-                          " → v" + s.latest}
+                          " → v" + s.latestSemver}
                       </TableCell>
                       <TableCell
                         className={

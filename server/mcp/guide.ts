@@ -105,7 +105,7 @@ If the name you were given already belongs to a skill the person did not mean to
 
 ## Undo
 
-skill_history lists a skill's versions. get_skill with version reads one. restore_skill brings one back as a new version.
+Skills start at v0.1.0. Saves bump the patch by default. Pass bump as minor or major to save_skill for a larger change. skill_history lists a skill's versions. get_skill with version reads one. restore_skill brings one back as a new version.
 
 ## Delete
 
@@ -239,7 +239,7 @@ Coding agents that read skills from disk can keep the team's skills as files wit
 - When find_skills reports that the laptop is behind, tell the person in one line and offer to update their skill files. Run npx -y nimbase@latest sync --yes when they agree. Sync never overwrites a local edit.
 - nimbase login, then nimbase sync: writes the team's skills to ~/.agents/skills and links them into ~/.claude/skills. It never overwrites a local edit.
 - nimbase status: shows what differs between the laptop and the team.
-- nimbase publish <name>: sends a local skill up as a new version.
+- nimbase publish <name>: publishes a patch by default. Use --bump minor or --bump major for a larger change.
 
 Every tool here is also a CLI command with the same name, written with hyphens: nimbase find-skills --query release. nimbase commands lists them, and nimbase <command> --help shows the flags. A value that starts with @ is read from that file.`,
 } as const;

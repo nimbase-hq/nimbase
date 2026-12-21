@@ -1,3 +1,4 @@
+import { nextVersion } from "../shared/skills.js";
 import { createHash, createHmac, generateKeyPairSync } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { expect, test, vi } from "vitest";
@@ -21,7 +22,7 @@ import {
   stackRepo,
 } from "../server/db/schema.js";
 
-test("migrations 0024 and 0025 preserve a legacy connection and its files", async () => {
+test("migrations 0024 through 0026 preserve a legacy connection and its files", async () => {
   const local = connect("", "memory://");
   if (local.kind !== "pglite") throw Error("Expected PGlite");
   const pg = local.client.$client;
@@ -65,6 +66,40 @@ test("migrations 0024 and 0025 preserve a legacy connection and its files", asyn
       insert into stack_plugin_file(stack_id,path,blob_hash) values ('p','script','b');
     `);
     for (const statement of migrations[index + 1].sql) await pg.exec(statement);
+    await pg.exec(`
+      insert into skill(id,workspace_id,name,description) values ('t','w','sketch','Sketch');
+      insert into skill_version(id,skill_id,number,message) values ('v2','s',2,'Edit'),('v3','t',1,'Create'),('v4','t',2,'Edit');
+    `);
+    for (const statement of migrations[index + 2].sql) await pg.exec(statement);
+    expect(
+      (
+        await pg.query(
+          "select skill_id,number,version from skill_version order by skill_id,number",
+        )
+      ).rows,
+    ).toEqual(
+      ["s", "t"].flatMap((skill_id) =>
+        [1, 2].map((number) => ({
+          skill_id,
+          number,
+          version: `0.${number}.0`,
+        })),
+      ),
+    );
+    expect(
+      (
+        await pg.query(
+          "insert into skill_version(id,skill_id,number,message) values ('old','s',3,'Legacy') returning version",
+        )
+      ).rows,
+    ).toEqual([{ version: "0.3.0" }]);
+    expect(
+      (
+        await pg.query(
+          "insert into skill_version(id,skill_id,number,message,version) values ('new','s',4,'Update','1.0.0') returning version",
+        )
+      ).rows,
+    ).toEqual([{ version: "1.0.0" }]);
     expect(
       (
         await pg.query(
@@ -606,7 +641,7 @@ test.each(scenarios)(
               "update skill_version_file set mode_known=false where version_id in (select id from skill_version where skill_id=$1)",
               [original.id],
             );
-          const version = (await live()).version;
+          const { version, semver } = await live();
           limit = requests.length + 35;
           const beforeBackfill = requests.length;
           await reset();
@@ -649,6 +684,7 @@ test.each(scenarios)(
           expect(requests.length).toBeLessThanOrEqual(limit);
           expect(await live()).toMatchObject({
             version: version + 1,
+            semver: nextVersion(semver),
             files: [expect.objectContaining({ executable: true })],
           });
           return;

@@ -10,18 +10,24 @@ import { ListRow } from "../components/ui/list-row";
 import { DiffBlock } from "../components/ui/diff-block";
 const versions = skillDetail
   .pick({ message: true, authorName: true, authorAgent: true, createdAt: true })
-  .extend({ number: z.number(), commitUrl: z.url().nullish() })
+  .extend({
+    number: z.number(),
+    semver: z.string(),
+    commitUrl: z.url().nullish(),
+  })
   .array();
-const snapshot = skillDetail.pick({ files: true });
+const snapshot = skillDetail.pick({ files: true, semver: true });
 type Files = z.infer<typeof snapshot>["files"];
 function Changes({
   before,
   after,
-  number,
+  semver,
+  prior,
 }: {
   before: Files;
   after: Files;
-  number: number;
+  semver: string;
+  prior?: string;
 }) {
   const previous = new Map(before.map((f) => [f.path, f.content])),
     current = new Map(after.map((f) => [f.path, f.content]));
@@ -31,8 +37,8 @@ function Changes({
   return (
     <section className="min-w-0 flex-1 space-y-3">
       <h2 className="text-caption text-ink-faint flex justify-between">
-        v{number}
-        {number > 1 && " compared with v" + (number - 1)}
+        v{semver}
+        {prior && " compared with v" + prior}
         <span>
           {paths.length} {paths.length === 1 ? "file" : "files"} changed
         </span>
@@ -82,27 +88,36 @@ function Comparison({ path, number }: { path: string; number: number }) {
   if (current.error) return <p className="text-danger">{current.error}</p>;
   if (!current.data) return null;
   return number === 1 ? (
-    <Changes number={number} before={[]} after={current.data.files} />
+    <Changes
+      semver={current.data.semver}
+      before={[]}
+      after={current.data.files}
+    />
   ) : (
     <Previous
       path={path + (number - 1)}
       after={current.data.files}
-      number={number}
+      semver={current.data.semver}
     />
   );
 }
 function Previous({
   path,
   after,
-  number,
+  semver,
 }: {
   path: string;
   after: Files;
-  number: number;
+  semver: string;
 }) {
   const previous = useResource(path, snapshot);
   return previous.data ? (
-    <Changes before={previous.data.files} after={after} number={number} />
+    <Changes
+      before={previous.data.files}
+      after={after}
+      semver={semver}
+      prior={previous.data.semver}
+    />
   ) : (
     <p className="text-danger">{previous.error}</p>
   );
@@ -141,7 +156,7 @@ export function History({
                   variant="bare"
                   onClick={() => select(v.number)}
                 >
-                  v{v.number}
+                  v{v.semver}
                   {(branch || !v.commitUrl) && " · " + v.message}
                 </Button>
               }

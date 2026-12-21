@@ -50,7 +50,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
   expect(await save()).toBe("Give a description to create a stack.");
   expect(await save({ description: "Writing notes" })).toBe(saved(0));
   expect(await call("save_skill", { ...draft, stack: "writing" })).toBe(
-    "Saved v1 at " +
+    "Saved v0.1.0 at " +
       origin +
       "/skills/outline and added to writing.\n\nNotes:\n- The description is short. Say what the skill does and when to use it, so agents pick it at the right time.",
   );
@@ -61,12 +61,12 @@ test("build, inspect, switch and delete shared stacks through the connector", as
       stack: "writing",
     }),
   ).toBe(
-    "Saved v2 at " +
+    "Saved v0.1.1 at " +
       origin +
       "/skills/outline\n\nNotes:\n- The description is short. Say what the skill does and when to use it, so agents pick it at the right time.",
   );
   expect(await call("get_skill", { name: "outline", version: 1 })).toBe(
-    "outline · v1 of 2 · you can edit\nDescription: Outline notes\nStacks: writing\nShared with: No one\nPublic link: off\n\nDraft\n\nOther files, read with get_skill and file:\n- sample.txt",
+    "outline · v0.1.0 of v0.1.1 · you can edit\nDescription: Outline notes\nStacks: writing\nShared with: No one\nPublic link: off\n\nDraft\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
   expect(
     await call("get_skill", {
@@ -80,26 +80,26 @@ test("build, inspect, switch and delete shared stacks through the connector", as
   );
   expect(await db.client.$count(skillUse)).toBe(0);
   expect(await call("use_skill", { name: "outline" })).toBe(
-    "Nimbase skill: outline · v2\n\nRevise\n\nOther files, read with use_skill and file:\n- sample.txt",
+    "Nimbase skill: outline · v0.1.1\n\nRevise\n\nOther files, read with use_skill and file:\n- sample.txt",
   );
   expect(await db.client.$count(skillUse)).toBe(1);
   expect(await call("list_stacks")).toBe(
     "writing · on · 1 skill · you can edit · Writing notes",
   );
   expect(await call("get_stack", { name: "writing" })).toBe(
-    "writing · on for you · you can edit\nDescription: Writing notes\nShared with: No one\nPublic link: off\nSkills, in order:\n1. outline · Outline notes · v2",
+    "writing · on for you · you can edit\nDescription: Writing notes\nShared with: No one\nPublic link: off\nSkills, in order:\n1. outline · Outline notes · v0.1.1",
   );
   await owner.request("stacks/writing/access", "PUT", {
     grants: [{ kind: "user", id: reader.userId, level: "use" }],
   });
   expect(await read("get_stack", { name: "writing" })).toBe(
-    "writing · off for you · you can use\nDescription: Writing notes\nSkills, in order:\n1. outline · Outline notes · v2",
+    "writing · off for you · you can use\nDescription: Writing notes\nSkills, in order:\n1. outline · Outline notes · v0.1.1",
   );
   expect(await read("list_stacks")).toBe(
     "writing · off · 1 skill · you can use · Writing notes · new",
   );
   expect(await read("get_skill", { name: "outline" })).toBe(
-    "outline · v2 · you can use\nDescription: Outline notes\nStacks: writing\nAgents do not get this skill because the writing stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.\n\nRevise\n\nOther files, read with get_skill and file:\n- sample.txt",
+    "outline · v0.1.1 · you can use\nDescription: Outline notes\nStacks: writing\nAgents do not get this skill because the writing stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.\n\nRevise\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
   for (const tool of ["get_workspace", "find_skills"]) {
     expect(await read(tool)).toContain(nudge);
@@ -122,7 +122,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     "Not listed: 1 skill in a stack that is off for you (writing). If it may fit, tell the person which stack it is in. Turn the stack on with set_stack_on only if they agree, or tell them you did.",
   );
   expect(await read("find_skills", { stack: "writing" })).toBe(
-    "writing is off for you, so your agents do not get these skills. Turn it on with set_stack_on only if the person agrees, or tell them you did.\noutline · Outline notes · v2",
+    "writing is off for you, so your agents do not get these skills. Turn it on with set_stack_on only if the person agrees, or tell them you did.\noutline · Outline notes · v0.1.1",
   );
   expect(await read("find_skills", { stack: "absent" })).toBe(
     "Stack not found. Call list_stacks to see your stacks.",
@@ -131,7 +131,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     "writing is now on for you. If the person did not ask for this, tell them.",
   );
   expect(await read("find_skills", { stack: "writing" })).toBe(
-    "outline · Outline notes · v2",
+    "outline · Outline notes · v0.1.1",
   );
   expect(await read("set_stack_on", { name: "writing", on: false })).toBe(
     "writing is now off for you. If the person did not ask for this, tell them.",
@@ -158,7 +158,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     ]),
   });
   expect(await upload.text()).toBe(
-    "Saved revise v1 at " + origin + "/skills/revise and added to writing.",
+    "Saved revise v0.1.0 at " + origin + "/skills/revise and added to writing.",
   );
   expect(await read("find_skills")).toBe(
     "Not listed: 2 skills in stacks that are off for you (writing). If one may fit, tell the person which stack it is in. Turn a stack on with set_stack_on only if they agree, or tell them you did.",
@@ -177,7 +177,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
   );
   const before = await call("get_stack", { name: "writing" });
   expect(before).toContain(
-    "1. revise · Revise notes · v1\n2. outline · Outline notes · v2",
+    "1. revise · Revise notes · v0.1.0\n2. outline · Outline notes · v0.1.1",
   );
   for (const patch of [{ order: ["absent"] }, { remove_skills: ["absent"] }])
     expect(await save({ description: "Changed", ...patch })).toContain(
@@ -213,7 +213,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     "Edited in GitHub.",
   );
   expect(await call("get_skill", { name: "outline" })).toContain(
-    "outline · v2 ·",
+    "outline · v0.1.1 ·",
   );
   expect(await call("delete", { kind: "stack", name: "writing" })).toBe(
     "Edited in GitHub.",
@@ -258,7 +258,7 @@ test("first-task guides can be tried without creating skills or recording use", 
     message: "Create a private skill",
   });
   expect(await call("use_skill", { name: "review-notes" })).toBe(
-    "Nimbase skill: review-notes · v1\n\nCheck the observed result.",
+    "Nimbase skill: review-notes · v0.1.0\n\nCheck the observed result.",
   );
   expect(await db.client.$count(skillUse)).toBe(beforeUses + 1);
 });
@@ -352,7 +352,7 @@ test("skill needs follow versions and combine in stack order", async () => {
     );
   await save({ needs });
   expect(await use()).toBe(
-    "Nimbase skill: review · v1\n\nNeeds, check before you start:\n- github: the gh command. Reads changes\nIf one is missing, tell the person what to add before you begin. A need with two options is met by either.\n\nRead notes.",
+    "Nimbase skill: review · v0.1.0\n\nNeeds, check before you start:\n- github: the gh command. Reads changes\nIf one is missing, tell the person what to add before you begin. A need with two options is met by either.\n\nRead notes.",
   );
   expect(await call("get_skill", { name: draft.name })).toContain(
     "Needs:\n- github: the gh command. Reads changes",
@@ -423,7 +423,7 @@ test("legacy needs files leave skill instructions readable", async () => {
     [],
   );
   expect(await call("use_skill", { name: "legacy" })).toBe(
-    "Nimbase skill: legacy · v1\n\nRead these.",
+    "Nimbase skill: legacy · v0.1.0\n\nRead these.",
   );
   expect(await (await owner.request("skills/legacy")).json()).toMatchObject({
     instructions: "Read these.",
@@ -460,10 +460,10 @@ test("loads recent changes for a returning person and agent and keeps private sk
   };
   await write("save_skill", { ...draft, name: "private-review" });
   expect(await read("save_skill", draft)).toBe(
-    "Saved v1 at http://localhost:5173/skills/review",
+    "Saved v0.1.0 at http://localhost:5173/skills/review",
   );
   const use = () => read("use_skill", { name: "review" });
-  expect(await use()).toBe("Nimbase skill: review · v1\n\nReview.");
+  expect(await use()).toBe("Nimbase skill: review · v0.1.0\n\nReview.");
   const prior = new Date("2020-01-02");
   await db.client
     .update(skillVersion)
@@ -488,11 +488,11 @@ test("loads recent changes for a returning person and agent and keeps private sk
       },
       { name: "review" },
     ),
-  ).toBe("Nimbase skill: review · v6\n\nReview.");
+  ).toBe("Nimbase skill: review · v0.1.5\n\nReview.");
   expect(await use()).toBe(
-    "Nimbase skill: review · v6\n\nChanged since you last used it:\n- v6 · Revise section 6 · Lark (Claude Code)\n- v5 · Revise section 5 · Lark (Claude Code)\n- v4 · Revise section 4 · Lark (Claude Code)\nAnd 2 earlier changes. See skill_history.\n\nReview.",
+    "Nimbase skill: review · v0.1.5\n\nChanged since you last used it:\n- v0.1.5 · Revise section 6 · Lark (Claude Code)\n- v0.1.4 · Revise section 5 · Lark (Claude Code)\n- v0.1.3 · Revise section 4 · Lark (Claude Code)\nAnd 2 earlier changes. See skill_history.\n\nReview.",
   );
-  expect(await use()).toBe("Nimbase skill: review · v6\n\nReview.");
+  expect(await use()).toBe("Nimbase skill: review · v0.1.5\n\nReview.");
 });
 
 test("Codex tool dependencies supply needs until explicitly overridden", async () => {

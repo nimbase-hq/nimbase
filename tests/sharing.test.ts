@@ -260,7 +260,7 @@ test("preview imports and follow their sources", async () => {
   );
   expect(await call("get_skill", { name: "notes" })).toContain("Team notes");
   const warning =
-    "notes had edits from your team. They are in version 2. Read it and the new version with get_skill, then call save_skill with a version that keeps both the upstream change and your team's edit.";
+    "notes had edits from your team. They are in version v0.1.1. Read it and the new version with get_skill, then call save_skill with a version that keeps both the upstream change and your team's edit.";
   expect(await update()).toContain(warning);
   expect(await call("get_stack", { name: "kit" })).toContain("old ·");
   expect(await skillUpdate()).toBe("Already up to date.");
@@ -271,9 +271,7 @@ test("preview imports and follow their sources", async () => {
     message: "Edit again",
   });
   revision = 3;
-  expect(await skillUpdate()).toContain(
-    warning.replace("version 2", "version 4"),
-  );
+  expect(await skillUpdate()).toContain(warning.replace("v0.1.1", "v0.1.3"));
   expect(
     await update({ add: ["extra"], update: ["new"], remove: ["old"] }),
   ).toContain("remove · old");

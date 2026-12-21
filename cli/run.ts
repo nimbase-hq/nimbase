@@ -59,10 +59,11 @@ const defaults = {
   },
 };
 const usage =
-  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version";
+  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--bump patch|minor|major] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version";
 type RecordEntry = {
   name: string;
   version: number;
+  semver?: string;
   hash: string;
   path?: string;
   alias?: boolean;
@@ -104,6 +105,7 @@ export async function run(
       allowPositionals: true,
       options: {
         version: { type: "boolean" },
+        ...(args[0] === "publish" ? { bump: { type: "string" as const } } : {}),
         help: { type: "boolean" },
         url: { type: "string" },
         ...(args[0] === "import"
@@ -366,6 +368,7 @@ export async function run(
       path: string,
       alias?: boolean,
       teamHash?: string,
+      semver?: string,
     ) {
       const digest = hash(files);
       const next = [...records];
@@ -373,6 +376,7 @@ export async function run(
       next.splice(i < 0 ? records.length : i, i < 0 ? 0 : 1, {
         name: n,
         version,
+        semver,
         hash: digest,
         modeAware: true,
         executablePaths: files
@@ -395,9 +399,18 @@ export async function run(
         ((files.every((f) => "content" in f) && hash(files, true) === r.hash) ||
           hash(files, false, process.platform, true) === r.hash)
       )
-        await record(r.name, r.version, files, path, r.alias, r.teamHash);
+        await record(
+          r.name,
+          r.version,
+          files,
+          path,
+          r.alias,
+          r.teamHash,
+          r.semver,
+        );
     }
-    const remote: { name: string; version: number }[] = await api("skills");
+    const remote: { name: string; version: number; semver?: string }[] =
+      await api("skills");
     if (command === "import") {
       const label = (p: string) =>
         "~" + p.slice(io.home.length).split(sep).join("/");
@@ -432,6 +445,7 @@ export async function run(
         remoteDigest?: string;
         notes?: string[];
         version?: number;
+        semver?: string;
         alias?: boolean;
       };
       const rows: Row[] = [];
@@ -486,6 +500,7 @@ export async function run(
             row.state = "failed";
             const detail = await api("skills/" + row.n);
             row.version = detail.version;
+            row.semver = detail.semver;
             row.state =
               hash(
                 [...detail.files, ...(detail.attachments ?? [])].filter(
@@ -591,27 +606,26 @@ export async function run(
           const digest = hash(files);
           if (digest !== r.digest) throw new Error("Local folder changed.");
           importDocument(textFiles(files), r.n);
-          const version =
+          const importedVersion =
             r.state === "new"
-              ? (
-                  await api("skills/" + r.n + "/files", {
-                    method: "PUT",
-                    body: JSON.stringify({
-                      ...(await uploadManifest(files)),
-                      message: "Import from this laptop",
-                      createOnly: true,
-                    }),
-                  })
-                ).version
-              : r.version!;
+              ? await api("skills/" + r.n + "/files", {
+                  method: "PUT",
+                  body: JSON.stringify({
+                    ...(await uploadManifest(files)),
+                    message: "Import from this laptop",
+                    createOnly: true,
+                  }),
+                })
+              : r;
           try {
             await record(
               r.n,
-              version,
+              importedVersion.version,
               files,
               r.folder,
               r.alias,
               supportsUploads ? undefined : hash(textFiles(files)),
+              importedVersion.semver,
             );
           } catch (e) {
             throw new Error(
@@ -743,7 +757,13 @@ export async function run(
             files: local,
             paths: ["base version unavailable"],
           };
-      return { team, plan, local, digest: hash(local) };
+      return {
+        team,
+        plan,
+        local,
+        baseSemver: base?.semver as string | undefined,
+        digest: hash(local),
+      };
     }
     async function install(
       folder: string,
@@ -865,6 +885,7 @@ export async function run(
         method: "PUT",
         body: JSON.stringify({
           ...(await uploadManifest(published)),
+          bump: values.bump,
           message: values.message ?? "Publish from the CLI",
           base: values.force ? undefined : base,
         }),
@@ -904,13 +925,18 @@ export async function run(
         folder,
         r?.alias && (await stat(folder))?.isSymbolicLink(),
         supportsUploads ? undefined : hash(textFiles(files)),
+        result.semver,
       );
       await link(n, folder);
       for (const note of meta.notes) io.write(n + " · " + note);
       io.write(
         remote.find((skill) => skill.name === n)?.version === result.version
           ? "Nothing changed."
-          : "Published " + n + " v" + result.version + ".",
+          : "Published " +
+              n +
+              " v" +
+              (result.semver ?? `0.${result.version}.0`) +
+              ".",
       );
       await reportSync();
       return 0;
@@ -960,18 +986,23 @@ export async function run(
     );
     for (const { n, r, team, state, prepared } of rows.filter(
       (x) => x.state !== "up to date",
-    ))
+    )) {
+      let versions = "";
+      if (!quiet && team?.semver && r && r.version !== team.version) {
+        const base = r.semver ?? prepared?.baseSemver;
+        versions = (base ? "  v" + base + " → " : "  ") + "v" + team.semver;
+      } else if (!quiet && team && r && r.version !== team.version)
+        versions = `  v0.${r.version}.0 → v0.${team.version}.0`;
       io.write(
         state +
           "   " +
           n +
-          (r && team && r.version !== team.version
-            ? "  v" + r.version + " → v" + team.version
-            : "") +
+          versions +
           (prepared?.plan.kind === "conflict"
             ? "  " + prepared.plan.paths.join(", ")
             : ""),
       );
+    }
     if (
       command === "sync" &&
       rows.some((row) => row.state === "needs a decision")
@@ -1052,7 +1083,15 @@ export async function run(
         io.write("Skipped changed folder " + n + ".");
         continue;
       }
-      await record(n, team!.version, files, folder, undefined, hash(detail));
+      await record(
+        n,
+        team!.version,
+        files,
+        folder,
+        undefined,
+        hash(detail),
+        team!.semver,
+      );
       await link(n, folder);
       count++;
     }

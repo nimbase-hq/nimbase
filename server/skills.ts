@@ -341,6 +341,7 @@ const columns = {
   name: skill.name,
   description: skill.description,
   version: version.number,
+  semver: version.version,
   message: version.message,
   createdAt: version.createdAt,
   authorName: sql<string>`coalesce(${version.commitAuthor},${user.name})`,
@@ -540,7 +541,7 @@ export async function skillSummaries(
   );
 }
 type Save =
-  | { kind: "restore"; version: number }
+  | { kind: "restore"; version: number | string }
   | { kind: "agent"; input: z.infer<typeof api.agentSave> }
   | { kind: "create"; input: z.infer<typeof api.createSkill> }
   | { kind: "update"; input: z.infer<typeof api.updateSkill> }
@@ -550,6 +551,7 @@ type Save =
       attachments?: api.Attachment[];
       files: File[];
       message: string;
+      bump?: z.infer<typeof api.bump>;
       base?: number;
       createOnly?: boolean;
     };
@@ -597,6 +599,7 @@ export async function saveSkill(
     let files: File[] = [];
     let skillId: string | undefined;
     let number = 1;
+    let latest: string | undefined;
     let message = "Create skill";
     const added = [
       ...(change.kind === "agent" || change.kind === "create"
@@ -737,12 +740,9 @@ export async function saveSkill(
         preserveEmptyNeeds(files);
         message = input.message?.trim() || "Update SKILL.md";
       } else if (change.kind === "restore") {
-        ({ files, attachments } = await historyVersion(
-          tx,
-          skillId,
-          change.version,
-        ));
-        message = "Restore v" + change.version;
+        const restored = await historyVersion(tx, skillId, change.version);
+        ({ files, attachments } = restored);
+        message = "Restore v" + restored.semver;
       } else if (change.kind === "files") {
         files = change.files;
         message = change.message.trim();
@@ -824,6 +824,7 @@ export async function saveSkill(
       );
       await tx.update(skill).set(fields).where(eq(skill.id, skillId));
       number = live.version + 1;
+      latest = live.semver;
       if (!origin && existing.repoId)
         await tx
           .update(githubRepo)
@@ -852,6 +853,14 @@ export async function saveSkill(
       .values({
         skillId,
         number,
+        version: api.nextVersion(
+          latest,
+          "input" in change
+            ? change.input.bump
+            : change.kind === "files"
+              ? change.bump
+              : undefined,
+        ),
         message,
         authorUserId: a.userId,
         commitAuthor: origin?.commitAuthor,
@@ -896,6 +905,7 @@ const historyFields = {
   commitAuthor: version.commitAuthor,
   commitUrl: version.commitUrl,
   number: version.number,
+  semver: version.version,
   message: version.message,
   authorName: sql<string>`coalesce(${version.commitAuthor},${user.name})`,
   authorAgent: version.authorAgent,
@@ -944,12 +954,27 @@ export async function history(db: Db, a: Access, name: string, agent = false) {
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
 }
-export async function historyVersion(db: Db, skillId: string, number: number) {
+export async function historyVersion(
+  db: Db,
+  skillId: string,
+  reference: string | number,
+) {
+  const value = String(reference).replace(/^v/, "");
+  const sequence = /^\d+$/.test(value) ? Number(value) : undefined;
+  if (sequence !== undefined && sequence > 2147483647)
+    throw new SkillError(404, "Version not found.");
   const [row] = await db
     .select({ ...historyFields, id: version.id })
     .from(version)
     .leftJoin(user, eq(user.id, version.authorUserId))
-    .where(and(eq(version.skillId, skillId), eq(version.number, number)));
+    .where(
+      and(
+        eq(version.skillId, skillId),
+        sequence === undefined
+          ? eq(version.version, value)
+          : eq(version.number, sequence),
+      ),
+    );
   if (!row) throw new SkillError(404, "Version not found.");
   const { id, ...fields } = row;
   return {
@@ -966,6 +991,7 @@ export async function publicSkill(db: Db, token: string) {
           name: skill.name,
           description: skill.description,
           version: version.number,
+          semver: version.version,
           createdAt: version.createdAt,
           id: version.id,
         })
@@ -1004,6 +1030,7 @@ export async function linkedStack(tx: Db, token: string) {
       name: skill.name,
       description: skill.description,
       version: version.number,
+      semver: version.version,
       createdAt: version.createdAt,
     })
     .from(stackSkill)

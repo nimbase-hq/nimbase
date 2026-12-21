@@ -277,6 +277,7 @@ export async function updateSkillFromSource(
         message: matches ? "Already up to date." : "Changed upstream.",
         edited,
         version: live.version,
+        semver: live.semver,
       };
     let unchanged = false;
     const saved = await saveSkill(
@@ -302,6 +303,7 @@ export async function updateSkillFromSource(
     return {
       edited,
       version: live.version,
+      semver: live.semver,
       message: unchanged ? "Already up to date." : "Updated from GitHub.",
     };
   });
@@ -387,7 +389,7 @@ export async function updateStackFromSource(
       changed: Row[] = [],
       removed: Row[] = [],
       skipped: string[] = [];
-    const edits: { name: string; version: number }[] = [];
+    const edits: { name: string; version: number; semver: string }[] = [];
     const applied: string[] = [];
     const requests = {
       add: new Set(input?.add),
@@ -459,7 +461,8 @@ export async function updateStackFromSource(
         changed.push(row);
         if (!select("update", row)) continue;
         base = live.version;
-        if (row.edited) edits.push({ name: row.name, version: base });
+        if (row.edited)
+          edits.push({ name: row.name, version: base, semver: live.semver });
       } else {
         const reuse = existing.find(
           (s) =>

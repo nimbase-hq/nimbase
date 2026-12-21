@@ -428,9 +428,9 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     });
     const detail = stackRepoDetail.parse(await action("/" + id));
     expect(detail.skills[0].patch).toContain("+Local line");
-    expect(
-      await call("list_stack_repos", { stack: "kit", repo: full }),
-    ).toContain("+Local line");
+    const report = await call("list_stack_repos", { stack: "kit", repo: full });
+    expect(report).toContain("+Local line");
+    expect(report).toContain("guide · base v0.1.3 · latest v0.1.4");
     const rejected = await req("/" + id + "/skills/guide/promote", "POST");
     expect(rejected.status).toBe(409);
     expect(await rejected.json()).toMatchObject({
@@ -491,7 +491,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         skill: "guide",
         action: "use_everywhere",
       }),
-    ).toContain("latest 7");
+    ).toContain("latest v0.1.6");
     expect(writes).toEqual([
       "PATCH /pulls/" + ledgerPull,
       "DELETE /git/refs/heads/nimbase/kit",

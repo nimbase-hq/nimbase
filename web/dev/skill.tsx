@@ -51,7 +51,7 @@ export function SkillPage({
             <h1 className="text-title font-mono font-semibold">code-review</h1>
             <p>{skills[1].description}</p>
             <p className="text-label text-ink-faint">
-              v13 · {skills[1].changed}
+              v0.1.12 · {skills[1].changed}
             </p>
           </div>
           <Button>Edit</Button>

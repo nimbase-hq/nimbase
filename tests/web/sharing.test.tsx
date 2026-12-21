@@ -44,6 +44,7 @@ const detail = {
   name: "review",
   description: "Review changes",
   version: 1,
+  semver: "0.1.0",
   authorName: "Fern Vale",
   authorAgent: null,
   createdAt: "2026-01-01T00:00:00Z",
@@ -486,6 +487,7 @@ test("compares versions, undoes the live version and restores a selection", asyn
   const second = {
     ...first,
     number: 2,
+    semver: "0.1.1",
     message: "Revise",
     authorAgent: "agent",
     files: [{ path: "guide.md", content: "Keep\nAfter\n" }],
@@ -499,7 +501,7 @@ test("compares versions, undoes the live version and restores a selection", asyn
   });
   await user.click(await screen.findByRole("tab", { name: "History" }));
   expect(await screen.findByText("1 line changed")).toBeTruthy();
-  const versionButton = await button("v2 · Revise");
+  const versionButton = await button("v0.1.1 · Revise");
   expect(versionButton.classList.contains("text-left")).toBe(true);
   const historyLayout = versionButton.closest("section")!.parentElement!;
   expect(historyLayout.classList.contains("flex-col")).toBe(true);
@@ -508,15 +510,20 @@ test("compares versions, undoes the live version and restores a selection", asyn
   expect(screen.getByText(/Fern's agent/)).toBeTruthy();
   expect(screen.getByText("Before").parentElement?.textContent).toBe("−Before");
   expect(screen.getByText("After").parentElement?.textContent).toBe("+After");
-  const third = { ...first, number: 3, message: "Restore v1" };
+  const third = {
+    ...first,
+    number: 3,
+    semver: "0.1.2",
+    message: "Restore v0.1.0",
+  };
   routes[path] = [third, second, first];
   routes[path + "/3"] = third;
   await user.click(await button("Undo"));
-  await screen.findByText("v3 compared with v2");
-  await user.click(await button("v1 · Create"));
+  await screen.findByText("v0.1.2 compared with v0.1.1");
+  await user.click(await button("v0.1.0 · Create"));
   expect(await screen.findByText("2 lines added")).toBeTruthy();
   await user.click(await button("Restore"));
-  await screen.findByText("v3 compared with v2");
+  await screen.findByText("v0.1.2 compared with v0.1.1");
   expect(
     fetch.mock.calls.filter(
       ([url, opts]) =>
@@ -1170,7 +1177,13 @@ test("links the commit hash beside the live repository version", async () => {
       },
     },
     "skills/review/versions": [
-      { ...detail, number: 2, commitUrl, message: "Revise draft" },
+      {
+        ...detail,
+        number: 2,
+        semver: "0.1.1",
+        commitUrl,
+        message: "Revise draft",
+      },
     ],
   });
   expect(
@@ -1178,7 +1191,7 @@ test("links the commit hash beside the live repository version", async () => {
   ).toBe(commitUrl);
   expect(screen.getByText("Commits on main")).toBeTruthy();
   expect(
-    screen.getByRole("button", { name: "v2 · Revise draft" }),
+    screen.getByRole("button", { name: "v0.1.1 · Revise draft" }),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 });
@@ -1539,7 +1552,7 @@ test("reads a public stack and member while signed out", async () => {
   ).toBe("/k/sample/action/signin");
   await user.click(screen.getByRole("link", { name: "review" }));
   expect(await screen.findByText("Review")).toBeTruthy();
-  expect(screen.getByText("v1 · 1 of 2 in bundle")).toBeTruthy();
+  expect(screen.getByText("v0.1.0 · 1 of 2 in bundle")).toBeTruthy();
 });
 test("confirms selected skills and skips taken names", async () => {
   const { user } = open("/k/sample", {
@@ -1692,6 +1705,7 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
           ? {
               ...s,
               latest: 6,
+              latestSemver: "0.1.5",
               patch: s.patch + "\\ No newline at end of file\n",
             }
           : s,
@@ -1711,8 +1725,8 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
   expect(screen.queryByText(/No newline at end of file/)).toBeNull();
   expect(screen.queryByText(/^@@/)).toBeNull();
   for (const value of [
-    "v5 → v6",
-    "v7 → v8",
+    "v0.1.4 → v0.1.5",
+    "v0.1.6 → v0.1.7",
     "Up to date",
     "Update open",
     "Needs a look",
@@ -1720,7 +1734,7 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
   ])
     expect(screen.getAllByText(value).length).toBeGreaterThan(0);
   expect(
-    screen.getByRole("row", { name: /run-tests v5 → v6 Edited here/ }),
+    screen.getByRole("row", { name: /run-tests v0.1.4 → v0.1.5 Edited here/ }),
   ).toBeTruthy();
   await user.click(await button("Use in every repo"));
   await screen.findByText(

@@ -14,10 +14,10 @@ const kind = z
 const name = skillName.describe("The skill or stack name.");
 const editedPreview =
   "edited by your team. Update it too: your team's version stays in its history, and the result says how to merge the edits back.";
-function teamEdit(name: string, version: number) {
+function teamEdit(name: string, version: string) {
   return (
     name +
-    " had edits from your team. They are in version " +
+    " had edits from your team. They are in version v" +
     version +
     ". Read it and the new version with get_skill, then call save_skill with a version that keeps both the upstream change and your team's edit."
   );
@@ -222,7 +222,7 @@ export const sharingOperations = [
         if (result.message === "Already up to date.") return result.message;
         return [
           result.message + " " + origin + "/skills/" + name,
-          ...(result.edited ? [teamEdit(name, result.version)] : []),
+          ...(result.edited ? [teamEdit(name, result.semver)] : []),
         ].join("\n");
       }
       const { web, applied, edits, remaining } = await updateStackFromSource(
@@ -270,7 +270,7 @@ export const sharingOperations = [
             : "Already up to date.",
         ...applied,
         ...web.skipped,
-        ...edits.map((e) => teamEdit(e.name, e.version)),
+        ...edits.map((e) => teamEdit(e.name, e.semver)),
       ].join("\n");
     },
   }),

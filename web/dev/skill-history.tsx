@@ -31,7 +31,7 @@ export default function History() {
         </section>
         <section className="min-w-0 flex-1 space-y-3">
           <h2 className="text-caption text-ink-faint flex justify-between font-medium">
-            v13 compared with v12
+            v0.1.12 compared with v0.1.11
             <span className="text-label text-ink-faint">2 files changed</span>
           </h2>
           <DiffBlock

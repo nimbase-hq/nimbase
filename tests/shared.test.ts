@@ -1,4 +1,4 @@
-import { needs } from "../shared/skills.js";
+import { needs, nextVersion, versionRef } from "../shared/skills.js";
 import { matchesAgent } from "../shared/agents.js";
 import { expect, test } from "vitest";
 import { healthSchema } from "../shared/health.js";
@@ -149,5 +149,19 @@ test.each(["children", "self and child", "self"])(
           name: source === "." ? "team-a" : source.split("/").at(-1),
         })),
       });
+  },
+);
+
+test("starts at 0.1.0 and bumps one component, resetting lower components", () => {
+  expect(nextVersion(undefined, "major")).toBe("0.1.0");
+  expect(nextVersion("0.3.9")).toBe("0.3.10");
+  expect(nextVersion("0.3.9", "minor")).toBe("0.4.0");
+  expect(nextVersion("0.3.9", "major")).toBe("1.0.0");
+});
+
+test.each([3, "3", "v3", "0.1.0", "v0.1.0"])(
+  "accepts version reference %s",
+  (reference) => {
+    expect(versionRef.parse(reference)).toBe(String(reference));
   },
 );

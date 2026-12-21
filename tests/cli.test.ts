@@ -31,8 +31,11 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     legacyServer = false;
   let cookie = owner.cookie,
     unsafe = false;
+  const historyRequests: string[] = [];
   const send: typeof fetch = async (input, init) => {
     const req = new Request(input, init);
+    if (new URL(req.url).pathname.includes("/versions/"))
+      historyRequests.push(req.url);
     if (legacyServer && new URL(req.url).pathname.startsWith("/api/blobs/"))
       return new Response("Not found", { status: 404 });
     if (new URL(req.url).pathname === "/api/sync" && req.method === "PUT") {
@@ -126,6 +129,7 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     const index = join(home, ".nimbase", "skills.json");
     const records = JSON.parse(await fs.readFile(index, "utf8"));
     const same = records.find((r: { name: string }) => r.name === "same");
+    delete records.find((r: { name: string }) => r.name === "both").semver;
     delete same.modeAware;
     same.hash = createHash("sha256")
       .update(
@@ -139,9 +143,13 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       .digest("hex");
     await fs.writeFile(index, JSON.stringify(records));
     await fs.writeFile(join(root, "same", ".DS_Store"), Buffer.from([255]));
+    for (const n of ["update", "both"]) await update(n);
+    historyRequests.length = 0;
+    expect(await command(["status"])).toBe(0);
+    expect(historyRequests).toEqual([]);
+    expect(output).toContain("update   both  v0.1.1");
     for (const n of ["changed", "both", "keep"])
       await fs.writeFile(join(root, n, "local"), "edit");
-    for (const n of ["update", "both"]) await update(n);
     for (const n of ["gone", "keep"])
       await owner.request("skills/" + n, "DELETE");
     await fs.mkdir(links, { recursive: true });
@@ -157,8 +165,8 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(reports).toBe(2);
     for (const line of [
       "1 up to date.",
-      "update   update  v1 → v2",
-      "can be merged   both  v1 → v2",
+      "update   update  v0.1.0 → v0.1.1",
+      "can be merged   both  v0.1.0 → v0.1.1",
       "changed here   changed",
       "removed   keep",
       "blocked   blocked",
@@ -202,7 +210,9 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await command(["publish", "fresh"])).toBe(1);
     expect(output.join(" ")).toContain("SKILL.md");
     expect(await command(["status"])).toBe(0);
-    expect(output).toContain("needs a decision   fresh  v1 → v2  SKILL.md");
+    expect(output).toContain(
+      "needs a decision   fresh  v0.1.0 → v0.1.1  SKILL.md",
+    );
     await fs.rm(join(root, "fresh"), { recursive: true });
     expect(await command(["status"])).toBe(0);
     expect(output.some((s) => s.startsWith("new   fresh"))).toBe(true);
@@ -285,14 +295,16 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(output).toContain(
       "blocked already exists in the team's registry. Use --force to publish this folder as its next version.",
     );
-    expect(await command(["publish", "blocked", "--force"])).toBe(0);
-    expect(output).toContain("Published blocked v2.");
+    expect(
+      await command(["publish", "blocked", "--force", "--bump", "major"]),
+    ).toBe(0);
+    expect(output).toContain("Published blocked v1.0.0.");
     await owner.request("skills/both", "PUT", {
       description: "Guide",
       instructions: "Third",
     });
     expect(await command(["publish", "both"])).toBe(0);
-    expect(output).toContain("Published both v4.");
+    expect(output).toContain("Published both v0.1.3.");
     expect(await fs.readFile(join(root, "both", "SKILL.md"), "utf8")).toContain(
       "Third",
     );
@@ -306,9 +318,10 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       "---\nname: local\ndescription: Guide\n---\nFirst",
     );
     expect(await command(["publish", "local"])).toBe(0);
+    expect(output).toContain("Published local v0.1.0.");
     await fs.writeFile(join(root, "local", "extra"), "text");
     expect(await command(["publish", "local", "-m", "Edit"])).toBe(0);
-    expect(output).toContain("Published local v2.");
+    expect(output).toContain("Published local v0.1.1.");
     expect(await command(["publish", "local"])).toBe(0);
     expect(output).toContain("Nothing changed.");
     if (db.kind !== "pglite") throw Error("Expected PGlite");
@@ -571,7 +584,7 @@ test("runs connector commands from the live tool schemas", async () => {
     expect(await command("save-skill", ...flags)).toBe(0);
     expect(methods).toEqual(["tools/list", "tools/call"]);
     expect(await command("skill-history", "--name", "trail")).toBe(0);
-    expect(write.mock.calls[0][0]).toContain("v1 · First");
+    expect(write.mock.calls[0][0]).toContain("v0.1.0 · First");
     const expected = await direct("tools/call", {
       name: "find_skills",
       arguments: { query: "trail" },
@@ -596,6 +609,8 @@ test("runs connector commands from the live tool schemas", async () => {
         "save-skill",
         "--description",
         "Updated",
+        "--bump",
+        "minor",
         "--json",
         "@" + json,
       ),
@@ -614,10 +629,10 @@ test("runs connector commands from the live tool schemas", async () => {
     ).toBe(0);
     expect(await command("use-skill", "--name", "trail")).toBe(0);
     expect(write).toHaveBeenCalledWith(
-      "Nimbase skill: trail · v3\n\nFollow the trail.",
+      "Nimbase skill: trail · v0.2.1\n\nFollow the trail.",
     );
     expect(
-      await command("restore-skill", "--name", "trail", "--version", "1"),
+      await command("restore-skill", "--name", "trail", "--version", "v0.1.0"),
     ).toBe(0);
     for (const [args, flag] of [
       [["use-skill"], "--name"],

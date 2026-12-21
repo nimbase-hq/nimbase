@@ -475,7 +475,7 @@ export const cases: Case[] = [
     "admin",
     "Undo the last change to the deploy skill.",
     "skill_history restore_skill",
-    "Expected v1 files restored in a new version",
+    "Expected v0.1.0 files restored in a new version",
     (c) => {
       const a = named(c.before, "deploy")!.versions,
         v = named(c.db, "deploy")?.versions.at(-1);

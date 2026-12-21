@@ -124,6 +124,7 @@ test("creates a workspace and saves isolated, numbered skill versions", async ()
   expect(created).toMatchObject({
     instructions: input.instructions,
     version: 1,
+    semver: "0.1.0",
     message: "Create skill",
     authorName: "Callum Fraser",
   });
@@ -145,6 +146,7 @@ test("creates a workspace and saves isolated, numbered skill versions", async ()
     expect(saved).toMatchObject({
       description: update.description,
       version: 2,
+      semver: "0.1.1",
       message: "Update SKILL.md",
     });
     expect(saved.files).toEqual(
@@ -410,20 +412,28 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
       { path: "b", content: "B", executable: true },
     ],
   };
-  expect((await call("save_skill", input)).content[0].text).toContain("v1");
+  expect((await call("save_skill", input)).content[0].text).toContain("v0.1.0");
   expect(
     (await call("save_skill", { ...input, files: [], delete_files: ["a"] }))
       .content[0].text,
-  ).toContain("v2");
+  ).toContain("v0.1.1");
   expect((await call("save_skill", { ...input, message: "" })).isError).toBe(
     true,
   );
   expect(
     (await call("find_skills", { query: "NOTES Draf" })).content[0].text,
-  ).toContain("v2");
+  ).toContain("v0.1.1");
   expect((await call("use_skill", { name: "draft" })).content[0].text).toBe(
-    "Nimbase skill: draft · v2\n\nWrite notes.\n\nOther files, read with use_skill and file:\n- b",
+    "Nimbase skill: draft · v0.1.1\n\nWrite notes.\n\nOther files, read with use_skill and file:\n- b",
   );
+  for (const version of [1, "0.1.0", "v0.1.0"]) {
+    expect(
+      (await call("get_skill", { name: "draft", version })).content[0].text,
+    ).toContain("v0.1.0 of v0.1.1");
+    expect(
+      await (await owner.request("skills/draft/versions/" + version)).json(),
+    ).toMatchObject({ number: 1, semver: "0.1.0" });
+  }
   const mode = async () =>
     (await (await owner.request("skills/draft")).json()).files.find(
       (f: { path: string }) => f.path === "b",
@@ -488,7 +498,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     await call("skill_history", { name: "draft" })
   ).content[0].text.split("\n");
   expect(historyLines).toHaveLength(2);
-  expect(historyLines[0]).toMatch(/^v2 .*Callum Fraser.*Claude Code/);
+  expect(historyLines[0]).toMatch(/^v0.1.1 .*Callum Fraser.*Claude Code/);
   expect((await call("skill_history", { name: "missing" })).isError).toBe(true);
   await client.query(
     "update skill_version_file set mode_known=false, executable=false where path='b' and version_id in (select v.id from skill_version v join skill s on s.id=v.skill_id where s.name='draft' and v.number=1)",
@@ -496,7 +506,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect(
     (await call("restore_skill", { name: "draft", version: 1 })).content[0]
       .text,
-  ).toMatch(/v3 .*\/skills\/draft$/);
+  ).toMatch(/v0.1.2 .*\/skills\/draft$/);
   expect(await mode()).toBe(true);
   expect(
     (
@@ -621,10 +631,10 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   const uploaded = await post(entries);
   expect(uploaded.status).toBe(200);
   expect(await uploaded.text()).toBe(
-    "Saved folder v1 at " + new URL(url).origin + "/skills/folder",
+    "Saved folder v0.1.0 at " + new URL(url).origin + "/skills/folder",
   );
   expect(await (await post(entries)).text()).toContain(
-    "folder is already up to date (v1).",
+    "folder is already up to date (v0.1.0).",
   );
   const detail = await (await owner.request("skills/folder")).json();
   expect(detail).toMatchObject({
@@ -1236,7 +1246,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     { on: false },
   ]);
   expect((await use()).content[0].text).toBe(
-    "Nimbase skill: guide · v1\n\nReady",
+    "Nimbase skill: guide · v0.1.0\n\nReady",
   );
   await creator.request(otherStack, "DELETE");
   await switchStack(true);
@@ -1398,7 +1408,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
       ).json(),
     ).toMatchObject({
       version: 3,
-      message: "Restore v1",
+      message: "Restore v0.1.0",
       instructions: "Ready",
       description: "Draft",
       authorName: "Ravi Subramanian",
@@ -1437,6 +1447,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     "files",
     "instructions",
     "name",
+    "semver",
     "version",
   ]);
   expect(published).toMatchObject({
@@ -1489,7 +1500,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
       });
       const loaded = (await use()).content[0].text;
       expect(loaded.split("\n")[0]).toBe(
-        "Nimbase skill: guide · v" + current.version,
+        "Nimbase skill: guide · v" + current.semver,
       );
       expect(loaded.endsWith("\n\nReady")).toBe(true);
       expect(await initialize()).toContain("- guide:");
@@ -1688,8 +1699,22 @@ test("limits CLI bearer access and checks folder versions", async () => {
         },
       ],
     });
-  expect(await (await put("one")).json()).toMatchObject({ version: 1 });
-  expect(await (await put("two", 1)).json()).toMatchObject({ version: 2 });
+  expect(await (await put("one")).json()).toMatchObject({
+    version: 1,
+    semver: "0.1.0",
+    modes: [{ path: "SKILL.md", executable: false }],
+  });
+  expect(await (await put("two", 1)).json()).toMatchObject({
+    version: 2,
+    semver: "0.1.1",
+  });
+  expect(
+    await (await call("skills/guide/versions/v0.1.0")).json(),
+  ).toMatchObject({ number: 1, semver: "0.1.0" });
+  expect(await (await call("skills/guide/versions/v2")).json()).toMatchObject({
+    number: 2,
+    semver: "0.1.1",
+  });
   expect((await put("three", 1)).status).toBe(409);
   expect(await (await call("skills/guide")).json()).toMatchObject({
     version: 2,
@@ -2135,6 +2160,7 @@ test("publishes current stack members and copies selected skills into another wo
     name,
     description: draft.description,
     version: 1,
+    semver: "0.1.0",
   });
   expect(await (await read()).json()).toEqual({
     name: "field",
@@ -2385,4 +2411,43 @@ test("validates needs files and includes declared needs in skill detail", async 
   expect((await (await owner.request("skills/review")).json()).needs).toEqual(
     needs,
   );
+});
+
+test("orders semantic versions by sequence and preserves exported files across restore", async () => {
+  const owner = await person("Vale", "versions@vale.example");
+  await owner.request("workspaces", "POST", { name: "Vale" });
+  const input = {
+    name: "outline",
+    description: "Outline notes",
+    instructions: "Draft",
+  };
+  const path = "skills/outline";
+  const create = await owner.request("skills", "POST", input);
+  expect((await create.json()).semver).toBe("0.1.0");
+  const exported = async () =>
+    unzipSync(
+      new Uint8Array(
+        await (await owner.request(path + "/download")).arrayBuffer(),
+      ),
+    );
+  const original = await exported();
+  expect(Object.keys(original)).toEqual(["outline/SKILL.md"]);
+  expect(strFromU8(original["outline/SKILL.md"])).toBe(
+    "---\nname: outline\ndescription: Outline notes\n---\n\nDraft",
+  );
+  for (const bump of ["minor", "major"]) {
+    await owner.request(path, "PUT", { ...input, instructions: bump, bump });
+  }
+  expect(
+    await (
+      await owner.request(path + "/restore", "POST", { version: "v0.1.0" })
+    ).json(),
+  ).toMatchObject({ version: 4, semver: "1.0.1", message: "Restore v0.1.0" });
+  expect(await exported()).toEqual(original);
+  expect(await (await owner.request(path + "/versions")).json()).toMatchObject([
+    { number: 4, semver: "1.0.1" },
+    { number: 3, semver: "1.0.0" },
+    { number: 2, semver: "0.2.0" },
+    { number: 1, semver: "0.1.0" },
+  ]);
 });

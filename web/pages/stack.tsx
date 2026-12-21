@@ -821,7 +821,7 @@ function Detail({ name }: { name: string }) {
                       </Link>
                     </TableCell>
                     <TableCell className="truncate">{s.description}</TableCell>
-                    <TableCell>v{s.version}</TableCell>
+                    <TableCell>v{s.semver}</TableCell>
                     <UsageCells row={s} />
                     {editable && !data.connection && (
                       <TableCell onClick={(e) => e.stopPropagation()}>

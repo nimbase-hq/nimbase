@@ -59,14 +59,37 @@ export const file = z.object({
   path: z.string(),
   content: z.string(),
 });
+export const bump = z.enum(["patch", "minor", "major"]);
+export const versionRef = z
+  .preprocess(
+    (value) =>
+      typeof value === "number" && Number.isSafeInteger(value)
+        ? String(value)
+        : value,
+    z
+      .string()
+      .regex(/^v?(?:[1-9]\d*|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/),
+  )
+  .meta({ type: "string" });
+export function nextVersion(
+  latest?: string,
+  change: z.infer<typeof bump> = "patch",
+) {
+  if (!latest) return "0.1.0";
+  const [major, minor, patch] = latest.split(".").map(BigInt);
+  if (change === "major") return `${major + 1n}.0.0`;
+  if (change === "minor") return `${major}.${minor + 1n}.0`;
+  return `${major}.${minor}.${patch + 1n}`;
+}
 export const createSkill = z.object({
+  bump: bump.optional(),
   name: skillName,
   description,
   instructions: z.string(),
   files: z.array(file).optional(),
 });
 export const updateSkill = createSkill
-  .pick({ description: true, instructions: true })
+  .pick({ description: true, instructions: true, bump: true })
   .extend({ message: z.string().optional() });
 export const listQuery = z.object({
   created: z.literal("me").optional(),
@@ -110,6 +133,7 @@ export const summary = z.object({
   name: skillName,
   description,
   version: z.number().int().positive(),
+  semver: z.string(),
   createdAt: z.iso.datetime(),
   authorName: z.string(),
   authorAgent: z.string().nullable(),
@@ -307,6 +331,8 @@ export const stackRepoDetail = deliveryRepo.extend({
     z.object({
       name: z.string(),
       base: z.number().nullable(),
+      baseSemver: z.string().nullable(),
+      latestSemver: z.string(),
       latest: z.number(),
       status: z.enum([...deliveryStatus.options, "edited"]),
       patch: z.string().optional(),

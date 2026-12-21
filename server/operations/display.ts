@@ -70,9 +70,9 @@ export async function sharing(
 export function skillLine(s: {
   name: string;
   description: string;
-  version: number;
+  semver: string;
 }) {
   return (
-    s.name + " · " + s.description.replace(/\s+/gu, " ") + " · v" + s.version
+    s.name + " · " + s.description.replace(/\s+/gu, " ") + " · v" + s.semver
   );
 }

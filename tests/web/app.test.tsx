@@ -114,6 +114,7 @@ const detail = {
   instructions:
     "# Notes\n\n| Step | Owner |\n| --- | --- |\n| Draft | Callum |",
   version: 1,
+  semver: "0.1.0",
   authorName: "Callum Fraser",
   authorAgent: null,
   createdAt: new Date().toISOString(),

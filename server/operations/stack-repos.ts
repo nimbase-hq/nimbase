@@ -117,8 +117,8 @@ function detail(r: Awaited<ReturnType<typeof delivery.repoDetail>>) {
     ...r.skills.map((s) =>
       [
         s.name,
-        "base " + (s.base ?? "none"),
-        "latest " + s.latest,
+        "base " + (s.baseSemver ? "v" + s.baseSemver : "none"),
+        "latest v" + s.latestSemver,
         statuses[s.status],
         s.patch,
       ]

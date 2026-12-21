@@ -255,7 +255,7 @@ export function createApp(
         /^\/api\/skills\/[^/]+\/attachments\/[a-f0-9]{64}$/.test(c.req.path)) ||
       (c.req.method === "GET" &&
         (c.req.path === "/api/session" ||
-          /^\/api\/skills\/[^/]+\/versions\/[1-9]\d*$/.test(c.req.path) ||
+          /^\/api\/skills\/[^/]+\/versions\/[^/]+$/.test(c.req.path) ||
           /^\/api\/skills(?:\/[^/]+)?$/.test(c.req.path))) ||
       (c.req.method === "PUT" &&
         (c.req.path === "/api/import" ||
@@ -711,6 +711,7 @@ export function createApp(
               name: row.name,
               description: row.description,
               version: row.version,
+              semver: row.semver,
               createdAt: row.createdAt,
               ...(await linkedFiles(tx, row.id)),
             };
@@ -747,6 +748,7 @@ export function createApp(
               name: m.name,
               description: m.description,
               version: m.version,
+              semver: m.semver,
             })),
           });
         },
@@ -2169,6 +2171,7 @@ export function createApp(
         files: z.array(z.union([api.file, api.attachment])),
         attachments: z.array(api.attachment).optional(),
         message: api.agentSave.shape.message,
+        bump: api.bump.optional(),
         base: z.number().int().positive().optional(),
         createOnly: z.boolean().optional(),
       }),
@@ -2473,7 +2476,7 @@ export function createApp(
           return historyVersion(
             tx,
             id,
-            z.coerce.number().int().positive().parse(c.req.param("number")),
+            api.versionRef.parse(c.req.param("number")),
           );
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -2484,7 +2487,7 @@ export function createApp(
     streamedJson(
       await saveSkill(db, c.get("access"), c.req.param("name"), {
         kind: "restore",
-        ...(await body(c, z.object({ version: z.number().int().positive() }))),
+        ...(await body(c, z.object({ version: api.versionRef }))),
       }),
     ),
   );

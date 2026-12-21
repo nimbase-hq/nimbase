@@ -99,7 +99,9 @@ function open({
         {
           name: "run-tests",
           latest: 2,
+          latestSemver: "0.1.1",
           base: 1,
+          baseSemver: "0.1.0",
           status: "edited",
           patch,
         },
@@ -151,7 +153,16 @@ function open({
         fullName,
         pr: null,
         status: "current",
-        skills: [{ name: "run-tests", latest: 2, base: 2, status: "current" }],
+        skills: [
+          {
+            name: "run-tests",
+            latest: 2,
+            latestSemver: "0.1.1",
+            base: 2,
+            baseSemver: "0.1.1",
+            status: "current",
+          },
+        ],
       });
     }
     return Response.json(responses[url.slice(5)] ?? []);

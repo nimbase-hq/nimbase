@@ -235,8 +235,8 @@ export async function upload(
         ),
     );
     const line = unchanged
-      ? `${name} is already up to date (v${saved.version}).`
-      : `Saved ${name} v${saved.version} at ${origin}/skills/${name}`;
+      ? `${name} is already up to date (v${saved.semver}).`
+      : `Saved ${name} v${saved.semver} at ${origin}/skills/${name}`;
     return new Response(
       line +
         (added

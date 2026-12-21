@@ -86,7 +86,7 @@ function Detail({ name }: { name: string }) {
                   <p role="alert">{action.error}</p>
                 )}
                 <p className="text-label text-ink-faint">
-                  v{data.version} ·{" "}
+                  v{data.semver} ·{" "}
                   {data.authorAgent
                     ? `${data.authorName.trim().split(/\s+/)[0]}'s agent`
                     : data.authorName}{" "}
@@ -341,6 +341,7 @@ export const publicSkill = skillDetail.pick({
   name: true,
   description: true,
   version: true,
+  semver: true,
   createdAt: true,
   instructions: true,
   files: true,
@@ -501,7 +502,7 @@ function PublicDetail({ token }: { token: string }) {
       <main className="space-y-4 p-6">
         <p>{data.description}</p>
         <p className="text-ink-faint">
-          v{data.version} · {ago(data.createdAt)}
+          v{data.semver} · {ago(data.createdAt)}
         </p>
         <Button asChild>
           <a download href={"/api/" + path + "/download"}>

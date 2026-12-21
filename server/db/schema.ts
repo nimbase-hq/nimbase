@@ -208,6 +208,7 @@ export const skillVersion = pgTable(
       .notNull()
       .references(() => skill.id, { onDelete: "cascade" }),
     number: integer().notNull(),
+    version: text().notNull(),
     message: text().notNull(),
     authorUserId: text("author_user_id").references(() => user.id, {
       onDelete: "set null",
@@ -218,7 +219,7 @@ export const skillVersion = pgTable(
     authorAgent: text("author_agent"),
     createdAt: created(),
   },
-  (t) => [unique().on(t.skillId, t.number)],
+  (t) => [unique().on(t.skillId, t.number), unique().on(t.skillId, t.version)],
 );
 export const blob = pgTable("blob", {
   hash: text().primaryKey(),

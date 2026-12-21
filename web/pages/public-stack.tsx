@@ -15,6 +15,7 @@ const memberSchema = publicSkill.pick({
   name: true,
   description: true,
   version: true,
+  semver: true,
 });
 const schema = z.object({
   name: z.string(),
@@ -141,7 +142,7 @@ function Page({ token, member }: { token: string; member?: string }) {
                               </Link>
                             </td>
                             <td>{s.description}</td>
-                            <td>v{s.version}</td>
+                            <td>v{s.semver}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -173,7 +174,7 @@ function Member({ path, position }: { path: string; position: string }) {
           <p>{data.description}</p>
           <div className="flex items-center justify-between">
             <span>
-              v{data.version} · {position}
+              v{data.semver} · {position}
             </span>
             <Download path={path} />
           </div>
