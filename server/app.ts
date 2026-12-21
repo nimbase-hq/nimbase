@@ -135,6 +135,7 @@ import {
   lockWorkspace,
   type Db,
   listSkills,
+  skillSummaries,
   usageReport,
   readSkill,
   detail as skillDetail,
@@ -259,6 +260,7 @@ export function createApp(
         /^\/api\/skills\/[^/]+\/attachments\/[a-f0-9]{64}$/.test(c.req.path)) ||
       (c.req.method === "GET" &&
         (c.req.path === "/api/session" ||
+          /^\/api\/stacks\/[^/]+\/members$/.test(c.req.path) ||
           /^\/api\/skills\/[^/]+\/versions\/[^/]+$/.test(c.req.path) ||
           /^\/api\/skills(?:\/[^/]+)?$/.test(c.req.path))) ||
       (c.req.method === "PUT" &&
@@ -2217,6 +2219,7 @@ export function createApp(
         c.req.query("shared") === "me",
         !!c.get("connector"),
         c.req.query("archived") === "only",
+        c.req.query("locked") === "1",
       ),
     );
   });
@@ -2288,14 +2291,32 @@ export function createApp(
   });
   app.get("/api/skills/:name/attachments/:hash", async (c) =>
     attachmentDownload(
-      (
-        await readSkill(
-          db,
-          c.get("access"),
-          c.req.param("name"),
-          !!c.get("connector"),
-        )
-      ).attachments,
+      c.req.query("version")
+        ? (
+            await db.transaction(async (tx) => {
+              const p = await skillPermission(
+                tx,
+                c.get("access"),
+                c.req.param("name"),
+                skill,
+                !!c.get("connector"),
+                c.req.query("locked") === "1",
+              );
+              return historyVersion(
+                tx,
+                p.id,
+                api.versionRef.parse(c.req.query("version")),
+              );
+            })
+          ).attachments
+        : (
+            await readSkill(
+              db,
+              c.get("access"),
+              c.req.param("name"),
+              !!c.get("connector"),
+            )
+          ).attachments,
       c.req.param("hash"),
     ),
   );
@@ -2697,18 +2718,23 @@ export function createApp(
     streamedJson(
       await db.transaction(
         async (tx) => {
-          const { id } = await skillPermission(
+          const { id, state } = await skillPermission(
             tx,
             c.get("access"),
             c.req.param("name"),
             skill,
             !!c.get("connector"),
+            c.req.query("locked") === "1",
           );
-          return historyVersion(
-            tx,
-            id,
-            api.versionRef.parse(c.req.param("number")),
-          );
+          return {
+            state,
+            ...(await historyVersion(
+              tx,
+              id,
+              api.versionRef.parse(c.req.param("number")),
+              c.req.query("metadata") === "1",
+            )),
+          };
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
@@ -2795,6 +2821,38 @@ export function createApp(
       { on } = await body(c, z.object({ on: z.boolean() }));
     return c.json(await setStackOn(db, a, c.req.param("name"), on));
   });
+  app.get("/api/stacks/:name/members", async (c) =>
+    c.json(
+      await db.transaction(async (tx) => {
+        const p = await skillPermission(
+          tx,
+          c.get("access"),
+          c.req.param("name"),
+          stack,
+        );
+        const names = (await stackMembers(tx, p.id)).map((s) => s.name);
+        const visible = await skillSummaries(
+          tx,
+          c.get("access"),
+          false,
+          false,
+          names,
+          !!c.get("connector"),
+          undefined,
+          "show",
+        );
+        return {
+          names: visible
+            .filter((s) => s.state !== "archived")
+            .map((s) => s.name),
+          archived: visible
+            .filter((s) => s.state === "archived")
+            .map((s) => s.name),
+          skipped: names.length - visible.length,
+        };
+      }),
+    ),
+  );
   app.on(["GET", "PUT", "DELETE"], "/api/stacks/:name", async (c) => {
     const a = c.get("access");
     const result = await db.transaction(async (tx) => {

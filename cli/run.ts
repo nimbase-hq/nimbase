@@ -1,3 +1,9 @@
+import {
+  projectCommands,
+  projectHelp,
+  project,
+  ProjectError,
+} from "./project.js";
 import { retirementNote, type Retirement } from "../shared/skills.js";
 import { planItem } from "../shared/sync/plan.js";
 import type { Copy } from "../shared/sync/merge.js";
@@ -29,8 +35,10 @@ import {
   textFiles,
 } from "./files.js";
 const defaults = {
+  platform: process.platform,
   fetch: globalThis.fetch,
   home: homedir(),
+  cwd: () => process.cwd(),
   env: process.env,
   terminal: !!process.stdin.isTTY,
   write: console.log,
@@ -60,7 +68,8 @@ const defaults = {
   },
 };
 const usage =
-  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--bump patch|minor|major] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version";
+  "Usage: nimbase login [--url <address>]\n       nimbase logout\n       nimbase status\n       nimbase sync [--yes | --quiet]\n       nimbase auto-sync [--off]\n       nimbase import [--dry-run] [--yes] [--only <name,name>]\n       nimbase publish <name> [-m <message>] [--bump patch|minor|major] [--force]\n       nimbase commands\n       nimbase <command> [--flag value]\n       nimbase --help | --version" +
+  projectHelp;
 type RecordEntry = {
   name: string;
   version: number;
@@ -84,10 +93,37 @@ export async function run(
       reportedEnvironment = true;
     });
   class Unavailable extends Error {}
+  class AuthenticationRequired extends Unavailable {}
   class UnsupportedBlobRoute extends Error {}
+  const isProject = projectCommands.includes(args[0]);
+  const projectToken = isProject
+    ? io.env.NIMBASE_TOKEN || undefined
+    : undefined;
+  const json = isProject && args.includes("--json");
+  function projectCode(e: unknown): string {
+    if (!(e instanceof Error)) return "error";
+    if (
+      /^(ERR_PARSE_ARGS|ERR_INVALID_URL$)/.test(
+        (e as NodeJS.ErrnoException).code ?? "",
+      )
+    )
+      return "usage";
+    if (e instanceof ProjectError) return e.code;
+    if (e.cause instanceof Error) return projectCode(e.cause);
+    if (e.cause === 404) return "not_found";
+    if (
+      e.cause === 401 ||
+      e.cause === 403 ||
+      e instanceof AuthenticationRequired
+    )
+      return "auth";
+    if (e instanceof Unavailable || e instanceof TypeError) return "network";
+    return "error";
+  }
   let quiet = false;
   try {
     const local = [
+      ...projectCommands,
       "login",
       "logout",
       "publish",
@@ -105,6 +141,23 @@ export async function run(
       args: remoteCommand ? [args[0]] : args,
       allowPositionals: true,
       options: {
+        ...(isProject
+          ? {
+              json: { type: "boolean" as const },
+              ...(args[0] === "install"
+                ? { frozen: { type: "boolean" as const } }
+                : {}),
+              ...(args[0] === "add"
+                ? {
+                    target: {
+                      type: "string" as const,
+                      multiple: true as const,
+                    },
+                    stack: { type: "string" as const },
+                  }
+                : {}),
+            }
+          : {}),
         version: { type: "boolean" },
         ...(args[0] === "publish" ? { bump: { type: "string" as const } } : {}),
         help: { type: "boolean" },
@@ -130,8 +183,7 @@ export async function run(
     }
     if (
       (!remoteCommand && !local.includes(command)) ||
-      extra.length ||
-      (command === "publish" ? !arg : arg)
+      (!isProject && (extra.length || (command === "publish" ? !arg : arg)))
     )
       throw new Error(usage);
     const config = io.env.NIMBASE_HOME || join(io.home, ".nimbase"),
@@ -167,9 +219,20 @@ export async function run(
       io.write = () => {};
     }
     let auth: Auth;
-    if (command !== "login") {
+    if (projectToken !== undefined) {
+      auth = {
+        address: new URL(
+          values.url ?? io.env.NIMBASE_URL ?? "https://skills.nimbase.ai",
+        ).origin,
+        accessToken: projectToken,
+        refreshToken: "",
+        clientId: "",
+        tokenEndpoint: "",
+        expiry: Infinity,
+      };
+    } else if (command !== "login") {
       if (!(await stat(authPath)))
-        throw new Unavailable("Sign in first with nimbase login.");
+        throw new AuthenticationRequired("Sign in first with nimbase login.");
       auth = JSON.parse(await fs.readFile(authPath, "utf8"));
     }
     let limits = fileLimits;
@@ -192,18 +255,20 @@ export async function run(
           });
       let res = refresh || auth.expiry <= Date.now() ? null : await send();
       if (!res || res.status === 401) {
+        if (projectToken !== undefined)
+          throw new AuthenticationRequired("NIMBASE_TOKEN was rejected.");
         try {
           auth = await exchange(io.fetch, auth, {
             grant_type: "refresh_token",
             refresh_token: auth.refreshToken,
           });
         } catch {
-          throw new Unavailable("Sign in again with nimbase login.");
+          throw new AuthenticationRequired("Sign in again with nimbase login.");
         }
         await save(authPath, auth);
         res = await send();
         if (res.status === 401)
-          throw new Unavailable("Sign in again with nimbase login.");
+          throw new AuthenticationRequired("Sign in again with nimbase login.");
       }
       if (path.includes("/attachments/") && res.status === 302) {
         const location = res.headers.get("location");
@@ -214,7 +279,7 @@ export async function run(
         });
       }
       const receivedLimits = res.headers.get("X-Skill-Limits");
-      if (receivedLimits && path === "/api/skills")
+      if (receivedLimits && path.split("?")[0] === "/api/skills")
         limits = limitsSchema.parse(JSON.parse(receivedLimits));
       if (res.status === 404 && path === "/api/blobs/prepare")
         throw new UnsupportedBlobRoute();
@@ -245,6 +310,51 @@ export async function run(
       return await connector(command, args.slice(1), request, io.write);
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
+    if (isProject) {
+      const result = await project(
+        command,
+        arg ? [arg, ...extra] : [],
+        {
+          stack: typeof values.stack === "string" ? values.stack : undefined,
+          target: Array.isArray(values.target) ? values.target : undefined,
+          force: values.force,
+          frozen: !!values.frozen,
+        },
+        io.cwd(),
+        io.home,
+        api,
+        async (n, v) => {
+          const path = "skills/" + n + "/versions/" + v;
+          const detail = await api(path + "?locked=1");
+          return {
+            files: await materialize(
+              n,
+              [...detail.files, ...detail.attachments],
+              [],
+              v,
+            ),
+            state: detail.state,
+          };
+        },
+        io.platform,
+      );
+      if (json)
+        io.write(
+          JSON.stringify(
+            values.frozen && result.status === 3
+              ? {
+                  ok: false,
+                  error: {
+                    code: "changed",
+                    message: result.lines.join("\n"),
+                  },
+                }
+              : { ok: true, data: result.data },
+          ),
+        );
+      else for (const line of result.lines) io.write(line);
+      return result.status;
+    }
     let supportsUploads = true;
     function legacyManifest(files: LocalFile[]) {
       if (files.some((f) => "bytes" in f))
@@ -718,7 +828,12 @@ export async function run(
         ...(detail.attachments ?? []),
       ];
     }
-    async function materialize(n: string, copy: Copy, local: LocalFile[]) {
+    async function materialize(
+      n: string,
+      copy: Copy,
+      local: LocalFile[],
+      version?: string,
+    ) {
       const files: LocalFile[] = [];
       for (const file of copy) {
         if ("content" in file) {
@@ -729,12 +844,18 @@ export async function run(
         const bytes: Buffer =
           cached && "bytes" in cached
             ? cached.bytes
-            : await api("skills/" + n + "/attachments/" + file.hash);
+            : await api(
+                "skills/" +
+                  n +
+                  "/attachments/" +
+                  file.hash +
+                  (version ? "?version=" + version + "&locked=1" : ""),
+              );
         if (
           bytes.length !== file.size ||
           createHash("sha256").update(bytes).digest("hex") !== file.hash
         )
-          throw new Error("Attachment hash mismatch.");
+          throw new ProjectError("integrity", "Attachment hash mismatch.");
         files.push({ ...file, bytes });
       }
       return files;
@@ -1109,7 +1230,17 @@ export async function run(
     return 0;
   } catch (e) {
     if (quiet && e instanceof Unavailable) return 0;
-    io.error(e instanceof Error ? e.message : String(e));
+    if (json)
+      io.write(
+        JSON.stringify({
+          ok: false,
+          error: {
+            code: projectCode(e),
+            message: e instanceof Error ? e.message : String(e),
+          },
+        }),
+      );
+    else io.error(e instanceof Error ? e.message : String(e));
     return 1;
   }
 }

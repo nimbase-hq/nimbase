@@ -4,7 +4,7 @@ import { sql, eq } from "drizzle-orm";
 import { unzipSync } from "fflate";
 import { test, expect } from "vitest";
 import { blob, pendingUpload } from "../server/db/schema.js";
-import { app, person, connector, db } from "./app.js";
+import { app, person, connector, connection, db } from "./app.js";
 
 test("versions, links and workspace copies retain attachment bytes until their last reference is removed", async () => {
   const owner = await person("Sedge", "sedge@fen.example");
@@ -204,4 +204,52 @@ test("pending bytes expire, count against the owner's quota and cannot authorize
       })
     ).status,
   ).toBe(400);
+});
+
+test("archived project attachments require a locked version and stacks identify archived members", async () => {
+  const owner = await person("Ibis", "ibis@reeds.example");
+  await owner.request("workspaces", "POST", { name: "Reeds" });
+  const bytes = new Uint8Array([0, 9]);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  await owner.request("blobs/prepare", "POST", [{ hash, size: bytes.length }]);
+  await app.request("/api/blobs/" + hash, {
+    method: "PUT",
+    body: bytes,
+    headers: { cookie: owner.cookie },
+  });
+  await owner.request("skills/reeds/files", "PUT", {
+    files: [
+      {
+        path: "SKILL.md",
+        content: "---\nname: reeds\ndescription: Guide\n---\nRead.",
+      },
+    ],
+    attachments: [{ hash, size: bytes.length, path: "icon.bin" }],
+    message: "Add guide",
+  });
+  await owner.request("stacks", "POST", {
+    name: "kit",
+    description: "Guide kit",
+  });
+  await owner.request("stacks/kit", "PUT", { skills: ["reeds"] });
+  await owner.request("skills/reeds/state", "PUT", { state: "archived" });
+  const { token } = await connection(
+    async (input, init) => app.fetch(new Request(input, init)),
+    owner.cookie,
+    "Nimbase CLI",
+  );
+  const get = (path: string) =>
+    app.request("/api/" + path, {
+      headers: { authorization: "Bearer " + token },
+    });
+  const path = "skills/reeds/attachments/" + hash + "?version=0.1.0";
+  expect((await get(path)).status).toBe(404);
+  expect(
+    new Uint8Array(await (await get(path + "&locked=1")).arrayBuffer()),
+  ).toEqual(bytes);
+  expect(await (await get("stacks/kit/members")).json()).toEqual({
+    names: [],
+    archived: ["reeds"],
+    skipped: 0,
+  });
 });

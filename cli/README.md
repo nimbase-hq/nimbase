@@ -37,6 +37,10 @@ Import scans the user-level skills folders for Agents, Claude, Codex and Cursor.
 
 `publish` stops if the team's copy changed since your last sync. Add `--force` to send it anyway.
 
+## Project skills
+
+Run `nimbase add <name>[@<version>]` or `nimbase add --stack <stack>`. Repeat `--target <dir>` to add installation folders. Commit `nimbase.json` and `nimbase.lock`. Use `nimbase install --frozen` on a signed-in laptop to install the locked versions. Run `nimbase outdated` to check for updates, `nimbase update` to advance floating versions and `nimbase remove <name>` to remove a skill.
+
 ## Connector commands
 
 Every connector tool is also a command. Run `nimbase commands` to list them. Use `@file` to read a value from disk.

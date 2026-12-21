@@ -45,6 +45,7 @@ export async function readFiles(
   limits = fileLimits,
   reportSkipped?: () => void,
   platform = process.platform,
+  includeAll: boolean | "project" = false,
 ) {
   const files: LocalFile[] = [];
   let total = 0;
@@ -55,11 +56,18 @@ export async function readFiles(
     for (const item of await fs.readdir(join(root, prefix), {
       withFileTypes: true,
     })) {
-      if (environmentFile(item.name)) {
+      if (!includeAll && environmentFile(item.name)) {
         skippedEnvironment = true;
         continue;
       }
-      if (item.isFile() && item.name === ".DS_Store") continue;
+      if (!includeAll && item.isFile() && item.name === ".DS_Store") continue;
+      if (
+        includeAll === "project" &&
+        item.isFile() &&
+        ([".DS_Store", "Thumbs.db", "desktop.ini"].includes(item.name) ||
+          item.name.startsWith("._"))
+      )
+        continue;
       const path = prefix + item.name;
       if (item.isDirectory()) await walk(path + "/");
       else if (item.isFile()) {

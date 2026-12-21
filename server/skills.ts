@@ -142,6 +142,7 @@ export async function skillPermission(
   name: string,
   resource: typeof skill | typeof stack = skill,
   agent = false,
+  includeArchived = false,
 ) {
   const p = await access(db, a, resource);
   const [row] = await db
@@ -157,7 +158,7 @@ export async function skillPermission(
       and(
         p.scope,
         eq(resource.name, name),
-        agent && resource === skill
+        agent && !includeArchived && resource === skill
           ? sql`${skill.state} <> 'archived'`
           : undefined,
         agent ? p.reachesAgents : undefined,
@@ -549,6 +550,7 @@ export async function listSkills(
   shared = false,
   agent = false,
   archivedOnly = false,
+  showArchived = false,
 ) {
   return db.transaction(
     (tx) =>
@@ -560,7 +562,7 @@ export async function listSkills(
         undefined,
         agent,
         undefined,
-        archivedOnly && !agent ? "only" : "hide",
+        showArchived ? "show" : archivedOnly && !agent ? "only" : "hide",
       ),
     {
       isolationLevel: "repeatable read",
@@ -1021,6 +1023,7 @@ export async function historyVersion(
   db: Db,
   skillId: string,
   reference: string | number,
+  metadataOnly = false,
 ) {
   const value = String(reference).replace(/^v/, "");
   const sequence = /^\d+$/.test(value) ? Number(value) : undefined;
@@ -1042,8 +1045,8 @@ export async function historyVersion(
   const { id, ...fields } = row;
   return {
     ...fields,
-    files: await versionFiles(db, id),
-    attachments: await versionAttachments(db, id),
+    files: metadataOnly ? [] : await versionFiles(db, id),
+    attachments: metadataOnly ? [] : await versionAttachments(db, id),
   };
 }
 export async function publicSkill(db: Db, token: string) {
