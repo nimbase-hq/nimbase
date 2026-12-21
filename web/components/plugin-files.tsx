@@ -34,7 +34,10 @@ export function RunningFiles({
       <summary className="text-ink">
         {g.label.startsWith("and ")
           ? g.label
-          : g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s")}
+          : (g.count ?? g.paths.length) +
+            " " +
+            g.label +
+            ((g.count ?? g.paths.length) === 1 ? "" : "s")}
       </summary>
       {g.paths.map((path) => (
         <p className="font-mono" key={path}>

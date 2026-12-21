@@ -101,6 +101,7 @@ export async function selectPluginFiles<
     scans: SelectionScan[];
     hash: (entries: T[]) => string;
   },
+  agentRoots?: Set<string>,
 ) {
   const prefix = root ? root + "/" : "";
   const skills = entries
@@ -159,7 +160,7 @@ export async function selectPluginFiles<
     "workflows",
     "themes",
   ];
-  const roots = new Set(components);
+  const roots = new Set([...components, ...(agentRoots ?? [])]);
   const configs = new Set([
     "agents",
     "commands",
@@ -414,6 +415,7 @@ export async function preparePluginFiles(
   files: IncomingFile[],
   notes: string[],
   backfill = false,
+  agentRoots?: Set<string>,
 ) {
   const missing = manifests(stack)
     .filter((m) => !files.some((f) => hostPath(f.path) === m.path))
@@ -427,6 +429,8 @@ export async function preparePluginFiles(
     "",
     async (entries) => entries.map((e) => e.bytes),
     new Set(files.map((f) => f.path)),
+    undefined,
+    agentRoots,
   );
   notes.push(...selected.skipped);
   return selected.files.map((f) => f.entry);
@@ -540,7 +544,9 @@ export function isManifest(path: string) {
 
 async function storedSummaryFiles(db: Db, id: string) {
   const refs = await storedPluginFiles(db, id);
-  const manifests = refs.filter((f) => isManifest(f.path));
+  const manifests = refs.filter(
+    (f) => isManifest(f.path) || /^\.?mcp\.json$/.test(hostPath(f.path)),
+  );
   const contents = await resolveText(
     db,
     manifests.filter((f) => !f.binary),
@@ -548,6 +554,16 @@ async function storedSummaryFiles(db: Db, id: string) {
   const text = new Map(contents.map((f) => [f.path, f.content]));
   for (const f of manifests.filter((f) => f.binary))
     text.set(f.path, (await blobStore(db).get(f.hash)).toString());
+  const declared = configPaths(
+    manifests.map((f) => ({ ...f, content: text.get(f.path) })),
+  );
+  for (const file of await resolveText(
+    db,
+    refs.filter(
+      (f) => !f.binary && declared.has(hostPath(f.path)) && !text.has(f.path),
+    ),
+  ))
+    text.set(file.path, file.content);
   return refs.map((f) => ({ ...f, content: text.get(f.path) }));
 }
 
@@ -629,12 +645,12 @@ export async function storedMemberFiles(db: Db, id: string, bodies = true) {
 export async function storedPluginSummary(
   db: Db,
   id: string,
-  hasServer = false,
+  servers: string[] = [],
   agents: string[] = [],
 ) {
   const roots = await storedSummaryFiles(db, id);
   const members = await storedMemberFiles(db, id, false);
-  if (!hasServer && !agents.length)
+  if (!servers.length && !agents.length)
     return pluginSummary([...roots, ...members]);
   const files = new Map(
     roots
@@ -644,9 +660,21 @@ export async function storedPluginSummary(
   for (const manifest of manifests({ name: "", description: "" }))
     if (!files.has(manifest.path)) files.set(manifest.path, manifest);
   const paths = agents.map((name) => "agents/" + name + ".md");
-  if (hasServer) paths.push(".mcp.json", "mcp.json");
+  let serverCount: number | undefined;
+  if (servers.length) {
+    const names = [
+      ...configurationServers(roots).map((s) => s.name),
+      ...servers,
+    ];
+    serverCount = new Set(names).size;
+    const content = JSON.stringify({
+      mcpServers: Object.fromEntries(names.map((name) => [name, {}])),
+    });
+    for (const path of [".mcp.json", "mcp.json"])
+      files.set(path, { path, content });
+  }
   for (const path of paths) files.set(path, { path });
-  return pluginSummary([...files.values(), ...members]);
+  return pluginSummary([...files.values(), ...members], serverCount);
 }
 
 export async function storedRunningCode(
@@ -673,7 +701,45 @@ type PluginFile = {
   hash?: string;
   executable?: boolean;
 };
-export function runningCode(files: PluginFile[]) {
+export function configPaths(files: PluginFile[]) {
+  const configs = new Set(["mcp.json", ".mcp.json"]);
+  for (const f of files.filter((f) => isManifest(f.path))) {
+    try {
+      for (const path of paths(
+        JSON.parse(f.content ?? f.bytes?.toString() ?? "").mcpServers,
+      ))
+        configs.add(hostPath(path));
+    } catch {
+      continue;
+    }
+  }
+  return configs;
+}
+export function configurationServers(files: PluginFile[]) {
+  const servers = new Map<string, boolean>();
+  const declared = configPaths(files);
+  for (const f of files) {
+    if (!declared.has(hostPath(f.path)) && !isManifest(f.path)) continue;
+    try {
+      const value = JSON.parse(f.content ?? f.bytes?.toString() ?? "");
+      const configs = value?.mcpServers ?? (isManifest(f.path) ? null : value);
+      if (!configs || Array.isArray(configs) || typeof configs !== "object")
+        continue;
+      for (const [name, config] of Object.entries(configs)) {
+        if (!config || typeof config !== "object") continue;
+        const runs =
+          "command" in config &&
+          typeof config.command === "string" &&
+          !!config.command.trim();
+        servers.set(name, !!servers.get(name) || runs);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return [...servers].map(([name, runs]) => ({ name, runs }));
+}
+export function runningCode(files: PluginFile[], serverCount?: number) {
   const categories = [
     {
       label: "hook",
@@ -811,11 +877,22 @@ export function runningCode(files: PluginFile[]) {
   const rows = Array.from(entries, ([path, value]) => [path, ...value]);
   const summary = categories
     .filter((g) => g.files.size)
-    .map((g) => ({ label: g.label, paths: [...g.files].sort() }));
+    .map((g) => {
+      const count =
+        g.key === "mcpServers"
+          ? (serverCount ?? configurationServers(files).length)
+          : undefined;
+      return {
+        label: count === 0 ? "MCP configuration file" : g.label,
+        paths: [...g.files].sort(),
+        ...(count && { count }),
+      };
+    });
   let description = summary
-    .map(
-      (g) => g.paths.length + " " + g.label + (g.paths.length === 1 ? "" : "s"),
-    )
+    .map((g) => {
+      const count = g.count ?? g.paths.length;
+      return count + " " + g.label + (count === 1 ? "" : "s");
+    })
     .join(", ");
   if (summary.length && (other.length || skillPaths.length)) {
     const extras = [
@@ -885,12 +962,12 @@ export function changeGroups(
   }
   return [...groups].map(([label, changes]) => ({ label, changes }));
 }
-export function pluginSummary(files: PluginFile[]) {
+export function pluginSummary(files: PluginFile[], serverCount?: number) {
   const paths = files
     .filter((f) => f.folder === undefined)
     .map((f) => f.path)
     .sort();
-  const { summary, description, fingerprint } = runningCode(files);
+  const { summary, description, fingerprint } = runningCode(files, serverCount);
   const running = { summary, description, fingerprint };
   const configs = new Set(
     running.summary.find((g) => g.label === "hook")?.paths,
@@ -941,7 +1018,9 @@ export async function pluginBundle(
   prefix = "",
 ) {
   const stored = (await storedPluginFiles(db, stack.id)).filter(
-    (f) => !marketplaceFile(f.path),
+    (f) =>
+      !marketplaceFile(f.path) &&
+      !members.some((m) => m.kind === "agent" && m.folder === f.path),
   );
   const files = await resolveText(
     db,
@@ -955,19 +1034,35 @@ export async function pluginBundle(
     } catch {
       continue;
     }
-    if (
-      value &&
-      typeof value === "object" &&
-      !Array.isArray(value) &&
-      (!("name" in value) || value.name !== stack.name)
-    )
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const manifest = value as Record<string, unknown>;
+    const agentFolders = paths(manifest.agents);
+    const moved = agentFolders.filter(
+      (dir) =>
+        dir !== "agents" &&
+        members.some(
+          (m) =>
+            m.kind === "agent" &&
+            m.folder?.split("/").slice(0, -1).join("/") === dir,
+        ),
+    );
+    if (moved.length) {
+      const dirs = agentFolders.filter(
+        (dir) =>
+          !moved.includes(dir) ||
+          stored.some((f) => f.path.startsWith(dir + "/")),
+      );
+      const refs = [...new Set([...dirs, "agents"])].map((dir) => "./" + dir);
+      manifest.agents = refs.length === 1 ? refs[0] : refs;
+    }
+    if (manifest.name !== stack.name || moved.length)
       file.content =
-        JSON.stringify({ ...value, name: stack.name }, null, 2) + "\n";
+        JSON.stringify({ ...manifest, name: stack.name }, null, 2) + "\n";
   }
   const attachments = stored.filter((f) => f.binary);
-  const paths = new Set(stored.map((f) => hostPath(f.path)));
+  const storedPaths = new Set(stored.map((f) => hostPath(f.path)));
   for (const { path, content } of manifests(stack))
-    if (!paths.has(path)) files.push({ path, content });
+    if (!storedPaths.has(path)) files.push({ path, content });
   const skills = members.filter((m) => !m.kind || m.kind === "skill");
   const servers = members
     .filter((m) => m.kind === "mcp")

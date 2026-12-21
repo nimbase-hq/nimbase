@@ -1,10 +1,5 @@
 import { hostPath } from "../shared/repo-shape.js";
-import { header } from "../shared/skill-document.js";
-import {
-  agentMetadata,
-  itemInput,
-  serverDocument,
-} from "../shared/item-document.js";
+import { itemInput, serverDocument } from "../shared/item-document.js";
 import {
   automationReads,
   listTokens,
@@ -2170,20 +2165,12 @@ export function createApp(
         }
         for (const [position, m] of selected.entries()) {
           const files = await versionFiles(tx, m.id);
-          if (m.kind !== "skill") {
-            const content = files[0].content;
-            const input =
-              m.kind === "agent"
-                ? {
-                    kind: m.kind,
-                    ...agentMetadata(content),
-                    instructions: content.replace(header, ""),
-                  }
-                : {
-                    kind: m.kind,
-                    name: m.name,
-                    server: serverDocument(content),
-                  };
+          if (m.kind === "mcp") {
+            const input = {
+              kind: m.kind,
+              name: m.name,
+              server: serverDocument(files[0].content),
+            };
             await saveSkill(tx, a, m.name, {
               kind: "item",
               create: true,
@@ -2192,6 +2179,7 @@ export function createApp(
           } else
             await saveSkill(tx, a, m.name, {
               kind: "files",
+              itemKind: m.kind,
               files,
               attachments: await versionAttachments(tx, m.id),
               createOnly: true,
@@ -2952,6 +2940,7 @@ export function createApp(
                 add: z.array(z.string()),
                 update: z.array(z.string()),
                 remove: z.array(z.string()),
+                decline: z.array(z.string()).optional(),
               }),
             );
         return c.json(

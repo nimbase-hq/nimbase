@@ -518,6 +518,9 @@ export const stack = pgTable(
     heldFingerprint: text("held_fingerprint"),
     acceptedSource: jsonb("accepted_source").$type<
       ReturnType<typeof import("../plugin-files.js").runningCode> & {
+        agentNames?: Record<string, string>;
+        omittedAgents?: string[];
+        declinedConversions?: string[];
         treeHash?: string;
         scans?: import("../plugin-files.js").SelectionScan[];
         memberTrees?: Record<string, string>;

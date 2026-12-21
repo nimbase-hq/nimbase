@@ -280,7 +280,9 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
                 agentNames: sql<
                   string[]
                 >`coalesce((${visibleCount("agent", true)}),array[]::text[])`,
-                mcpCount: sql<number>`(${visibleCount("mcp")})`.mapWith(Number),
+                serverNames: sql<
+                  string[]
+                >`coalesce((${visibleCount("mcp", true)}),array[]::text[])`,
               }
             : {}),
           skillCount: sql<number>`(${visibleCount()})`.mapWith(Number),
@@ -290,13 +292,14 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         .where(p.scope)
         .orderBy(stack.name);
       return Promise.all(
-        rows.map(async ({ id, held, agentNames, ...row }) => ({
+        rows.map(async ({ id, held, agentNames, serverNames, ...row }) => ({
           ...row,
           ...(includeConnection
             ? {
+                mcpCount: serverNames?.length ?? 0,
                 agentCount: agentNames?.length ?? 0,
                 runs: (
-                  await storedPluginSummary(tx, id, !!row.mcpCount, agentNames)
+                  await storedPluginSummary(tx, id, serverNames, agentNames)
                 ).running.description,
                 held: held ? heldNotice(JSON.parse(held).groups) : undefined,
               }

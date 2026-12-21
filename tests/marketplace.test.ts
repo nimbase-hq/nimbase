@@ -346,6 +346,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       plugins: [{ name: "old-kit", source: "./" }],
     });
     await replacePluginFiles(db.client, kit.id, [
+      { path: "agents/notes.md", bytes: Buffer.from("Carried notes.") },
       {
         path: ".claude-plugin/marketplace.json",
         bytes: Buffer.from(legacyCatalog),
@@ -368,6 +369,16 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         content: "run",
       }),
     );
+    expect(
+      writes
+        .map((change) => change.path)
+        .filter((path) => path.startsWith("plugins/kit/agents/"))
+        .sort(),
+    ).toEqual([
+      "plugins/kit/agents/notes.md",
+      "plugins/kit/agents/reviewer.md",
+    ]);
+    expect(proposal["plugins/kit/agents/notes.md"]).toBe("Carried notes.");
     expect(proposal["plugins/kit/agents/reviewer.md"]).toContain(
       "Read carefully.",
     );
@@ -529,7 +540,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     const url = "https://github.com/vale/library/tree/main/plugins/kit";
     expect(
       (await read("imports/github/preview", { url })).skills,
-    ).toMatchObject([{ name: "guide" }]);
+    ).toMatchObject([{ name: "guide" }, { name: "reviewer", kind: "agent" }]);
     expect(
       (await read("imports/github", { url, names: ["guide"] })).imported,
     ).toEqual(["guide"]);
@@ -546,7 +557,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     }
     expect(
       (await read("imports/github/preview", { url })).skills,
-    ).toMatchObject([{ name: "guide" }]);
+    ).toMatchObject([{ name: "guide" }, { name: "reviewer", kind: "agent" }]);
     await save("Pending");
     const original = proposal[path];
     await request("skills/guide/state", "PUT", { state: "archived" });

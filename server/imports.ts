@@ -1,4 +1,8 @@
 import {
+  configurationServers,
+  configPaths,
+  isManifest,
+  storedPluginFiles,
   changeGroups,
   memberFiles,
   preparePluginFiles,
@@ -9,8 +13,10 @@ import {
   storedRunningCode,
   storedPluginSummary,
 } from "./plugin-files.js";
+import { importAgent } from "../shared/skill-document.js";
+import { hostPath } from "../shared/repo-shape.js";
 import { heldNotice } from "../shared/skills.js";
-import { digest, storeAttachments } from "./blob-store.js";
+import { digest, resolveText, storeAttachments } from "./blob-store.js";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   skill,
@@ -36,17 +42,26 @@ import {
   type Db,
 } from "./skills.js";
 import { createStack, stackDetail } from "./stacks.js";
+function nameClash(kind?: string) {
+  return (
+    (kind === "agent"
+      ? "A subagent"
+      : kind === "mcp"
+        ? "An MCP server"
+        : "A skill") + " with this name already exists"
+  );
+}
 function confirmationListing(
   running: ReturnType<typeof pluginSummary>["running"],
 ) {
   return running.summary
-    .map(({ label, paths }) =>
+    .map(({ label, paths, count = paths.length }) =>
       label.startsWith("and ")
         ? label
-        : paths.length +
+        : count +
           " " +
           label +
-          (paths.length === 1 ? "" : "s") +
+          (count === 1 ? "" : "s") +
           " · " +
           paths.join(", "),
     )
@@ -104,13 +119,23 @@ export async function importFromGithub(
 }
 function archiveMembers(archive: Awaited<ReturnType<typeof publicArchive>>) {
   return archive.skills
-    .filter((s) => !s.reason)
+    .filter((s) => !s.reason && s.kind === "skill")
     .flatMap((s) =>
       memberFiles(
         s.folder.slice(archive.folder ? archive.folder.length + 1 : 0),
         [...s.files, ...s.attachments],
       ),
     );
+}
+function agentNames(archive: Awaited<ReturnType<typeof publicArchive>>) {
+  return Object.fromEntries(
+    archive.skills
+      .filter((s) => s.kind === "agent")
+      .map((s) => [
+        s.folder.slice(archive.folder ? archive.folder.length + 1 : 0),
+        s.name,
+      ]),
+  );
 }
 export async function importArchive(
   db: Db,
@@ -153,11 +178,14 @@ export async function importArchive(
             { name: input.stack.name, description },
             archive.pluginFiles,
             archive.pluginNotes,
+            false,
+            archive.agentRoots,
           )
         : [];
     const existing = await tx
       .select({
         id: skill.id,
+        kind: skill.kind,
         name: skill.name,
         originUrl: skill.originUrl,
         archived: sql<boolean>`(${policy.scope} and ${skill.state}='archived')`,
@@ -177,13 +205,19 @@ export async function importArchive(
     const editable = new Map(
       existing.filter((s) => s.level === "edit").map((s) => [s.name, s]),
     );
-    const bundle: Parameters<typeof pluginSummary>[0] = [...files];
+    const bundle =
+      input.stack && archive.plugin
+        ? [...files, ...archiveMembers(archive)]
+        : [];
     const imported: string[] = [],
+      subagents: string[] = [],
       skipped: string[] = [],
       folders = new Map<string, string>(),
       members: string[] = [],
       skills = [];
     const pending = [];
+    const keepCarried = new Set<string>();
+    const omittedAgents = new Set<string>();
     for (const item of archive.skills) {
       const { name, folder, description } = item;
       const reason =
@@ -191,15 +225,17 @@ export async function importArchive(
         (existing.some((s) => s.name === name && s.archived)
           ? archivedMessage(name)
           : taken.has(name)
-            ? "A skill with this name already exists"
+            ? nameClash(existing.find((s) => s.name === name)?.kind)
             : undefined);
       const match = editable.get(name);
       const reusable =
         !!archive.sha &&
         !match?.archived &&
         !item.reason &&
-        match?.originUrl === item.url;
+        match?.kind === item.kind &&
+        match.originUrl === item.url;
       skills.push({
+        kind: item.kind,
         name,
         folder,
         description,
@@ -209,26 +245,31 @@ export async function importArchive(
         skipped: item.skipped,
         notes: item.notes,
       });
-      if (
-        input.stack &&
-        archive.plugin &&
-        (reusable || !reason) &&
-        (!names || names.includes(name))
-      ) {
-        bundle.push(
-          ...memberFiles(
-            folder.slice(archive.folder ? archive.folder.length + 1 : 0),
-            [...item.files, ...item.attachments],
-          ),
-        );
-      }
       if (!reason) taken.add(name);
+      if (item.kind === "agent") {
+        const path = folder.slice(
+          archive.folder ? archive.folder.length + 1 : 0,
+        );
+        if (
+          names &&
+          !names.includes(name) &&
+          !archive.skills.some((s) => s.kind === "skill" && s.name === name)
+        )
+          omittedAgents.add(path);
+        else if (reason && !reusable) keepCarried.add(path);
+      }
       if (preview || (names && !names.includes(name))) continue;
-      pending.push({ item, reason, reuse: reusable ? match.id : undefined });
+      pending.push({ item, reason, reuse: reusable ? match : undefined });
     }
     for (const name of names ?? [])
       if (!skills.some((s) => s.name === name))
         skipped.push(name + ": Skill not found.");
+    if (
+      !input.stack &&
+      pending.length &&
+      pending.every(({ item, reason }) => item.kind === "agent" && !reason)
+    )
+      throw new SkillError(400, "Import subagents as part of a stack.");
     const incomingSummary = pluginSummary(bundle);
     const running = incomingSummary.running;
     if (!preview && running.fingerprint) {
@@ -261,12 +302,23 @@ export async function importArchive(
         : undefined;
     for (const { item, reason, reuse } of pending) {
       const { name, folder } = item;
+      if (item.kind === "agent" && !created) {
+        skipped.push(
+          name +
+            ": " +
+            (reuse
+              ? "Already here."
+              : (reason ?? "Import subagents as part of a stack.")),
+        );
+        continue;
+      }
       if (reuse && created) {
         folders.set(
-          reuse,
+          reuse.id,
           folder.slice(archive.folder ? archive.folder.length + 1 : 0),
         );
-        members.push(reuse);
+        members.push(reuse.id);
+        if (connector) skipped.push(name + ": Already here. Added to stack.");
         continue;
       }
       if (reason) {
@@ -275,6 +327,7 @@ export async function importArchive(
       }
       const saved = await saveSkill(tx, a, name, {
         kind: "files",
+        itemKind: item.kind,
         files: item.files,
         attachments: await storeAttachments(tx, item.attachments),
         message: "Import from " + archive.repo,
@@ -289,6 +342,7 @@ export async function importArchive(
         .where(and(eq(skill.workspaceId, a.workspaceId), eq(skill.name, name)))
         .returning({ id: skill.id });
       imported.push(name);
+      if (item.kind === "agent") subagents.push(name);
       folders.set(
         added.id,
         folder.slice(archive.folder ? archive.folder.length + 1 : 0),
@@ -297,18 +351,28 @@ export async function importArchive(
       skipped.push(...item.skipped);
     }
     if (created && archive.plugin) {
-      await replacePluginFiles(tx, created.id, files);
+      await replacePluginFiles(
+        tx,
+        created.id,
+        files.filter(
+          (f) => !archive.agentPaths.has(f.path) || keepCarried.has(f.path),
+        ),
+      );
       await tx
         .update(stack)
         .set({
-          acceptedSource: runningCode(bundle),
+          acceptedSource: {
+            ...runningCode(bundle),
+            agentNames: agentNames(archive),
+            omittedAgents: [...omittedAgents],
+          },
           ...(running.fingerprint
             ? { allowedBy: a.userId, allowedAt: new Date() }
             : {}),
         })
         .where(eq(stack.id, created.id));
-      skipped.push(...archive.pluginNotes);
     }
+    if (!preview && created) skipped.push(...archive.pluginNotes);
     if (created && members.length) {
       await tx.insert(stackSkill).values(
         members.map((skillId, position) => ({
@@ -326,12 +390,41 @@ export async function importArchive(
               ? { skills: archive.leftOut.skills }
               : {}),
           }
-        : archive.leftOut;
+        : archive.leftOut && {
+            ...archive.leftOut,
+            ...(archive.leftOut.agents && {
+              agents: Math.max(
+                0,
+                archive.leftOut.agents - archive.agentPaths.size,
+              ),
+            }),
+          };
     const carried =
       archive.plugin && input.stack
         ? created
           ? await storedPluginSummary(tx, created.id)
-          : incomingSummary
+          : {
+              ...pluginSummary(
+                files.filter(
+                  (f) =>
+                    !archive.agentPaths.has(f.path) || keepCarried.has(f.path),
+                ),
+              ),
+              running: incomingSummary.running,
+            }
+        : undefined;
+    const servers = configurationServers(archive.pluginFiles);
+    const configs = configPaths(archive.pluginFiles);
+    const extras =
+      preview && carried && (servers.length || archive.agentPaths.size)
+        ? pluginSummary(
+            files.filter(
+              (f) =>
+                !archive.agentPaths.has(f.path) &&
+                !isManifest(f.path) &&
+                !configs.has(hostPath(f.path)),
+            ),
+          )
         : undefined;
     return {
       kind: archive.kind,
@@ -348,6 +441,8 @@ export async function importArchive(
             ref: archive.ref,
             folder: archive.folder,
             sha: archive.sha,
+            servers: input.stack ? servers : undefined,
+            extras,
             plugin: archive.plugin,
             leftOut,
             carried,
@@ -356,6 +451,7 @@ export async function importArchive(
           }
         : {
             imported,
+            subagents: subagents.length ? subagents : undefined,
             skipped,
             carried,
             leftOut,
@@ -381,6 +477,11 @@ export async function updateSkillFromSource(
   if (connector && "source" in live && live.source && live.state !== "archived")
     throw new SkillError(403, connectedMessage);
   requireEdit(live.access, live);
+  if (live.kind === "agent")
+    throw new SkillError(
+      400,
+      name + " is a subagent. Update its stack instead.",
+    );
   if (!live.origin)
     throw new SkillError(400, "This skill has no import source.");
   const archive = await publicArchive(live.origin.url, fetcher);
@@ -459,6 +560,7 @@ export async function updateStackFromSource(
         add?: string[];
         update?: string[];
         remove?: string[];
+        decline?: string[];
       }
     | undefined,
   preview: boolean,
@@ -466,7 +568,12 @@ export async function updateStackFromSource(
   connector = false,
 ) {
   const defaults =
-    connector && !preview && !input?.add && !input?.update && !input?.remove;
+    connector &&
+    !preview &&
+    !input?.add &&
+    !input?.update &&
+    !input?.remove &&
+    !input?.decline;
   const permission = await skillPermission(db, a, name, stack);
   const [source] = await db
     .select()
@@ -501,12 +608,25 @@ export async function updateStackFromSource(
           archive.pluginFiles,
           archive.pluginNotes,
           true,
+          archive.agentRoots,
         )
       : archive.pluginFiles;
     const bundle = [...files, ...archiveMembers(archive)];
     const before =
       current.acceptedSource ?? (await storedRunningCode(tx, p.id, bundle));
-    const incoming = runningCode(bundle);
+    const legacyCommit =
+      archive.agentPaths.size > 0 &&
+      !current.acceptedSource?.omittedAgents &&
+      current.originSha === archive.sha;
+    const incoming = runningCode(
+      legacyCommit
+        ? bundle.filter(
+            (f) =>
+              !("folder" in f) ||
+              before.entries[[f.folder, "SKILL.md"].filter(Boolean).join("/")],
+          )
+        : bundle,
+    );
     const codeChanges = runningChanges(before, incoming);
     const groups = changeGroups(codeChanges, before, incoming);
     const review = incoming.fingerprint ? incoming : before;
@@ -538,6 +658,7 @@ export async function updateStackFromSource(
     const members = await tx
       .select({
         id: skill.id,
+        kind: skill.kind,
         name: skill.name,
         description: skill.description,
         url: skill.originUrl,
@@ -553,10 +674,12 @@ export async function updateStackFromSource(
       .orderBy(stackSkill.position);
     let position = (members.at(-1)?.position ?? -1) + 1,
       unchanged = 0,
+      remainingRequired = false,
       remaining = false;
     const existing = await tx
       .select({
         id: skill.id,
+        kind: skill.kind,
         name: skill.name,
         url: skill.originUrl,
         baseline: skill.originVersion,
@@ -574,6 +697,9 @@ export async function updateStackFromSource(
         ),
       );
     type Row = {
+      kind?: string;
+      conversion?: boolean;
+      optional?: boolean;
       name: string;
       description: string;
       reason?: string;
@@ -590,15 +716,27 @@ export async function updateStackFromSource(
       add: new Set(input?.add),
       update: new Set(input?.update),
       remove: new Set(input?.remove),
+      decline: new Set(input?.decline),
     };
     function select(group: keyof typeof requests, row: Row) {
       const selected = defaults
-        ? (codeChanges.length > 0 || group !== "remove") && !row.reason
+        ? (codeChanges.length > 0 || group !== "remove") &&
+          !row.reason &&
+          !row.optional
         : requests[group].delete(row.name);
       if (selected && !row.reason) applied.push(group + " · " + row.name);
-      if ((selected || defaults || codeChanges.length) && row.reason)
+      if (
+        row.reason &&
+        (selected ||
+          defaults ||
+          codeChanges.length ||
+          (row.kind === "agent" && group === "add"))
+      )
         skipped.push(row.name + ": " + row.reason);
-      if (!selected && !row.reason) remaining = true;
+      if (!selected && !row.reason) {
+        remaining = true;
+        if (!row.optional) remainingRequired = true;
+      }
       return selected && !row.reason;
     }
     async function matchesSource(
@@ -644,10 +782,65 @@ export async function updateStackFromSource(
         equalAttachments(item.attachments, baseline.attachments)
       );
     }
+    const storedFiles = await storedPluginFiles(tx, p.id);
+    const carriedPaths = new Set(storedFiles.map((f) => f.path));
+    const nextNames = agentNames(archive);
+    const previousNames = { ...current.acceptedSource?.agentNames };
+    const legacyFiles = current.acceptedSource?.agentNames
+      ? []
+      : storedFiles.filter(
+          (file) =>
+            !Object.hasOwn(nextNames, file.path) &&
+            archive.agentRoots.has(
+              file.path.split("/").slice(0, -1).join("/"),
+            ) &&
+            /\.md$/i.test(file.path) &&
+            !file.binary,
+        );
+    for (const file of await resolveText(tx, legacyFiles)) {
+      try {
+        previousNames[file.path] = importAgent(
+          file.content ?? "",
+          file.path.split("/").pop()!.slice(0, -3),
+        ).name;
+      } catch {
+        continue;
+      }
+    }
+    function importedAgent(member: (typeof members)[number]) {
+      return (
+        member.folder !== null &&
+        member.url ===
+          archive.url.split("#")[0] +
+            "/" +
+            member.folder.split("/").map(encodeURIComponent).join("/")
+      );
+    }
+    const keepCarried = new Set<string>();
     const taken = new Set(existing.map((s) => s.name));
+    const matched = new Set<string>();
+    const omittedAgents = new Set(current.acceptedSource?.omittedAgents);
+    const sourceSkills = new Set(
+      archive.skills.filter((s) => s.kind === "skill").map((s) => s.name),
+    );
+    const declined = new Set(current.acceptedSource?.declinedConversions);
     for (const item of archive.skills) {
-      const member = members.find((s) => s.url === item.url);
+      const member =
+        members.find(
+          (s) =>
+            s.url === item.url &&
+            (item.kind !== "agent" ||
+              (s.name === item.name && importedAgent(s))),
+        ) ??
+        (item.kind === "agent"
+          ? members.find(
+              (s) =>
+                s.kind === "agent" && s.name === item.name && importedAgent(s),
+            )
+          : undefined);
+      if (member) matched.add(member.id);
       const row: Row = {
+        kind: item.kind,
         name: member?.name ?? item.name,
         description: item.description,
         reason: item.reason,
@@ -678,7 +871,8 @@ export async function updateStackFromSource(
             );
         const live = await skillDetail(tx, policy, member.name);
         row.edited = member.baseline === null || live.version > member.baseline;
-        if (!item.reason && (await matchesSource(item, live, member))) {
+        const same = !item.reason && (await matchesSource(item, live, member));
+        if (same && member.url === item.url) {
           unchanged++;
           continue;
         }
@@ -686,26 +880,97 @@ export async function updateStackFromSource(
         else if (item.name !== member.name) row.reason = "Source name changed";
         changed.push(row);
         if (!select("update", row)) continue;
+        if (member.url !== item.url) {
+          await tx
+            .update(stackSkill)
+            .set({
+              folder: item.folder.slice(
+                archive.folder ? archive.folder.length + 1 : 0,
+              ),
+            })
+            .where(
+              and(
+                eq(stackSkill.stackId, p.id),
+                eq(stackSkill.skillId, member.id),
+              ),
+            );
+          if (same) {
+            await tx
+              .update(skill)
+              .set({ originUrl: item.url, originSha: archive.sha })
+              .where(eq(skill.id, member.id));
+            continue;
+          }
+        }
         base = live.version;
         if (row.edited)
           edits.push({ name: row.name, version: base, semver: live.semver });
       } else {
+        const path = item.folder.slice(
+          archive.folder ? archive.folder.length + 1 : 0,
+        );
+        const oldPath =
+          item.kind === "agent" &&
+          Object.keys(previousNames).find(
+            (old) =>
+              !Object.hasOwn(nextNames, old) &&
+              previousNames[old] === item.name,
+          );
+        if (oldPath) {
+          if (omittedAgents.delete(oldPath)) omittedAgents.add(path);
+          if (declined.delete(oldPath)) declined.add(path);
+        }
+        row.conversion =
+          item.kind === "agent" &&
+          (carriedPaths.has(path) ||
+            (!!oldPath && carriedPaths.has(oldPath)) ||
+            declined.has(path));
+        if (
+          row.conversion &&
+          (declined.has(path) || requests.decline.delete(item.name))
+        ) {
+          if (declined.has(path) && requests.decline.delete(item.name))
+            skipped.push(item.name + ": Already declined.");
+          if (!declined.has(path))
+            applied.push("Kept as a plugin file · " + path);
+          declined.add(path);
+          keepCarried.add(path);
+          continue;
+        }
+        row.optional = row.conversion || omittedAgents.has(path);
         const reuse = existing.find(
           (s) =>
             !s.archived &&
             s.name === item.name &&
+            s.kind === item.kind &&
+            (item.kind !== "agent" ||
+              !members.some((member) => member.id === s.id)) &&
             s.url === item.url &&
             s.level === "edit",
         );
         if (!reuse && !row.reason && taken.has(item.name)) {
           row.reason = existing.some((s) => s.name === item.name && s.archived)
             ? archivedMessage(item.name)
-            : "A skill with this name already exists";
+            : nameClash(existing.find((s) => s.name === item.name)?.kind);
           row.reasonCode = "nameTaken";
         }
         if (!row.reason) taken.add(item.name);
         added.push(row);
-        if (!select("add", row)) continue;
+        if (!select("add", row)) {
+          if (connector && row.conversion && !row.reason)
+            skipped.push(
+              row.name + ": Becomes a subagent. Select it with add.",
+            );
+          if (
+            row.conversion ||
+            (item.kind === "agent" &&
+              row.reason &&
+              (!omittedAgents.has(path) || sourceSkills.has(item.name)))
+          )
+            keepCarried.add(path);
+          continue;
+        }
+        omittedAgents.delete(path);
         if (reuse) {
           if (
             !(await matchesSource(
@@ -713,8 +978,10 @@ export async function updateStackFromSource(
               await skillDetail(tx, policy, reuse.name),
               reuse,
             ))
-          )
+          ) {
             remaining = true;
+            remainingRequired = true;
+          }
           await tx.insert(stackSkill).values({
             stackId: p.id,
             folder: archive.plugin
@@ -730,6 +997,7 @@ export async function updateStackFromSource(
       }
       const saved = await saveSkill(tx, a, row.name, {
         kind: "files",
+        itemKind: item.kind,
         files: item.files,
         attachments: await storeAttachments(tx, item.attachments),
         base,
@@ -758,7 +1026,7 @@ export async function updateStackFromSource(
         });
       skipped.push(...item.skipped);
     }
-    const urls = new Set(archive.skills.map((s) => s.url));
+
     for (const member of members) {
       if (
         !member.visible ||
@@ -767,10 +1035,18 @@ export async function updateStackFromSource(
           member.url === archive.url.split("#")[0] ||
           member.url.startsWith(archive.url.split("#")[0] + "/")
         ) ||
-        urls.has(member.url)
+        (member.kind === "agent" &&
+          (!importedAgent(member) ||
+            files.some(
+              (f) =>
+                hostPath(f.path) === "agents/" + member.name + ".md" &&
+                !archive.agentPaths.has(f.path),
+            ))) ||
+        matched.has(member.id)
       )
         continue;
       const row = {
+        kind: member.kind,
         name: member.name,
         description: member.description,
         reason:
@@ -789,10 +1065,34 @@ export async function updateStackFromSource(
             ),
           );
     }
+    const carried = files.filter(
+      (f) =>
+        keepCarried.has(f.path) ||
+        (!archive.agentPaths.has(f.path) && !omittedAgents.has(f.path)),
+    );
+    if (preview) {
+      for (const member of members) {
+        if (!member.visible || member.kind !== "agent") continue;
+        const destination = "agents/" + member.name + ".md";
+        const clash = carried.find(
+          (f) =>
+            hostPath(f.path) === destination &&
+            (f.path !== member.folder || !archive.agentPaths.has(f.path)),
+        );
+        if (clash)
+          added.push({
+            kind: "agent",
+            name: clash.path,
+            description: "",
+            reason:
+              "The retained subagent exports to this path. Remove it to export the plugin file.",
+          });
+      }
+    }
     const pluginFilesChanged = await replacePluginFiles(
       tx,
       p.id,
-      files,
+      carried,
       preview,
       true,
     );
@@ -822,20 +1122,37 @@ export async function updateStackFromSource(
           unchanged,
         },
       };
-    if (remaining && codeChanges.length)
+    if (remainingRequired && codeChanges.length)
       throw new SkillError(
         409,
         "Select the reviewed skill files together with the plugin update.",
       );
-    await tx
-      .update(stack)
-      .set({ acceptedSource: incoming })
-      .where(eq(stack.id, p.id));
+    if (
+      applied.length ||
+      pluginFilesChanged ||
+      codeChanges.length ||
+      [...omittedAgents].some(
+        (path) => !current.acceptedSource?.omittedAgents?.includes(path),
+      )
+    )
+      await tx
+        .update(stack)
+        .set({
+          acceptedSource: {
+            ...incoming,
+            agentNames: nextNames,
+            ...(declined.size && { declinedConversions: [...declined] }),
+            ...(current.acceptedSource?.omittedAgents && {
+              omittedAgents: [...omittedAgents],
+            }),
+          },
+        })
+        .where(eq(stack.id, p.id));
     for (const names of Object.values(requests))
       for (const missing of names)
         skipped.push(missing + ": No longer available.");
     if (pluginFilesChanged) applied.push("Updated plugin files");
-    skipped.push(...archive.pluginNotes);
+    if (applied.length) skipped.push(...archive.pluginNotes);
     if (!remaining)
       await tx
         .update(stack)

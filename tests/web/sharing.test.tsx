@@ -1288,15 +1288,22 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
     folder: "kit",
     plugin: { name: "Moss Kit", description: "  Count entries  " },
     carried: {
-      agents: 1,
-      hooks: 0,
+      agents: 0,
+      hooks: 2,
       commands: 0,
       other: 0,
       rules: 0,
       hasHooks: false,
       paths: ["agents/notes.md"],
     },
+    servers: [{ name: "tracker", runs: true }],
     skills: [
+      {
+        name: "planner",
+        folder: "agents/planner.md",
+        kind: "agent",
+        description: "Plan",
+      },
       {
         name: "tally",
         description: "Count",
@@ -1327,7 +1334,16 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
   );
   expect(await screen.findByDisplayValue("moss-kit")).toBeTruthy();
   expect(screen.getByDisplayValue("Count entries")).toBeTruthy();
-  expect(screen.getByText("Also includes 1 subagent")).toBeTruthy();
+  expect(
+    screen.getByText("Also includes 2 hooks.").parentElement?.textContent,
+  ).toContain("2 skills, 1 subagent and 1 MCP server found.");
+  for (const label of [
+    "Subagents",
+    "MCP servers",
+    "Kept as a plugin file",
+    "Runs code",
+  ])
+    expect(screen.getByText(label)).toBeTruthy();
   expect(
     screen.getByText("Added front matter · Shortened the description"),
   ).toBeTruthy();
@@ -2097,4 +2113,71 @@ test("updates public copy approval when the selected server is removed", async (
     ).toBe(false),
   );
   expect(screen.queryByText("An admin needs to import it.")).toBeNull();
+});
+
+test("an imported subagent shows its source and list fields without a single-item update action", async () => {
+  const { user } = open("/skills/inspector", {
+    "skills/inspector": {
+      ...inspector,
+      origin: {
+        repo: "vale/tools",
+        url: "https://github.com/vale/tools/tree/main/agents/inspector.md",
+        sha: "abcdef012345",
+      },
+      files: [
+        {
+          path: "AGENT.md",
+          content: inspector.files[0].content.replace(
+            "tools: Read",
+            "tools: [Read, Write]",
+          ),
+        },
+      ],
+    },
+  });
+  expect(await screen.findByText("Read, Write")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Update from GitHub" }),
+  ).toBeNull();
+  await user.click(await button("Edit"));
+  expect(await screen.findByDisplayValue("Read, Write")).toBeTruthy();
+});
+
+test("skills-only stack imports retain the separate count and carried-file lines", async () => {
+  const { user } = open("/", {
+    stacks: [],
+    "POST imports/github/preview": {
+      repo: "vale/tools",
+      ref: "main",
+      folder: "",
+      plugin: { name: "kit" },
+      skills: [
+        { name: "reader", folder: "skills/reader", description: "Read." },
+        {
+          name: "writer",
+          folder: "skills/writer",
+          description: "Write.",
+          reason: "A skill with this name already exists",
+          reasonCode: "nameTaken",
+        },
+      ],
+      carried: {
+        hooks: 1,
+        agents: 0,
+        commands: 0,
+        rules: 0,
+        other: 0,
+        hasHooks: true,
+        paths: ["hooks/start"],
+      },
+    },
+  });
+  await user.click(await screen.findByRole("link", { name: "All stacks" }));
+  await user.click(await button("New stack"));
+  await user.click(screen.getByText("From GitHub"));
+  await user.type(screen.getByLabelText("Public GitHub link"), "vale/tools");
+  await user.click(await button("Find skills"));
+  expect((await screen.findByText("2 skills found")).tagName).toBe("P");
+  expect(screen.getByText("Also includes 1 hook").tagName).toBe("P");
+  expect(screen.getByText("Name taken")).toBeTruthy();
 });

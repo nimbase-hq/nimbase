@@ -681,6 +681,7 @@ type Save =
   | { kind: "update"; input: z.infer<typeof api.updateSkill> }
   | {
       kind: "files";
+      itemKind?: "agent" | "skill";
       manifest?: true;
       attachments?: api.Attachment[];
       files: File[];
@@ -783,7 +784,9 @@ export async function saveSkill(
     ) {
       const fields =
         change.kind === "files"
-          ? { description: importedMetadata(files, name).description, name }
+          ? change.itemKind === "agent"
+            ? { ...validateItem("agent", name, files), kind: "agent" as const }
+            : { description: importedMetadata(files, name).description, name }
           : validate(name, files);
       const [created] = await tx
         .insert(skill)
@@ -798,7 +801,7 @@ export async function saveSkill(
         .onConflictDoNothing()
         .returning();
       skillId = created?.id;
-      if (created && change.kind === "files")
+      if (created && change.kind === "files" && change.itemKind !== "agent")
         validate(name, files, true, attachments, store.limits);
       if (created && origin) {
         const grants = origin.grants ?? [
@@ -841,6 +844,11 @@ export async function saveSkill(
 
       if (
         existing &&
+        !(
+          change.kind === "files" &&
+          change.itemKind === "agent" &&
+          existing.kind === "agent"
+        ) &&
         change.kind !== "item" &&
         change.kind !== "create" &&
         (change.kind !== "restore" || authorAgent)

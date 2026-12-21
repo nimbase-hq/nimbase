@@ -1,3 +1,4 @@
+import { agentMetadata } from "../shared/item-document.js";
 import { zipModes } from "../shared/zip-modes.js";
 import { publicArchive, zipArchive } from "../server/public-import.js";
 import { expect, test, vi } from "vitest";
@@ -14,6 +15,8 @@ import {
   rateLimit,
   skillVersionFile,
   stackPluginFile,
+  skill,
+  stack,
 } from "../server/db/schema.js";
 import { digest, storageLimits } from "../server/blob-store.js";
 import {
@@ -1111,3 +1114,1134 @@ test("singular running-code descriptions omit empty companion counts", () => {
       .description,
   ).toBe("1 hook. Comes with 1 skill");
 });
+
+test.each([false, true])(
+  "imports and updates subagents with source trust running=%s",
+  async (running) => {
+    const owner = await person(
+      "Linden",
+      "linden-" + running + "@grove.example",
+    );
+    await owner.request("workspaces", "POST", { name: "Grove" });
+    let present = true;
+    let instructions = "Read the plan.";
+    const document = () =>
+      [
+        "---",
+        "name: planner",
+        "description: Plan",
+        "colour: 'jade'",
+        "---",
+        "",
+        instructions,
+        "",
+      ].join("\r\n");
+    const archive = () =>
+      [
+        [
+          "root/plugin.json",
+          '{"name":"grove","agents":["./agents","./reviewers"]}',
+        ],
+        [
+          "root/skills/guide/SKILL.md",
+          "---\nname: guide\ndescription: Guide\n---\nRead.",
+        ],
+        [
+          "root/agents/unused.md",
+          document().replace("name: planner", "name: unused"),
+        ],
+        ...(present ? [["root/agents/planner.md", document()]] : []),
+        ["root/reviewers/Bad Name.md", "---\ncolour: 'red'\n---\n\nReview."],
+        ["root/agents/malformed.md", "---\nbroken: [\n---\n"],
+        ["root/agents/nested/leaf.md", document()],
+        ["root/agents/big.md", "x".repeat(storageLimits.text + 1)],
+        ...(running
+          ? [
+              [
+                "root/.mcp.json",
+                '{"mcpServers":{"tracker":{"command":"leaf"}}}',
+              ],
+            ]
+          : []),
+      ] as [string, string][];
+    const server = createApp(
+      db,
+      auth,
+      null,
+      async () =>
+        new Response(
+          gzipTar([
+            ["pax", "52 comment=" + "4".repeat(40) + "\n", "g"],
+            ...archive(),
+          ]),
+        ),
+    );
+    const post = async (path: string, body: unknown) =>
+      server.request("/api/" + path, {
+        method: "POST",
+        headers: { cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const input = {
+      url: "grove/tools",
+      stack: { name: "tools", description: "Review" },
+      names: ["guide", "planner", "bad-name"],
+    };
+    const preview = await (await post("imports/github/preview", input)).json();
+    expect(preview.skills).toMatchObject([
+      { name: "guide", kind: "skill" },
+      { name: "planner", kind: "agent" },
+      { name: "unused", kind: "agent" },
+      { name: "bad-name", kind: "agent" },
+    ]);
+    const imported = await (
+      await post("imports/github", {
+        ...input,
+        allow_code: true,
+        fingerprint: preview.carried.running.fingerprint ?? undefined,
+      })
+    ).json();
+    expect(imported.subagents).toEqual(["planner", "bad-name"]);
+    expect(imported.carried.paths).toEqual(
+      expect.arrayContaining([
+        "agents/malformed.md",
+        "agents/nested/leaf.md",
+        "agents/big.md",
+      ]),
+    );
+    expect(imported.carried.paths).not.toContain("agents/planner.md");
+    const route = "stacks/tools/update-from-origin";
+    expect(await (await post(route + "/preview", {})).json()).toMatchObject({
+      added: [{ name: "unused", optional: true }],
+      unchanged: 3,
+      codeChanges: [],
+    });
+    const bytes = new Uint8Array(
+      await (await owner.request("stacks/tools/download")).arrayBuffer(),
+    );
+    const bundle = unzipSync(bytes);
+    expect(strFromU8(bundle["agents/planner.md"])).toBe(document());
+    expect(JSON.parse(strFromU8(bundle["plugin.json"])).agents).toBe(
+      "./agents",
+    );
+    const roundtrip = await zipArchive(bytes, "tools");
+    expect(
+      roundtrip.skills.find((s) => s.name === "planner")?.files[0].content,
+    ).toBe(document());
+    expect(strFromU8(bundle["agents/bad-name.md"])).toContain("colour: 'red'");
+    const [stored] = await db.client
+      .select()
+      .from(stack)
+      .where(eq(stack.createdBy, owner.userId));
+    expect(stored.acceptedSource?.entries["agents/planner.md"]?.[0]).toBe(
+      digest(Buffer.from(document())),
+    );
+    const copier = await person("Aster", "aster-" + running + "@grove.example");
+    await copier.request("workspaces", "POST", { name: "Vale" });
+    const { token } = await (
+      await owner.request("stacks/tools/link", "PUT", { enabled: true })
+    ).json();
+    const review = await (
+      await copier.request("imports/stack/" + token + "?member=planner")
+    ).json();
+    const copied = await copier.request("imports/stack/" + token, "POST", {
+      name: "clone",
+      names: ["planner"],
+      allow_code: true,
+      fingerprint: review.running.fingerprint ?? undefined,
+    });
+    expect(copied.status, await copied.text()).toBe(201);
+    expect(await (await copier.request("skills/planner")).json()).toMatchObject(
+      { kind: "agent", files: [{ content: document() }] },
+    );
+    const form = new FormData();
+    form.set("name", "zip-kit");
+    form.set("file", new File([bytes], "tools.zip"));
+    form.set("names", "bad-name");
+    const submit = () =>
+      app.request("/api/imports/zip", {
+        method: "POST",
+        headers: { cookie: copier.cookie },
+        body: form,
+      });
+    form.set("preview", "true");
+    const zipPreview = await (await submit()).json();
+    form.delete("preview");
+    if (running) {
+      form.set("allow_code", "true");
+      form.set("fingerprint", zipPreview.carried.running.fingerprint);
+    }
+    expect(await (await submit()).json()).toMatchObject({
+      subagents: ["bad-name"],
+    });
+    const zipBundle = unzipSync(
+      new Uint8Array(
+        await (await copier.request("stacks/zip-kit/download")).arrayBuffer(),
+      ),
+    );
+    expect(zipBundle["agents/planner.md"]).toBeUndefined();
+    expect(zipBundle["agents/bad-name.md"]).toEqual(
+      bundle["agents/bad-name.md"],
+    );
+    await db.client.insert(stackPluginFile).values({
+      stackId: stored.id,
+      path: "agents/planner.md",
+      blobHash: digest(Buffer.from(document())),
+    });
+    const [legacy] = await db.client
+      .select()
+      .from(skill)
+      .where(eq(skill.workspaceId, stored.workspaceId))
+      .then((rows) => rows.filter((s) => s.name === "planner"));
+    await db.client.delete(skill).where(eq(skill.id, legacy.id));
+    const migration = await (await post(route + "/preview", {})).json();
+    expect(migration).toMatchObject({
+      added: [
+        { name: "planner", conversion: true },
+        { name: "unused", optional: true },
+      ],
+      codeChanges: [],
+    });
+    expect(
+      (
+        await post(route, {
+          sha: migration.sha,
+          add: ["planner"],
+          remove: [],
+          update: [],
+        })
+      ).ok,
+    ).toBe(true);
+    const edit = await owner.request("skills/planner/item", "PUT", {
+      kind: "agent",
+      name: "planner",
+      description: "Plan",
+      instructions: "Local revision.",
+    });
+    expect(edit.ok, await edit.text()).toBe(true);
+    expect(
+      (await (await owner.request("skills/planner")).json()).files[0].content,
+    ).toContain("colour: 'jade'");
+    instructions = "Read again.";
+    const next = await (await post(route + "/preview", {})).json();
+    expect(next.changed).toMatchObject([
+      { name: "planner", kind: "agent", edited: true },
+    ]);
+    const update = { sha: next.sha, add: [], remove: [], update: ["planner"] };
+    if (running) {
+      const priorVersion = await (await owner.request("skills/planner")).json();
+      const priorFiles = await db.client
+        .select()
+        .from(stackPluginFile)
+        .where(eq(stackPluginFile.stackId, stored.id));
+      expect((await post(route, update)).status).toBe(409);
+      expect(
+        (await (await owner.request("skills/planner")).json()).version,
+      ).toBe(priorVersion.version);
+      expect(
+        await db.client
+          .select()
+          .from(stackPluginFile)
+          .where(eq(stackPluginFile.stackId, stored.id)),
+      ).toEqual(priorFiles);
+    }
+    const response = await post(route, {
+      allow_code: true,
+      fingerprint: next.fingerprint ?? undefined,
+      ...update,
+    });
+    expect(response.ok, await response.text()).toBe(true);
+    const updated = await (await owner.request("skills/planner")).json();
+    expect(updated.files[0].content).toBe(document());
+    expect(updated.version).toBe(3);
+    present = false;
+    expect(await (await post(route + "/preview", {})).json()).toMatchObject({
+      removed: [{ name: "planner", kind: "agent" }],
+    });
+  },
+);
+
+const plannerText = "---\nname: planner\ndescription: Plan\n---\nRead.";
+type SourceEntries = Parameters<typeof gzipTar>[0];
+async function agentSource(
+  entries: SourceEntries,
+  manifest: Record<string, unknown> = {},
+) {
+  const owner = await person("Wren", crypto.randomUUID() + "@grove.example");
+  const workspace = await (
+    await owner.request("workspaces", "POST", { name: "Grove" })
+  ).json();
+  let revision = 1;
+  const source = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + String(revision).repeat(40) + "\n", "g"],
+          ["root/plugin.json", JSON.stringify({ name: "grove", ...manifest })],
+          ...entries,
+        ]),
+      ),
+  );
+  const post = (path: string, body: unknown, cookie = owner.cookie) =>
+    source.request("/api/" + path, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const input = {
+    url: "grove/tools",
+    names: ["planner"],
+    stack: { name: "kit", description: "Plan" },
+  };
+  const route = "stacks/kit/update-from-origin";
+  const preview = async () => (await post(route + "/preview", {})).json();
+  const bundle = async () =>
+    unzipSync(
+      new Uint8Array(
+        await (await owner.request("stacks/kit/download")).arrayBuffer(),
+      ),
+    );
+  return {
+    owner,
+    workspace,
+    source,
+    post,
+    input,
+    route,
+    preview,
+    bundle,
+    advance: () => revision++,
+  };
+}
+
+test.each([
+  ["executable", "agents", {}, 0o755, 403],
+  ["hook file", "agents", { hooks: "./agents/planner.md" }, 0o644, 403],
+  ["hook folder", "agents", { hooks: "./agents" }, 0o644, 403],
+  ["bin folder", "bin", {}, 0o644, 403],
+  ["hooks folder", "hooks", {}, 0o644, 403],
+  ["passive folder", "agents", {}, 0o644, 200],
+] as const)(
+  "non-admin import of a subagent in a %s",
+  async (_, dir, manifest, mode, status) => {
+    const fixture = await agentSource(
+      [["root/" + dir + "/planner.md", plannerText, "0", mode]],
+      { agents: "./" + dir, ...manifest },
+    );
+    const member = await person("Elm", crypto.randomUUID() + "@grove.example");
+    await db.client.insert(membership).values({
+      workspaceId: fixture.workspace.id,
+      userId: member.userId,
+      role: "member",
+    });
+    const preview = await (
+      await fixture.post("imports/github/preview", fixture.input, member.cookie)
+    ).json();
+    expect(preview.skills.map((s: { name: string }) => s.name)).toEqual(
+      status === 200 ? ["planner"] : [],
+    );
+    expect(
+      (
+        await fixture.post(
+          "imports/github",
+          {
+            ...fixture.input,
+            allow_code: true,
+            fingerprint: preview.carried.running.fingerprint ?? undefined,
+          },
+          member.cookie,
+        )
+      ).status,
+    ).toBe(status);
+  },
+);
+
+test.each([
+  ["Dup Name", "dup-name", "dup-name"],
+  ["Dup Name", "Dup_Name", "Dup Name"],
+])(
+  "keeps both source documents for %s and %s",
+  async (first, second, winner) => {
+    const docs = [first, second].map(
+      (n) =>
+        ["root/agents/" + n + ".md", "---\ndescription: Plan\n---\n" + n] as [
+          string,
+          string,
+        ],
+    );
+    const f = await agentSource(docs);
+    const result = await (
+      await f.post("imports/github", { ...f.input, names: ["dup-name"] })
+    ).json();
+    expect(result.subagents).toEqual(["dup-name"]);
+    const bundle = await f.bundle();
+    expect(strFromU8(bundle["agents/dup-name.md"])).toContain("\n" + winner);
+    expect(
+      strFromU8(
+        bundle["agents/" + (winner === first ? second : first) + ".md"],
+      ),
+    ).toBe(docs.find(([path]) => !path.endsWith("/" + winner + ".md"))![1]);
+  },
+);
+
+test("keeps the front matter identity and YAML lists across an edit", async () => {
+  const document = plannerText.replace(
+    "description:",
+    "model: [sage, reed]\ntools:\n  - Read\n  - Write\ndescription:",
+  );
+  const f = await agentSource([["root/agents/mismatch.md", document]]);
+  expect((await f.post("imports/github", f.input)).ok).toBe(true);
+  expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(document);
+  const metadata = agentMetadata(document);
+  expect(metadata).toMatchObject({ tools: "Read, Write", model: "sage, reed" });
+  const edited = await f.owner.request("skills/planner/item", "PUT", {
+    kind: "agent",
+    ...metadata,
+    instructions: "Edited.",
+  });
+  expect((await edited.json()).files[0].content).toContain(
+    "tools:\n  - Read\n  - Write",
+  );
+});
+
+test("subagent updates point to the stack on both surfaces and re-import preserves versions", async () => {
+  const entries: SourceEntries = [["root/agents/planner.md", plannerText]];
+  const f = await agentSource(entries);
+  await f.post("imports/github", f.input);
+  entries[0][1] += "Changed.";
+  const result = await (
+    await f.post("imports/github", { url: f.input.url, names: ["planner"] })
+  ).json();
+  expect(result.imported).toEqual([]);
+  expect(
+    await (await f.owner.request("skills/planner/versions")).json(),
+  ).toHaveLength(1);
+  const call = await connector(f.owner.cookie, f.source);
+  const message = "planner is a subagent. Update its stack instead.";
+  expect(
+    await (await f.post("skills/planner/update-from-origin", {})).text(),
+  ).toContain(message);
+  expect(
+    await call("update_from_source", { kind: "skill", name: "planner" }),
+  ).toContain(message);
+  expect(await call("get_usage", { skill: "planner" })).toContain(
+    "planner is a subagent",
+  );
+  expect(
+    (await f.owner.request("skills/planner/link", "PUT", { enabled: true }))
+      .status,
+  ).toBe(404);
+});
+
+test("keeps the retained item when an upstream document becomes invalid", async () => {
+  const entries: SourceEntries = [["root/agents/Planner One.md", plannerText]];
+  const f = await agentSource(entries);
+  await f.post("imports/github", f.input);
+  entries[0][1] = "Invalid.";
+  f.advance();
+  const review = await f.preview();
+  expect(review.removed).toMatchObject([{ name: "planner" }]);
+  expect(
+    (
+      await f.post(f.route, {
+        sha: review.sha,
+        remove: [],
+        update: [],
+        add: [],
+      })
+    ).ok,
+  ).toBe(true);
+  const bundle = await f.bundle();
+  expect(Object.keys(bundle).filter((p) => p.startsWith("agents/"))).toEqual([
+    "agents/planner.md",
+  ]);
+  expect(strFromU8(bundle["agents/planner.md"])).toBe(plannerText);
+});
+
+test("offers a removed member again while preserving a deselection across revisions", async () => {
+  const f = await agentSource([
+    ["root/agents/planner.md", plannerText],
+    ["root/agents/reader.md", plannerText.replace("planner", "reader")],
+  ]);
+  await f.post("imports/github", { ...f.input, names: ["planner"] });
+  await f.owner.request("stacks/kit", "PUT", { skills: [] });
+  expect((await f.preview()).added).toMatchObject([
+    { name: "planner" },
+    { name: "reader", optional: true },
+  ]);
+  f.advance();
+  const review = await f.preview();
+  expect(review.added).toMatchObject([
+    { name: "planner" },
+    { name: "reader", optional: true },
+  ]);
+  await f.post(f.route, {
+    sha: review.sha,
+    add: ["planner"],
+    update: [],
+    remove: [],
+  });
+  expect(Object.keys(await f.bundle())).not.toContain("agents/reader.md");
+  expect(
+    (
+      await f.post(f.route, {
+        sha: (await f.preview()).sha,
+        add: ["reader"],
+        update: [],
+        remove: [],
+      })
+    ).ok,
+  ).toBe(true);
+  expect((await f.preview()).differs).toBe(false);
+});
+
+test.each(["{}", '{"mcpServers":{}}', '{"mcpServers":{"broken":false}}', "{"])(
+  "does not count servers in %s",
+  (content) => {
+    expect(runningCode([{ path: ".mcp.json", content }]).summary).toMatchObject(
+      [{ label: "MCP configuration file" }],
+    );
+  },
+);
+
+test.each(["skill", "agent", "mcp", "archived", "private", "sibling"])(
+  "carries a subagent whose name belongs to a %s",
+  async (kind) => {
+    const entries: SourceEntries = [["root/agents/planner.md", plannerText]];
+    if (kind === "sibling")
+      entries.push(["root/skills/planner/SKILL.md", plannerText]);
+    const f = await agentSource(entries);
+    let creator = f.owner;
+    if (kind === "private") {
+      creator = await person("Ash", crypto.randomUUID() + "@grove.example");
+      await db.client.insert(membership).values({
+        workspaceId: f.workspace.id,
+        userId: creator.userId,
+        role: "member",
+      });
+    }
+    if (kind === "agent" || kind === "mcp") {
+      expect(
+        (
+          await creator.request(
+            "skills/planner/item",
+            "POST",
+            kind === "agent"
+              ? {
+                  kind,
+                  name: "planner",
+                  description: "Local",
+                  instructions: "Local.",
+                }
+              : {
+                  kind,
+                  name: "planner",
+                  server: {
+                    description: "Local",
+                    command: "echo ok",
+                    secrets: [],
+                  },
+                },
+          )
+        ).ok,
+      ).toBe(true);
+    } else if (kind !== "sibling") {
+      expect(
+        (
+          await creator.request("skills", "POST", {
+            name: "planner",
+            description: "Local",
+            instructions: "Local.",
+          })
+        ).ok,
+      ).toBe(true);
+      if (kind === "archived")
+        await creator.request("skills/planner/state", "PUT", {
+          state: "archived",
+        });
+    }
+    const result = await (await f.post("imports/github", f.input)).json();
+    expect(result.subagents).toBeUndefined();
+    expect(result.skipped.join(" ")).toMatch(/already exists|archived/i);
+    expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(
+      plannerText,
+    );
+    expect((await f.preview()).added).toMatchObject([
+      { name: "planner", reasonCode: "nameTaken" },
+    ]);
+  },
+);
+
+test("carries a new upstream subagent when its name is taken", async () => {
+  const entries: SourceEntries = [
+    ["root/skills/planner/SKILL.md", plannerText],
+  ];
+  const f = await agentSource(entries);
+  await f.post("imports/github", f.input);
+  entries.push(["root/agents/planner.md", plannerText]);
+  f.advance();
+  const review = await f.preview();
+  expect(review.added).toMatchObject([{ reasonCode: "nameTaken" }]);
+  const applied = await (
+    await f.post(f.route, {
+      sha: review.sha,
+      add: [],
+      update: [],
+      remove: [],
+    })
+  ).json();
+  expect(applied.skipped).toContain(
+    "planner: A skill with this name already exists",
+  );
+  expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(plannerText);
+});
+
+async function legacyStack(running: boolean) {
+  const entries: SourceEntries = [
+    ["root/agents/planner.md", plannerText],
+    ["root/agents/helper/SKILL.md", plannerText.replace("planner", "helper")],
+    ["root/agents/extra/SKILL.md", plannerText.replace("planner", "extra")],
+  ];
+  if (running) entries.push(["root/hooks/start", "echo ok"]);
+  const f = await agentSource(entries, { agents: "./skills" });
+  const input = { ...f.input, names: ["helper"] };
+  const review = await (await f.post("imports/github/preview", input)).json();
+  expect(review.skills).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ name: "helper", kind: "skill" }),
+    ]),
+  );
+  expect(
+    (
+      await f.post("imports/github", {
+        ...input,
+        allow_code: true,
+        fingerprint: review.carried.running.fingerprint ?? undefined,
+      })
+    ).ok,
+  ).toBe(true);
+  const [kit] = await db.client
+    .update(stack)
+    .set({ acceptedSource: null })
+    .where(eq(stack.workspaceId, f.workspace.id))
+    .returning();
+  await db.client
+    .insert(blob)
+    .values({
+      hash: digest(Buffer.from(plannerText)),
+      content: plannerText,
+      size: plannerText.length,
+      binary: false,
+    })
+    .onConflictDoNothing();
+  await db.client.insert(stackPluginFile).values({
+    stackId: kit.id,
+    path: "agents/planner.md",
+    blobHash: digest(Buffer.from(plannerText)),
+  });
+  return { ...f, entries };
+}
+
+test.each(["convert", "decline", "clash"])(
+  "reviews a main-era partial stack and handles a later conversion: %s",
+  async (choice) => {
+    const f = await legacyStack(choice !== "decline");
+    expect(await f.preview()).toMatchObject({
+      added: expect.arrayContaining([
+        expect.objectContaining({
+          name: "planner",
+          conversion: true,
+          optional: true,
+        }),
+        expect.objectContaining({ name: "extra" }),
+      ]),
+      codeChanges: [],
+    });
+    if (choice === "clash")
+      await f.owner.request("skills", "POST", {
+        name: "planner",
+        description: "Local",
+        instructions: "Local.",
+      });
+    f.advance();
+    const review = await f.preview();
+    expect(review.added).toContainEqual(
+      expect.objectContaining({
+        name: "planner",
+        conversion: true,
+        ...(choice === "clash" ? { reasonCode: "nameTaken" } : {}),
+      }),
+    );
+    const response = await f.post(f.route, {
+      sha: review.sha,
+      add: choice === "convert" ? ["extra", "planner"] : ["extra"],
+      update: [],
+      remove: [],
+      allow_code: true,
+      fingerprint: review.fingerprint ?? undefined,
+    });
+    expect(response.ok, await response.text()).toBe(true);
+    expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(
+      plannerText,
+    );
+    expect(
+      (await f.preview()).added.some(
+        (s: { name: string }) => s.name === "planner",
+      ),
+    ).toBe(choice !== "convert");
+  },
+);
+
+test.each([{ agents: "./readers" }, { agents: ["./readers"] }])(
+  "exports a declared agents folder with carried files: %j",
+  async ({ agents }) => {
+    const f = await agentSource(
+      [
+        ["root/readers/plan.md", plannerText],
+        ["root/readers/notes.txt", "Read."],
+        [
+          "root/.cursor-plugin/plugin.json",
+          JSON.stringify({ name: "kit", agents: "./writers" }),
+        ],
+        ["root/writers/reed.md", plannerText.replace("planner", "reed")],
+      ],
+      { agents },
+    );
+    await f.post("imports/github", { ...f.input, names: ["planner", "reed"] });
+    const bundle = await f.bundle();
+    expect(strFromU8(bundle["agents/planner.md"])).toBe(plannerText);
+    expect(bundle["agents/reed.md"]).toBeDefined();
+    expect(strFromU8(bundle["readers/notes.txt"])).toBe("Read.");
+    expect(JSON.parse(strFromU8(bundle["plugin.json"])).agents).toEqual([
+      "./readers",
+      "./agents",
+    ]);
+    expect(
+      JSON.parse(strFromU8(bundle[".cursor-plugin/plugin.json"])).agents,
+    ).toBe("./agents");
+  },
+);
+
+test("refuses public stack copy when the imported subagent name is taken", async () => {
+  const f = await agentSource([["root/agents/planner.md", plannerText]]);
+  await f.post("imports/github", f.input);
+  const { token } = await (
+    await f.owner.request("stacks/kit/link", "PUT", { enabled: true })
+  ).json();
+  const visitor = await person("Fern", crypto.randomUUID() + "@grove.example");
+  await visitor.request("workspaces", "POST", { name: "Fern" });
+  await visitor.request("skills", "POST", {
+    name: "planner",
+    description: "Local",
+    instructions: "Local.",
+  });
+  expect(
+    await (await visitor.request("imports/stack/" + token)).json(),
+  ).toMatchObject({ taken: ["planner"] });
+  expect(
+    (
+      await visitor.request("imports/stack/" + token, "POST", {
+        name: "copy",
+        names: ["planner"],
+      })
+    ).status,
+  ).toBe(409);
+});
+
+test("trims a block scalar in the subagent rename note", async () => {
+  const f = await agentSource([
+    [
+      "root/agents/planner.md",
+      plannerText.replace("name: planner", "name: |\n  Planner"),
+    ],
+  ]);
+  const review = await (await f.post("imports/github/preview", f.input)).json();
+  expect(review.skills[0].notes).toEqual(["Renamed from Planner"]);
+});
+
+test("keeps a skill when its parent is the declared agents folder", async () => {
+  const f = await agentSource(
+    [
+      ["root/skills/helper/SKILL.md", plannerText.replace("planner", "helper")],
+      ["root/skills/helper/notes.md", plannerText],
+    ],
+    { agents: "./skills" },
+  );
+  const review = await (await f.post("imports/github/preview", f.input)).json();
+  expect(review.skills).toMatchObject([{ kind: "skill", name: "helper" }]);
+});
+
+test("exports a declined conversion at its original custom path", async () => {
+  const entries: SourceEntries = [["root/readers/Plan One.md", "Invalid."]];
+  const f = await agentSource(entries, { agents: "./readers" });
+  await f.post("imports/github", f.input);
+  entries[0][1] = plannerText;
+  f.advance();
+  const review = await f.preview();
+  expect(review.added).toMatchObject([{ name: "planner", conversion: true }]);
+  expect(
+    (
+      await f.post(f.route, {
+        sha: review.sha,
+        add: [],
+        remove: [],
+        update: [],
+      })
+    ).ok,
+  ).toBe(true);
+  const bundle = await f.bundle();
+  expect(strFromU8(bundle["readers/Plan One.md"])).toBe(plannerText);
+  expect(bundle["agents/planner.md"]).toBeUndefined();
+});
+
+test("keeps both originals when another carried file occupies the export path", async () => {
+  const f = await agentSource([
+    ["root/agents/reviewer.md", plannerText],
+    ["root/agents/planner.md", "Invalid."],
+  ]);
+  const result = await (await f.post("imports/github", f.input)).json();
+  expect(result.skipped.join(" ")).toContain("export path already exists");
+  const bundle = await f.bundle();
+  expect(strFromU8(bundle["agents/reviewer.md"])).toBe(plannerText);
+  expect(strFromU8(bundle["agents/planner.md"])).toBe("Invalid.");
+});
+
+test.each(["rename", "canonical"])(
+  "moves an imported subagent source on %s",
+  async (change) => {
+    const entries: SourceEntries = [["root/agents/old.md", plannerText]];
+    const f = await agentSource(entries);
+    await f.post("imports/github", f.input);
+    if (change === "rename") entries.pop();
+    const path = change === "rename" ? "new" : "planner";
+    entries.push(["root/agents/" + path + ".md", plannerText + " Again."]);
+    f.advance();
+    expect(await f.preview()).toMatchObject({
+      changed: [{ name: "planner" }],
+      removed: [],
+      added: [],
+    });
+    expect(
+      (
+        await f.post(f.route, {
+          sha: (await f.preview()).sha,
+          add: [],
+          update: ["planner"],
+          remove: [],
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await f.preview()).differs).toBe(false);
+    const bundle = await f.bundle();
+    expect(strFromU8(bundle["agents/planner.md"])).toBe(
+      plannerText + " Again.",
+    );
+    if (change === "canonical")
+      expect(strFromU8(bundle["agents/old.md"])).toBe(plannerText);
+  },
+);
+
+test("shows the carried path shadowed by a retained item", async () => {
+  const entries: SourceEntries = [["root/reviewers/planner.md", plannerText]];
+  const f = await agentSource(entries, { agents: ["./reviewers", "./agents"] });
+  await f.post("imports/github", f.input);
+  entries.push(["root/agents/planner.md", "Invalid."]);
+  f.advance();
+  expect(await f.preview()).toMatchObject({
+    added: [
+      {
+        name: "agents/planner.md",
+        reason: expect.stringContaining("exports to this path"),
+      },
+    ],
+    removed: [],
+  });
+  await f.post(f.route, {
+    sha: (await f.preview()).sha,
+    add: [],
+    update: [],
+    remove: [],
+  });
+  expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(plannerText);
+});
+
+test("counts MCP configuration entries without transport fields", () => {
+  expect(
+    runningCode([
+      { path: ".mcp.json", content: '{"mcpServers":{"first":{},"second":{}}}' },
+    ]).description,
+  ).toBe("2 MCP servers");
+});
+
+test("keeps a sibling agent file when the same-name skill is deselected", async () => {
+  const f = await agentSource([
+    ["root/skills/planner/SKILL.md", plannerText],
+    ["root/agents/planner.md", plannerText],
+  ]);
+  await f.post("imports/github", { ...f.input, names: [] });
+  expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(plannerText);
+  expect((await f.preview()).added).toContainEqual(
+    expect.objectContaining({ kind: "agent", reasonCode: "nameTaken" }),
+  );
+});
+
+test("approves the full source before an editor adds a deselected skill", async () => {
+  const f = await agentSource([
+    ["root/skills/planner/SKILL.md", plannerText],
+    ["root/skills/reader/SKILL.md", plannerText.replace("planner", "reader")],
+    ["root/hooks/start", "echo ok"],
+  ]);
+  const denied = await f.post("imports/github", f.input);
+  expect((await denied.json()).message).toContain(
+    "1 hook · hooks/start\nand 2 skills",
+  );
+  const review = await (await f.post("imports/github/preview", f.input)).json();
+  const fingerprint = review.carried.running.fingerprint;
+  expect(review.carried.running.summary).toContainEqual(
+    expect.objectContaining({
+      paths: expect.arrayContaining([
+        "skills/planner/SKILL.md",
+        "skills/reader/SKILL.md",
+      ]),
+    }),
+  );
+  expect(
+    (
+      await f.post("imports/github", {
+        ...f.input,
+        allow_code: true,
+        fingerprint,
+      })
+    ).ok,
+  ).toBe(true);
+  const editor = await person("Elm", crypto.randomUUID() + "@grove.example");
+  await db.client.insert(membership).values({
+    workspaceId: f.workspace.id,
+    userId: editor.userId,
+    role: "member",
+  });
+  await f.owner.request("stacks/kit/access", "PUT", {
+    grants: [{ kind: "user", id: editor.userId, level: "edit" }],
+  });
+  const check = await f.preview();
+  expect(check).toMatchObject({
+    fingerprint,
+    codeChanges: [],
+    added: [{ name: "reader" }],
+  });
+  const response = await f.post(
+    f.route,
+    { sha: check.sha, add: ["reader"], remove: [], update: [] },
+    editor.cookie,
+  );
+  expect(response.ok, await response.text()).toBe(true);
+  expect(await f.preview()).toMatchObject({ differs: false, fingerprint });
+});
+
+test("leaves MCP files out of a standalone skill preview", async () => {
+  const f = await agentSource([
+    ["root/skills/planner/SKILL.md", plannerText],
+    ["root/.mcp.json", '{"mcpServers":{"reader":{}}}'],
+  ]);
+  const review = await (
+    await f.post("imports/github/preview", { url: f.input.url })
+  ).json();
+  expect(review.skills).toHaveLength(1);
+  expect(review.servers).toBeUndefined();
+});
+
+test("keeps legacy conversion offers stable until explicitly declined", async () => {
+  const f = await legacyStack(true);
+  const review = await f.preview();
+  const input = { sha: review.sha, add: [], update: [], remove: [] };
+  expect((await f.post(f.route, input)).ok).toBe(true);
+  expect(await f.preview()).toEqual(review);
+  const call = await connector(f.owner.cookie, f.source);
+  expect(
+    await call("update_from_source", {
+      name: "kit",
+      kind: "stack",
+      dry_run: true,
+    }),
+  ).toContain("Added · planner · Becomes a subagent");
+  expect((await f.post(f.route, { ...input, decline: ["planner"] })).ok).toBe(
+    true,
+  );
+  expect((await f.preview()).added).toMatchObject([{ name: "extra" }]);
+  expect(strFromU8((await f.bundle())["agents/planner.md"])).toBe(plannerText);
+});
+
+test.each([true, false])(
+  "keeps a renamed legacy conversion optional after decline=%s",
+  async (declined) => {
+    const f = await legacyStack(true);
+    if (declined) {
+      const input = {
+        sha: (await f.preview()).sha,
+        add: [],
+        update: [],
+        remove: [],
+        decline: ["planner"],
+      };
+      expect((await f.post(f.route, input)).ok).toBe(true);
+      expect((await (await f.post(f.route, input)).json()).skipped).toContain(
+        "planner: Already declined.",
+      );
+    }
+    f.entries[0][0] = "root/agents/moved.md";
+    f.advance();
+    const review = await f.preview();
+    expect(review.codeChanges.length).toBeGreaterThan(0);
+    const rows = review.added.filter(
+      (row: { name: string }) => row.name === "planner",
+    );
+    expect(rows).toMatchObject(
+      declined ? [] : [{ optional: true, conversion: true }],
+    );
+    const result = await f.post(f.route, {
+      sha: review.sha,
+      add: ["extra"],
+      update: [],
+      remove: [],
+      allow_code: true,
+      fingerprint: review.fingerprint,
+    });
+    expect(result.ok, await result.text()).toBe(true);
+    if (declined) {
+      const [kit] = await db.client
+        .select()
+        .from(stack)
+        .where(eq(stack.workspaceId, f.workspace.id));
+      expect(kit.acceptedSource?.declinedConversions).toEqual([
+        "agents/moved.md",
+      ]);
+    }
+    expect(strFromU8((await f.bundle())["agents/moved.md"])).toBe(plannerText);
+  },
+);
+
+test("moves a deselection to the renamed source path", async () => {
+  const entries: SourceEntries = [["root/agents/old.md", plannerText]];
+  const f = await agentSource(entries);
+  await f.post("imports/github", { ...f.input, names: [] });
+  entries[0][0] = "root/agents/new.md";
+  f.advance();
+  expect((await f.preview()).added).toMatchObject([
+    { name: "planner", optional: true },
+  ]);
+  const call = await connector(f.owner.cookie, f.source);
+  await call("update_from_source", { kind: "stack", name: "kit" });
+  expect((await f.bundle())["agents/planner.md"]).toBeUndefined();
+  const [kit] = await db.client
+    .select()
+    .from(stack)
+    .where(eq(stack.workspaceId, f.workspace.id));
+  expect(kit.acceptedSource?.omittedAgents).toEqual(["agents/new.md"]);
+});
+
+test("updates both existing members when their source paths swap", async () => {
+  const reader = plannerText.replace("planner", "reader");
+  const entries: SourceEntries = [
+    ["root/agents/planner.md", plannerText],
+    ["root/agents/reader.md", reader],
+  ];
+  const f = await agentSource(entries);
+  await f.post("imports/github", { ...f.input, names: ["planner", "reader"] });
+  entries[0][1] = reader + " Changed.";
+  entries[1][1] = plannerText + " Again.";
+  f.advance();
+  const review = await f.preview();
+  expect(review).toMatchObject({ added: [], removed: [] });
+  expect(
+    review.changed.map((row: { name: string }) => row.name).sort(),
+  ).toEqual(["planner", "reader"]);
+  expect(
+    (
+      await f.post(f.route, {
+        sha: review.sha,
+        add: [],
+        remove: [],
+        update: ["planner", "reader"],
+      })
+    ).ok,
+  ).toBe(true);
+  const bundle = await f.bundle();
+  expect(strFromU8(bundle["agents/planner.md"])).toBe(entries[1][1]);
+  expect(strFromU8(bundle["agents/reader.md"])).toBe(entries[0][1]);
+});
+
+test.each([false, true])(
+  "preserves a manually shared member across plugins, shared root=%s",
+  async (shared) => {
+    const base = "https://github.com/grove/tools/tree/main";
+    const entries: SourceEntries = [
+      ["root/skills/seed/SKILL.md", plannerText.replace("planner", "seed")],
+    ];
+    if (shared)
+      entries.push([
+        "root/.claude-plugin/marketplace.json",
+        JSON.stringify({
+          plugins: [
+            { name: "first", source: "./", agents: "./first" },
+            { name: "second", source: "./", agents: "./second" },
+          ],
+        }),
+      ]);
+    else entries.push(["root/sub/plugin.json", '{"name":"second"}']);
+    entries.push([
+      shared ? "root/second/planner.md" : "root/sub/agents/planner.md",
+      plannerText,
+    ]);
+    const f = await agentSource(entries);
+    const first = await f.post("imports/github", {
+      ...f.input,
+      url: base + (shared ? "#plugin=first" : ""),
+      names: ["seed"],
+    });
+    expect(first.ok, await first.text()).toBe(true);
+    const second = await f.post("imports/github", {
+      ...f.input,
+      url: base + (shared ? "#plugin=second" : "/sub"),
+      stack: { name: "second", description: "Other" },
+    });
+    expect(second.ok, await second.text()).toBe(true);
+    expect(
+      (
+        await f.owner.request("stacks/kit", "PUT", {
+          skills: ["seed", "planner"],
+        })
+      ).ok,
+    ).toBe(true);
+    entries.push([
+      shared ? "root/first/planner.md" : "root/agents/planner.md",
+      plannerText + " Incoming.",
+    ]);
+    f.advance();
+    const review = await f.preview();
+    expect(review).toMatchObject({
+      changed: [],
+      removed: [],
+      added: expect.arrayContaining([
+        expect.objectContaining({ name: "planner", reasonCode: "nameTaken" }),
+      ]),
+    });
+    expect(
+      (
+        await f.post(f.route, {
+          sha: review.sha,
+          add: [],
+          update: [],
+          remove: [],
+        })
+      ).ok,
+    ).toBe(true);
+    for (const name of ["kit", "second"]) {
+      const response = await f.owner.request("stacks/" + name + "/download");
+      const bundle = unzipSync(new Uint8Array(await response.arrayBuffer()));
+      expect(strFromU8(bundle["agents/planner.md"])).toBe(plannerText);
+    }
+  },
+);

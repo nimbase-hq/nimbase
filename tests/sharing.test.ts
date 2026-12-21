@@ -6,6 +6,7 @@ import { gzipTar } from "./tar.js";
 import { eq } from "drizzle-orm";
 import {
   membership,
+  rateLimit,
   githubInstallation,
   githubRepo,
   stack,
@@ -483,4 +484,111 @@ test("pending shares reuse the invite and become grants on acceptance", async ()
     "edit",
   );
   expect((await guest.request("skills/remove")).status).toBe(404);
+});
+
+test("the CLI and connector select subagents by name and report workspace name clashes", async () => {
+  const owner = await person("Hazel", "hazel@orchard.example");
+  await owner.request("workspaces", "POST", { name: "Orchard" });
+  const doc = (name: string) =>
+    `---\nname: ${name}\ndescription: Review\n---\nRead.`;
+  const server = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "7".repeat(40) + "\n", "g"],
+          ["root/plugin.json", '{"name":"grove"}'],
+          ["root/skills/guide/SKILL.md", doc("guide")],
+          ["root/agents/README.md", "Notes."],
+          ...[
+            "planner",
+            "inspector",
+            "taken-skill",
+            "taken-agent",
+            "taken-server",
+          ].map((name): [string, string] => [
+            "root/agents/" + name + ".md",
+            doc(name),
+          ]),
+        ]),
+      ),
+  );
+  await owner.request("skills", "POST", {
+    name: "taken-skill",
+    description: "Local",
+    instructions: "Local.",
+  });
+  await owner.request("skills/taken-agent/item", "POST", {
+    kind: "agent",
+    name: "taken-agent",
+    description: "Local",
+    instructions: "Local.",
+  });
+  await owner.request("skills/taken-server/item", "POST", {
+    kind: "mcp",
+    name: "taken-server",
+    server: { description: "Local", command: "local", secrets: [] },
+  });
+  await db.client.delete(rateLimit);
+  const call = await connector(owner.cookie, server);
+  const url = "orchard/grove";
+  const preview = await call("import_from_github", { url, dry_run: true });
+  expect(preview).toContain("Subagents: inspector, planner");
+  for (const [name, label] of [
+    ["taken-skill", "A skill"],
+    ["taken-agent", "A subagent"],
+    ["taken-server", "An MCP server"],
+  ])
+    expect(preview).toContain(
+      name + " · Review · " + label + " with this name already exists",
+    );
+  const lines: string[] = [];
+  await cliConnector(
+    "import-from-github",
+    [
+      "--url",
+      url,
+      "--json",
+      JSON.stringify({
+        url,
+        stack: "review",
+        names: ["inspector", "taken-agent"],
+      }),
+    ],
+    async (path, init) =>
+      (
+        await server.request(path, {
+          ...init,
+          headers: {
+            ...init.headers,
+            authorization: "Bearer " + call.token,
+            "content-type": "application/json",
+          },
+        })
+      ).json(),
+    (s) => lines.push(s),
+  );
+  expect(lines.join("\n")).toContain("Subagents: inspector");
+  expect(lines.join("\n")).not.toContain("Imported 0 skills.");
+  expect(lines.join("\n")).not.toContain("Subagents: inspector, taken-agent");
+  expect(lines.join("\n")).toContain(
+    "taken-agent: A subagent with this name already exists",
+  );
+  expect((await owner.request("skills/planner")).status).toBe(404);
+  expect(
+    await call("import_from_github", { url, names: ["planner"] }),
+  ).toContain("Import subagents as part of a stack.");
+  expect(await call("find_skills")).not.toContain("planner");
+  expect(
+    await call("import_from_github", { url, names: ["guide"] }),
+  ).not.toContain("kept as a plugin file");
+  expect(
+    await call("import_from_github", {
+      url,
+      stack: "another",
+      names: ["inspector"],
+    }),
+  ).toContain("inspector: Already here. Added to stack.");
 });

@@ -77,6 +77,7 @@ export async function repoShape<T extends { path: string }>(
   read: (entry: T) => Uint8Array | Promise<Uint8Array>,
   selectedFolders?: Set<string>,
   repo?: string,
+  includeAgents = false,
 ) {
   const files = new Map(allEntries.map((e) => [e.path, e]));
   const hostFiles = new Map(allEntries.map((e) => [hostPath(e.path), e]));
@@ -222,6 +223,7 @@ export async function repoShape<T extends { path: string }>(
         return [...needs.values()];
       },
       plugin: {
+        ...(includeAgents && { agentFolders: paths(manifest.agents) }),
         name: string(manifest.name),
         description: string(manifest.description),
         version: string(manifest.version),
@@ -342,7 +344,18 @@ export async function repoShape<T extends { path: string }>(
                 : (e) => inside(e.path, root),
             ).length
           : 0;
-        if (local && !skillCount && !selectedFolders?.has(key)) continue;
+        if (local && !skillCount && !selectedFolders?.has(key)) {
+          const directories = roots(root, effective ?? item, "agents");
+          if (
+            !includeAgents ||
+            !allEntries.some(
+              (e) =>
+                /\.md$/i.test(e.path) &&
+                directories.includes(e.path.split("/").slice(0, -1).join("/")),
+            )
+          )
+            continue;
+        }
         plugins.push({
           name: item.name as string,
           description:

@@ -1,4 +1,4 @@
-import { Document, isMap, parseDocument } from "yaml";
+import { Document, isMap, isNode, parseDocument } from "yaml";
 import { skillName, description as descriptionSchema } from "./skills.js";
 
 export const header = /^---\r?\n([\s\S]*?)^---\r?$(?:\n|$)(\r?\n)?/m;
@@ -28,6 +28,8 @@ export function editDocument(
   doc.set("name", name);
   doc.set("description", description);
   for (const [key, value] of Object.entries(optional ?? {})) {
+    const previous = doc.toJS()?.[key];
+    if (Array.isArray(previous) && previous.join(", ") === value) continue;
     if (value) doc.set(key, value);
     else doc.delete(key);
   }
@@ -42,6 +44,90 @@ function shorten(value: string) {
       : prefix.replace(/\s+\S*$/u, "")
     ).trimEnd() || prefix
   );
+}
+function normalizeImportName(v: string) {
+  return v
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .slice(0, 64)
+    .replace(/^-|-$/g, "");
+}
+export function importAgent(content: string, filename: string) {
+  const match = header.exec(content);
+  if (match?.index !== 0) throw new Error("Missing front matter.");
+  const doc = frontMatter(match[1]);
+  const original = doc.get("name");
+  const name =
+    (typeof original === "string" && normalizeImportName(original)) ||
+    normalizeImportName(filename);
+  if (!skillName.safeParse(name).success) throw new Error("Invalid file name.");
+  const notes: string[] = [];
+  let raw = match[1];
+  const newline = content.startsWith("---\r\n") ? "\r\n" : "\n";
+  const changes: { start: number; end: number; text: string }[] = [];
+  const missing: string[] = [];
+  function set(key: string, value: string) {
+    const node = doc.get(key, true);
+    if (!isNode(node) || !node.range) {
+      missing.push(key + ": " + JSON.stringify(value));
+      return;
+    }
+    const [start, end] = node.range;
+    const prefix = raw[start - 1] === ":" ? " " : "";
+    const suffix = raw.slice(start, end).endsWith("\n") ? newline : "";
+    changes.push({ start, end, text: prefix + JSON.stringify(value) + suffix });
+  }
+  if (filename !== name) notes.push("Renamed from " + filename);
+  if (original !== name) {
+    if (!notes.length)
+      notes.push(
+        typeof original === "string" && original
+          ? "Renamed from " + original.trim()
+          : "Added a name",
+      );
+    set("name", name);
+  }
+  let description = doc.get("description");
+  if (description == null || description === "") {
+    const added = shorten(
+      content
+        .slice(match[0].length)
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^[\s#]+/u, "").trim())
+        .find(Boolean) ?? "",
+    );
+    description = added;
+    set("description", added);
+    notes.push("Added a description");
+  }
+  if (missing.length) {
+    const map = doc.contents;
+    if (isMap(map) && map.flow && map.range) {
+      const end = map.range[1] - 1;
+      changes.push({
+        start: end,
+        end,
+        text: (map.items.length ? ", " : "") + missing.join(", "),
+      });
+    } else
+      changes.push({
+        start: raw.length,
+        end: raw.length,
+        text: missing.join(newline) + newline,
+      });
+  }
+  for (const change of changes.sort((a, b) => b.start - a.start))
+    raw = raw.slice(0, change.start) + change.text + raw.slice(change.end);
+  const offset = 3 + newline.length;
+  return {
+    name,
+    description: descriptionSchema.parse(description),
+    notes,
+    content:
+      content.slice(0, offset) + raw + content.slice(offset + match[1].length),
+  };
 }
 export function importDocument(
   files: { path: string; content: string }[],
@@ -60,15 +146,7 @@ export function importDocument(
   if (!skillName.safeParse(name).success) {
     name = [name, ...fallback]
       .filter((v): v is string => typeof v === "string")
-      .map((v) =>
-        v
-          .normalize("NFKD")
-          .replace(/\p{M}/gu, "")
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .slice(0, 64)
-          .replace(/^-|-$/g, ""),
-      )
+      .map(normalizeImportName)
       .find(Boolean);
     if (!name) throw new Error("Add a name.");
     if (found)

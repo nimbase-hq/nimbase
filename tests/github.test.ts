@@ -575,6 +575,8 @@ test("verifies installations, imports and reconciles skills through signed pushe
       "LICENSE",
     ];
     for (const path of carriedPaths) manifest(path, {});
+    const leafDocument = "---\nname: leaf\ndescription: Review\n---\nRead.";
+    manifests["leaf.md"] = leafDocument;
     const sourceManifest = JSON.parse(manifests["plugin.json"]);
     sourceManifest.hooks = "./rules/h.md";
     sourceManifest.commands = "./commands";
@@ -613,6 +615,10 @@ test("verifies installations, imports and reconciles skills through signed pushe
         }),
       });
     expect((await approve()).status).toBe(200);
+    expect((await owner.request("skills/leaf")).status).toBe(404);
+    expect((await stackDetail("chosen")).pluginFiles.paths).toContain(
+      "agents/leaf.md",
+    );
     expect(
       (await (await owner.request("skills/packed")).json()).files.map(
         (f: { path: string }) => f.path,
@@ -706,8 +712,9 @@ test("verifies installations, imports and reconciles skills through signed pushe
       ),
     );
     for (const path of carriedPaths) {
-      expect(strFromU8(storedBundle[path])).toBe("{}");
-      manifests[path.split("/").at(-1)!] = "{}";
+      const original = path === "agents/leaf.md" ? leafDocument : "{}";
+      expect(strFromU8(storedBundle[path])).toBe(original);
+      manifests[path.split("/").at(-1)!] = original;
     }
     manifests["plugin.json"] = JSON.stringify(sourceManifest);
     manifests["lib.js"] = "{}";

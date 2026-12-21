@@ -154,7 +154,7 @@ Share the stack with the people who will use it, using share with kind stack. If
 
 For an existing Nimbase stack, read it with get_stack and use save_stack to create a stack with its skills in order. For a public GitHub source:
 
-1. Call import_from_github with the link and stack set to the new stack's name. A plugin's skills are imported. Report what runs on people's computers. If the import needs approval, show the summary and ask the person before calling again with allow_code set to the displayed 16-character hexadecimal code for that action and stack (CLI: --allow-code <code>). If the code changes, show the new listing and ask again. The same applies to update_from_source.
+1. Call import_from_github with the link and stack set to the new stack's name. A plugin's skills and subagents are imported. Report what runs on people's computers. If the import needs approval, show the summary and ask the person before calling again with allow_code set to the displayed 16-character hexadecimal code for that action and stack (CLI: --allow-code <code>). If the code changes, show the new listing and ask again. The same applies to update_from_source.
 2. Tune: save_stack with remove_skills for what the team does not need; get_skill then save_skill for what needs the team's details; save_skill with stack for what is missing.
 
 Imported skills keep their names and their link to the source, so update_from_source can bring in later improvements. See the importing topic.
@@ -195,11 +195,11 @@ For skills already on a laptop, use nimbase import as described in local-files a
 
 import_from_github takes a public GitHub link to a skill folder, a plugin, a folder of skills or a marketplace of plugins.
 
-When the person asks to import a link, run it and report what came in, what was skipped and what was left out. Run it with dry_run when they ask what a link contains, or when you have to choose among its skills. names limits the import to some skills. stack puts them in a stack.
+When the person asks to import a link, run it and report what came in, what was skipped and what was left out. Run it with dry_run when they ask what a link contains, or when you have to choose among its skills. names selects skills and subagents by name. stack puts them in a stack.
 
 For a marketplace, choose a plugin and use its link.
 
-A skill whose name is already taken is skipped and reported. A plugin's hooks, commands, agents and rules travel with its stack as read-only files, so tell the person what came along. Outside a stack only the skills are imported.
+A skill whose name is already taken is skipped and reported. A plugin's skills and subagents become items. Hooks, commands, rules and files that cannot become items travel with its stack as read-only files. Report what came along.
 
 ## Keeping up with the source
 

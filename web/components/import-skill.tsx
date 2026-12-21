@@ -1,5 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { z } from "zod";
+import { itemGroups, kindCount } from "../../shared/skills";
 
 import { includesLine, pluginSummary } from "./plugin-files";
 import { request } from "../lib/api";
@@ -8,6 +9,7 @@ import { Dialog, DialogContent, DialogFooter } from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { GitHubMark } from "./ui/github-mark";
+import { Tag } from "./ui/tag";
 import { Input } from "./ui/input";
 
 export const importReasonCode = z.enum([
@@ -45,6 +47,10 @@ const preview = z.object({
       version: z.string().optional(),
     })
     .optional(),
+  extras: pluginSummary.optional(),
+  servers: z
+    .array(z.object({ name: z.string(), runs: z.boolean() }))
+    .optional(),
   carried: pluginSummary.optional(),
   leftOut: z.record(z.string(), z.number()).optional(),
   skills: z
@@ -56,6 +62,7 @@ const preview = z.object({
         reason: z.string().optional(),
         reasonCode: importReasonCode.optional(),
         notes: z.array(z.string()).optional(),
+        kind: z.enum(["skill", "agent"]).optional(),
         reusable: z.boolean().optional(),
       }),
     )
@@ -97,11 +104,13 @@ export function SkillChecklistRow({
   checked,
   onToggle,
   label,
+  showKind,
   tooltip = skill.reason,
 }: {
   skill: {
     name: string;
     description: string;
+    kind?: string;
     notes?: string[];
     reason?: string;
   };
@@ -110,6 +119,7 @@ export function SkillChecklistRow({
   checked: boolean;
   onToggle: (checked: boolean) => void;
   label?: ReactNode;
+  showKind?: boolean;
   tooltip?: string;
 }) {
   return (
@@ -129,6 +139,9 @@ export function SkillChecklistRow({
           className={`text-label font-mono font-medium ${available ? "text-ink" : "text-ink-faint"}`}
         >
           {skill.name}
+          {showKind && skill.kind === "agent" && (
+            <span className="text-ink-faint ml-2 font-sans">Subagent</span>
+          )}
         </span>
         <span className="text-label text-ink-faint block truncate">
           {skill.description}
@@ -175,6 +188,14 @@ export function GitHubPicker({
       if (!data.plugins) found?.(data);
     });
   }
+  const grouped =
+    result?.skills.some((s) => s.kind === "agent") || !!result?.servers?.length;
+  const extraLine =
+    result?.carried && includesLine(result.extras ?? result.carried);
+  const groups = itemGroups(result?.skills ?? []);
+  const counts = groups.map((g) => kindCount(g.kind, g.items.length));
+  if (result?.servers?.length)
+    counts.push(kindCount("mcp", result.servers.length));
   return (
     <>
       {!result && (
@@ -257,13 +278,19 @@ export function GitHubPicker({
           ) : (
             <>
               <p className="text-caption text-ink-faint">
-                {result.skills.length}{" "}
-                {result.skills.length === 1 ? "skill" : "skills"} found
+                {counts.length
+                  ? new Intl.ListFormat("en-GB").format(counts)
+                  : "0 skills"}{" "}
+                found{grouped ? "." : ""}
+                {grouped && extraLine && (
+                  <>
+                    {" "}
+                    <span>{extraLine}.</span>
+                  </>
+                )}
               </p>
-              {result.carried && (
-                <p className="text-caption text-ink-faint">
-                  {includesLine(result.carried)}
-                </p>
+              {!grouped && extraLine && (
+                <p className="text-caption text-ink-faint">{extraLine}</p>
               )}
               {leftOutLine(result.leftOut) && (
                 <p className="text-caption text-ink-faint">
@@ -271,33 +298,59 @@ export function GitHubPicker({
                 </p>
               )}
               <div className="max-h-[50dvh] overflow-auto">
-                {result.skills.map((s) => (
-                  <SkillChecklistRow
-                    key={s.folder}
-                    skill={s}
-                    available={selectable(s)}
-                    busy={action.busy}
-                    checked={names.includes(s.name)}
-                    onToggle={(checked) =>
-                      select(
-                        checked
-                          ? [...names, s.name]
-                          : names.filter((n) => n !== s.name),
-                      )
-                    }
-                    tooltip={
-                      found && s.reusable
-                        ? "This skill is already in Nimbase. Ticking it adds it to the stack."
-                        : undefined
-                    }
-                    label={
-                      s.reason &&
-                      (found && s.reusable
-                        ? "Already here"
-                        : importReasonLabels[s.reasonCode ?? "invalid"])
-                    }
-                  />
+                {groups.map(({ kind, label, items }) => (
+                  <Fragment key={kind}>
+                    {grouped && (
+                      <p className="text-caption text-ink-faint">{label}</p>
+                    )}
+                    {items.map((s) => (
+                      <SkillChecklistRow
+                        key={s.folder}
+                        skill={s}
+                        available={selectable(s)}
+                        busy={action.busy}
+                        checked={names.includes(s.name)}
+                        onToggle={(checked) =>
+                          select(
+                            checked
+                              ? [...names, s.name]
+                              : names.filter((n) => n !== s.name),
+                          )
+                        }
+                        tooltip={
+                          found && s.reusable
+                            ? "This " +
+                              (s.kind === "agent" ? "subagent" : "skill") +
+                              " is already in Nimbase. Ticking it adds it to the stack."
+                            : undefined
+                        }
+                        label={
+                          s.reason &&
+                          (found && s.reusable
+                            ? "Already here"
+                            : importReasonLabels[s.reasonCode ?? "invalid"])
+                        }
+                      />
+                    ))}
+                  </Fragment>
                 ))}
+                {!!result.servers?.length && (
+                  <>
+                    <p className="text-caption text-ink-faint">MCP servers</p>
+                    {result.servers.map((s) => (
+                      <div
+                        key={s.name}
+                        className="border-line-soft flex gap-2 border-t py-2"
+                      >
+                        <span className="font-mono">{s.name}</span>
+                        {s.runs && <Tag>Runs code</Tag>}
+                        <span className="text-ink-faint ml-auto">
+                          Kept as a plugin file
+                        </span>
+                      </div>
+                    ))}
+                  </>
+                )}
               </div>
             </>
           )}

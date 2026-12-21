@@ -380,6 +380,7 @@ function Detail({ name }: { name: string }) {
                               <PullRequest pr={data.source.prUrl} />
                             ) : (
                               !archived &&
+                              regular &&
                               data.origin &&
                               data.access === "edit" && (
                                 <Button

@@ -138,7 +138,14 @@ export function itemFile(input: z.infer<typeof itemInput>, previous = "") {
   };
 }
 export function agentMetadata(content: string) {
-  return metadata.parse(parse(header.exec(content)?.[1] ?? ""));
+  const fields = parse(header.exec(content)?.[1] ?? "");
+  for (const key of ["tools", "model"])
+    if (
+      Array.isArray(fields?.[key]) &&
+      fields[key].every((v: unknown) => typeof v === "string")
+    )
+      fields[key] = fields[key].join(", ");
+  return metadata.strip().parse(fields);
 }
 export function serverDocument(content: string) {
   return transport.parse(JSON.parse(content));

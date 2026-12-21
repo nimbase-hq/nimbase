@@ -1,9 +1,16 @@
+import { importAgent } from "../shared/skill-document.js";
+import { agentMetadata } from "../shared/item-document.js";
 import { zipModes } from "../shared/zip-modes.js";
 import { unzipSync, Unzip, UnzipInflate } from "fflate";
-import { selectPluginFiles, pluginBytes } from "./plugin-files.js";
+import {
+  runningCode,
+  isManifest,
+  selectPluginFiles,
+  pluginBytes,
+} from "./plugin-files.js";
 import { rawAttachment, storageLimits } from "./blob-store.js";
 import { fileText, megabyte } from "../shared/file-limits.js";
-import { omitCopies } from "../shared/repo-shape.js";
+import { hostPath, paths, omitCopies } from "../shared/repo-shape.js";
 import { pluginNeedsFile } from "../shared/import-needs.js";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -217,6 +224,7 @@ async function parseEntries(
     },
     undefined,
     repo,
+    true,
   );
   const selector = /#plugin=([^#]*)$/.exec(url.trim());
   const plugin =
@@ -233,7 +241,26 @@ async function parseEntries(
   if (shape.plugins && !shape.plugins.length)
     throw new SkillError(400, "No plugins with skills found.");
   await readPluginNeeds?.();
+  const agentRoots = new Set(["agents", ...(shape.plugin?.agentFolders ?? [])]);
+  const relative = (path: string) => path.slice(folder ? folder.length + 1 : 0);
+  for (const entry of entries) {
+    if (
+      !shape.plugin ||
+      (folder && !entry.path.startsWith(folder + "/")) ||
+      !isManifest(relative(entry.path))
+    )
+      continue;
+    try {
+      for (const root of paths(JSON.parse(entry.data.toString()).agents))
+        agentRoots.add(root);
+    } catch {
+      continue;
+    }
+  }
+  const inAgents = (path: string) =>
+    [...agentRoots].some((root) => path.startsWith(root + "/"));
   const groups = groupSkills(selected);
+
   for (const blobs of groups.values()) {
     const eligible = blobs.filter((e) => e.size <= storageLimits.attachment);
     if (
@@ -250,6 +277,9 @@ async function parseEntries(
       if (missing.length) await scan?.(new Set(missing));
       return batch.map((e) => e.data);
     },
+    undefined,
+    undefined,
+    agentRoots,
   );
   for (const { entry } of carry.files) wanted.add(entry);
   if (wanted.size) await scan?.(wanted);
@@ -311,6 +341,7 @@ async function parseEntries(
       reason = e.message;
     }
     return {
+      kind: "skill" as "skill" | "agent",
       folder,
       name,
       description,
@@ -338,21 +369,114 @@ async function parseEntries(
     );
   }
   const declared = new Set<string>();
+  const pluginFiles = carry.files.flatMap(({ path, entry }) => {
+    const bytes = pluginBytes(path, entry.data, carry.skipped, declared);
+    return bytes ? [{ path, bytes, executable: entry.executable }] : [];
+  });
+  const agentPaths = new Set<string>();
+  const running = new Set(
+    runningCode(pluginFiles)
+      .summary.filter((g) => !g.label.startsWith("and "))
+      .flatMap((g) => g.paths),
+  );
+  for (const file of pluginFiles) {
+    if (!inAgents(file.path)) continue;
+    try {
+      if (running.has(file.path)) throw new Error("Runs code.");
+      const parts = file.path.split("/");
+      const filename = parts.pop()!;
+      if (!agentRoots.has(parts.join("/")) || !/\.md$/i.test(filename))
+        throw new Error("Expected a direct Markdown file.");
+      const source = fileText(file.bytes);
+      if (source === undefined || file.bytes.length > storageLimits.text)
+        throw new Error("Outside the text limit.");
+      const { name, description, notes, content } = importAgent(
+        source,
+        filename.slice(0, -3),
+      );
+      if (Buffer.byteLength(content) > storageLimits.text)
+        throw new Error("Outside the text limit.");
+      agentMetadata(content);
+      const location = join(folder, file.path);
+      skills.push({
+        kind: "agent",
+        name,
+        description,
+        notes,
+        folder: location,
+        url: link(location),
+        attachments: [],
+        skipped: [],
+        reason: undefined,
+        reasonCode: undefined,
+        files: [{ path: "AGENT.md", content, executable: file.executable }],
+      });
+      agentPaths.add(file.path);
+    } catch (error) {
+      const reason =
+        error instanceof Error && error.constructor === Error
+          ? error.message.replace("in SKILL.md", "in the front matter")
+          : "Invalid subagent front matter.";
+      carry.skipped.push(file.path + " kept as a plugin file: " + reason);
+    }
+  }
+  const sourcePaths = new Set(pluginFiles.map((f) => hostPath(f.path)));
+  const agentByPath = new Map(
+    skills
+      .filter((s) => s.kind === "agent")
+      .map((s) => [hostPath(relative(s.folder)), s]),
+  );
+  const winners = new Map<string, string>();
+  for (const agent of skills
+    .filter((s) => s.kind === "agent")
+    .sort(
+      (a, b) =>
+        Number(b.folder.endsWith("/" + b.name + ".md")) -
+          Number(a.folder.endsWith("/" + a.name + ".md")) ||
+        (a.folder < b.folder ? -1 : 1),
+    )) {
+    const destination = "agents/" + agent.name + ".md";
+    const source = relative(agent.folder);
+    const occupant = agentByPath.get(destination);
+    const swapped =
+      occupant && "agents/" + occupant.name + ".md" === hostPath(source);
+    if (
+      hostPath(source) !== destination &&
+      sourcePaths.has(destination) &&
+      !swapped
+    ) {
+      agentPaths.delete(source);
+      carry.skipped.push(
+        source + " kept as a plugin file: export path already exists.",
+      );
+    } else if (!winners.has(agent.name)) winners.set(agent.name, agent.folder);
+    else {
+      agentPaths.delete(relative(agent.folder));
+      carry.skipped.push(
+        relative(agent.folder) +
+          " kept as a plugin file: duplicate subagent name.",
+      );
+    }
+  }
   return {
-    pluginFiles: carry.files.flatMap(({ path, entry }) => {
-      const bytes = pluginBytes(path, entry.data, carry.skipped, declared);
-      return bytes ? [{ path, bytes, executable: entry.executable }] : [];
-    }),
+    agentRoots,
+    agentPaths,
+    pluginFiles,
     pluginNotes: carry.skipped,
     url: plugin?.url ?? link(folder),
     repo,
     ref,
     sha,
-    skills: omitCopies(
-      skills,
-      (row) => !row.reason,
-      (path) => path.slice(folder ? folder.length + 1 : 0),
-    ),
+    skills: [
+      ...omitCopies(
+        skills.filter((s) => s.kind === "skill"),
+        (row) => !row.reason,
+        (path) => path.slice(folder ? folder.length + 1 : 0),
+      ),
+      ...skills.filter(
+        (s) => s.kind === "agent" && winners.get(s.name) === s.folder,
+      ),
+    ],
     folder,
     ...shape,
   };

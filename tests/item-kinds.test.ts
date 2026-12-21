@@ -2,7 +2,7 @@ import { digest } from "../server/blob-store.js";
 import { gzipTar } from "./tar.js";
 import { expect, test } from "vitest";
 import { eq } from "drizzle-orm";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, unzipSync, zipSync, strToU8 } from "fflate";
 import { app, connection, connector, db, person } from "./app.js";
 import { stack } from "../server/db/schema.js";
 import { itemInput } from "../shared/item-document.js";
@@ -223,7 +223,7 @@ test("exports root files, merges collisions and keeps the incoming trust baselin
     ["get_stack", { name: "kit" }],
     ["list_stacks", {}],
   ] as const)
-    expect(await call(tool, args)).toContain("Runs code:");
+    expect(await call(tool, args)).toContain("Runs code: 1 MCP server");
   const files = await bundle();
   expect(strFromU8(files["agents/inspector.md"])).toContain(
     "---\n\nCheck each change.",
@@ -257,6 +257,7 @@ test("exports root files, merges collisions and keeps the incoming trust baselin
       bytes: Buffer.from(JSON.stringify(config)),
     })),
   );
+  expect(await call("list_stacks")).toContain("Runs code: 2 MCP servers");
   const merged = await bundle();
   expect(merged["agents/inspector.md"]).toEqual(files["agents/inspector.md"]);
   for (const path of ["mcp.json", ".mcp.json"])
@@ -275,9 +276,33 @@ test("exports root files, merges collisions and keeps the incoming trust baselin
 test("CLI, access tokens and connector tools cannot install or overwrite a web item", async () => {
   const owner = await person("Leaf", "consumers@kind.example");
   await owner.request("workspaces", "POST", { name: "Garden" });
-  await owner.request("skills/inspector/item", "POST", agent);
-  await owner.request("stacks", "POST", { name: "kit", description: "Kit" });
-  await owner.request("stacks/kit", "PUT", { skills: ["inspector"] });
+  const form = new FormData();
+  form.set("name", "kit");
+  form.set(
+    "file",
+    new File(
+      [
+        new Uint8Array(
+          zipSync({
+            "plugin.json": strToU8('{"name":"kit"}'),
+            "agents/inspector.md": strToU8(
+              "---\nname: inspector\ndescription: Inspect\n---\nInspect.",
+            ),
+          }),
+        ),
+      ],
+      "kit.zip",
+    ),
+  );
+  expect(
+    await (
+      await app.request("/api/imports/zip", {
+        method: "POST",
+        headers: { cookie: owner.cookie },
+        body: form,
+      })
+    ).json(),
+  ).toMatchObject({ subagents: ["inspector"] });
   const { token } = await connection(
     async (url, init) => app.fetch(new Request(url, init)),
     owner.cookie,

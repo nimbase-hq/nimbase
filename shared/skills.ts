@@ -394,7 +394,11 @@ export const availableRepos = z.object({
 });
 
 export const runningGroups = z.array(
-  z.object({ label: z.string(), paths: z.array(z.string()) }),
+  z.object({
+    label: z.string(),
+    paths: z.array(z.string()),
+    count: z.number().optional(),
+  }),
 );
 
 export function heldNotice(groups?: { label: string }[]) {

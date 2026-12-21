@@ -173,6 +173,9 @@ const stack = status.extend({
 const updateRow = z.object({
   name: z.string(),
   description: z.string(),
+  kind: z.string().optional(),
+  conversion: z.boolean().optional(),
+  optional: z.boolean().optional(),
   edited: z.boolean().optional(),
   reason: z.string().optional(),
   reasonCode: importReasonCode.optional(),
@@ -207,6 +210,7 @@ function UpdateStack({
   const admin = useContext(Account)?.session?.workspace?.role === "admin";
   const [preview, setPreview] = useState<z.infer<typeof updatePreview>>();
   const [error, setError] = useState("");
+  const [declined, setDeclined] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const action = useAction();
   useEffect(() => {
@@ -222,6 +226,7 @@ function UpdateStack({
                 (row) =>
                   (data.codeChanges?.length ||
                     (group !== "removed" && !row.edited)) &&
+                  !row.optional &&
                   !row.reason,
               )
               .map((row) => group + "/" + row.name),
@@ -270,26 +275,56 @@ function UpdateStack({
                     {preview[group].map((row, i) => {
                       const key = group + "/" + row.name;
                       return (
-                        <SkillChecklistRow
-                          key={key + i}
-                          skill={row}
-                          available={!row.reason}
-                          busy={action.busy || !!preview.codeChanges?.length}
-                          checked={selected.includes(key)}
-                          label={
-                            row.reasonCode
-                              ? importReasonLabels[row.reasonCode]
-                              : (row.reason ??
-                                (row.edited ? "Edited here" : undefined))
-                          }
-                          onToggle={(checked) =>
-                            setSelected((values) =>
-                              checked
-                                ? [...values, key]
-                                : values.filter((v) => v !== key),
-                            )
-                          }
-                        />
+                        <Fragment key={key + i}>
+                          <SkillChecklistRow
+                            showKind
+                            skill={row}
+                            available={
+                              !row.reason && !declined.includes(row.name)
+                            }
+                            busy={
+                              action.busy ||
+                              (!!preview.codeChanges?.length && !row.optional)
+                            }
+                            checked={selected.includes(key)}
+                            label={
+                              row.reasonCode
+                                ? importReasonLabels[row.reasonCode]
+                                : (row.reason ??
+                                  (row.edited
+                                    ? "Edited here"
+                                    : row.conversion
+                                      ? "Becomes a subagent"
+                                      : undefined))
+                            }
+                            onToggle={(checked) =>
+                              setSelected((values) =>
+                                checked
+                                  ? [...values, key]
+                                  : values.filter((v) => v !== key),
+                              )
+                            }
+                          />
+                          {row.conversion &&
+                            !row.reason &&
+                            !selected.includes(key) && (
+                              <Button
+                                variant="bare"
+                                disabled={action.busy}
+                                onClick={() =>
+                                  setDeclined((names) =>
+                                    names.includes(row.name)
+                                      ? names.filter((n) => n !== row.name)
+                                      : [...names, row.name],
+                                  )
+                                }
+                              >
+                                {declined.includes(row.name)
+                                  ? "Undo decline"
+                                  : "Keep as a plugin file"}
+                              </Button>
+                            )}
+                        </Fragment>
                       );
                     })}
                   </section>
@@ -325,6 +360,7 @@ function UpdateStack({
               variant={preview.codeChanges?.length ? "default" : "primary"}
               disabled={
                 (!selected.length &&
+                  !declined.length &&
                   !preview.pluginFilesChanged &&
                   !preview.codeChanges?.length) ||
                 action.busy
@@ -337,6 +373,7 @@ function UpdateStack({
                       stack.extend({ skipped: z.array(z.string()) }),
                       "POST",
                       {
+                        ...(declined.length && { decline: declined }),
                         sha: preview.sha,
                         fingerprint: preview.fingerprint,
                         allow_code: !!preview.codeChanges?.length,
@@ -405,6 +442,20 @@ export function NewStack({
   const [selectionReview, setSelectionReview] =
     useState<NonNullable<Preview["carried"]>["running"]>();
   const running = confirm ? selectionReview : picker.result?.carried?.running;
+  const blockedAgents =
+    picker.result?.skills
+      .filter(
+        (s) =>
+          s.kind === "agent" &&
+          s.reason &&
+          !s.reusable &&
+          !picker.result?.skills.some(
+            (other) =>
+              other.name === s.name && (!other.reason || other.reusable),
+          ),
+      )
+      .map((s) => s.name) ?? [];
+  const importNames = [...picker.names, ...blockedAgents];
   const github = mode === "From GitHub";
   const error = action.error && (
     <p className="text-danger" role="alert">
@@ -471,7 +522,7 @@ export function NewStack({
                             "POST",
                             {
                               url: picker.url,
-                              names: picker.names,
+                              names: importNames,
                               stack: { name, description },
                             },
                           )
@@ -502,7 +553,7 @@ export function NewStack({
                             fingerprint: running?.fingerprint,
                           }
                         : {}),
-                      names: picker.names,
+                      names: importNames,
                       stack: { name, description },
                     },
                   );
@@ -588,7 +639,7 @@ export function NewStack({
                     (confirm && !allow) ||
                     !name ||
                     !description ||
-                    (github && !picker.names.length && !running?.fingerprint)
+                    (github && !importNames.length && !running?.fingerprint)
                   }
                 >
                   {action.busy ? "Creating…" : confirm ? "Import" : "Create"}

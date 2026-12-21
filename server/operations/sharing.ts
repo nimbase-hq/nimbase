@@ -110,7 +110,7 @@ export const sharingOperations = [
       names: z
         .array(skillName)
         .optional()
-        .describe("Import only these skills."),
+        .describe("Import only these skills or subagents."),
       stack: skillName.optional().describe("Create a stack with this name."),
       allow_code: z
         .string()
@@ -155,6 +155,20 @@ export const sharingOperations = [
         for (const part of ["hooks", "agents", "commands", "rules"] as const)
           if (result.carried[part])
             left.push("Carried · " + part + " · " + result.carried[part]);
+      const agents =
+        value.subagents ??
+        value.skills
+          ?.filter(
+            (s) =>
+              s.kind === "agent" &&
+              !s.reason &&
+              (!names || names.includes(s.name)),
+          )
+          .map((s) => s.name) ??
+        [];
+      const agentLine = agents.length
+        ? ["Subagents: " + agents.join(", ")]
+        : [];
       if (value.skills)
         return [
           result.kind,
@@ -164,13 +178,18 @@ export const sharingOperations = [
               [
                 s.name,
                 s.description,
-                stack && s.reusable ? "Add existing skill to stack" : s.reason,
+                stack && s.reusable
+                  ? "Add existing " +
+                    (s.kind === "agent" ? "subagent" : "skill") +
+                    " to stack"
+                  : s.reason,
                 ...s.skipped,
                 ...s.notes,
               ]
                 .filter(Boolean)
                 .join(" · "),
             ),
+          ...agentLine,
           ...(stack ? ["Create stack · " + stack] : []),
           ...(names ?? [])
             .filter((n) => !value.skills.some((s) => s.name === n))
@@ -178,12 +197,19 @@ export const sharingOperations = [
           ...left,
         ].join("\n");
       return [
-        "Imported " +
-          value.imported.length +
-          (value.imported.length === 1 ? " skill." : " skills."),
-        ...value.imported.map(
-          (name) => name + " · " + origin + "/skills/" + name,
-        ),
+        ...(agents.length && value.imported.length === agents.length
+          ? []
+          : [
+              "Imported " +
+                (value.imported.length - agents.length) +
+                (value.imported.length - agents.length === 1
+                  ? " skill."
+                  : " skills."),
+            ]),
+        ...agentLine,
+        ...value.imported
+          .filter((name) => !agents.includes(name))
+          .map((name) => name + " · " + origin + "/skills/" + name),
         ...(value.stack
           ? ["Stack · " + origin + "/stacks/" + value.stack]
           : []),
@@ -211,6 +237,12 @@ export const sharingOperations = [
       dry_run: z.boolean().optional().describe("Preview upstream changes."),
       add: z.array(skillName).optional().describe("Stack skills to add."),
       update: z.array(skillName).optional().describe("Stack skills to update."),
+      decline: z
+        .array(skillName)
+        .optional()
+        .describe(
+          "Keep carried files and decline their subagent conversion offers.",
+        ),
       remove: z.array(skillName).optional().describe("Stack skills to remove."),
     }),
     run: async (
@@ -218,7 +250,7 @@ export const sharingOperations = [
       { kind, name, dry_run, ...choices },
     ) => {
       if (kind === "skill") {
-        if (choices.add || choices.update || choices.remove)
+        if (choices.add || choices.update || choices.remove || choices.decline)
           throw new SkillError(
             400,
             "Use add, update and remove only with a stack.",
@@ -265,6 +297,9 @@ export const sharingOperations = [
                   : [
                       action,
                       s.name,
+                      "conversion" in s && s.conversion
+                        ? "Becomes a subagent"
+                        : "",
                       s.edited ? "edited by your team" : "",
                       s.reason,
                     ]
