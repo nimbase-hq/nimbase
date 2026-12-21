@@ -593,11 +593,18 @@ export async function updateStackFromSource(
 }
 
 function equalAttachments(
-  a: { path: string; hash: string }[],
-  b: { path: string; hash: string }[],
+  a: { path: string; hash: string; executable?: boolean }[],
+  b: { path: string; hash: string; executable?: boolean }[],
 ) {
   return (
     a.length === b.length &&
-    a.every((f) => b.some((g) => f.path === g.path && f.hash === g.hash))
+    a.every((f) =>
+      b.some(
+        (g) =>
+          f.path === g.path &&
+          f.hash === g.hash &&
+          (f.executable === undefined || !!f.executable === !!g.executable),
+      ),
+    )
   );
 }

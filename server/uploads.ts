@@ -138,13 +138,17 @@ export function* tarEntries(tar: Buffer, onGlobal?: (data: Buffer) => void) {
     ).replace(/^(?:\.\/)+/, "");
     nextPath = undefined;
     if (type !== "0" && type !== "\0") continue;
-    yield { path, data };
+    yield {
+      path,
+      data,
+      executable: !!(parseInt(field(h.subarray(100, 108)), 8) & 0o100),
+    };
   }
 }
 function unpack(tar: Buffer) {
-  const files: { path: string; content: string }[] = [];
+  const files: { path: string; executable?: boolean; content: string }[] = [];
   const attachments: ReturnType<typeof rawAttachment>[] = [];
-  for (const { path, data } of tarEntries(tar)) {
+  for (const { path, data, executable } of tarEntries(tar)) {
     const size = data.length;
     if (ignoredSkillFile(path)) continue;
     if (size > storageLimits.attachment)
@@ -152,8 +156,9 @@ function unpack(tar: Buffer) {
     if (files.length + attachments.length >= storageLimits.files)
       throw new SkillError(400, limitMessage("files", storageLimits));
     const content = fileText(data);
-    if (content === undefined) attachments.push(rawAttachment(path, data));
-    else files.push({ path, content });
+    if (content === undefined)
+      attachments.push(rawAttachment(path, data, executable));
+    else files.push({ path, content, executable });
   }
   return { files, attachments };
 }

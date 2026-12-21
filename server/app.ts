@@ -573,7 +573,7 @@ export function createApp(
   });
   function download(value: {
     name: string;
-    files: { path: string; content: string }[];
+    files: { path: string; executable?: boolean; content: string }[];
   }) {
     return archive(value.name, [value]);
   }
@@ -581,7 +581,7 @@ export function createApp(
     filename: string,
     skills: {
       name: string;
-      files: { path: string; content: string }[];
+      files: { path: string; executable?: boolean; content: string }[];
       attachments?: api.Attachment[];
     }[],
   ) {
@@ -596,6 +596,8 @@ export function createApp(
           const entry = new ZipPassThrough(
             [skill.name, file.path].filter(Boolean).join("/"),
           );
+          entry.os = 3;
+          entry.attrs = (file.executable ? 0o100755 : 0o100644) << 16;
           zip.add(entry);
           if ("content" in file) entry.push(strToU8(file.content), true);
           else {
@@ -1969,6 +1971,8 @@ export function createApp(
           await tx.insert(stackPluginFile).values(
             carried.map((f) => ({
               stackId: created.id,
+              modeKnown: f.executable !== undefined,
+              executable: f.executable,
               path: f.path,
               blobHash: f.hash,
             })),
@@ -2192,7 +2196,13 @@ export function createApp(
         a,
         refs.map((f) => f.hash),
       );
-      return c.json({ ...api.summary.parse(saved), notes });
+      return c.json({
+        ...api.summary.parse(saved),
+        notes,
+        modes: [...saved.files, ...saved.attachments].map(
+          ({ path, executable }) => ({ path, executable }),
+        ),
+      });
     });
   });
   app.put("/api/skills/:name", async (c) =>

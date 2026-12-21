@@ -13,7 +13,7 @@ import { folderOrder } from "../shared/repo-shape.js";
 import { versionCopy, pullState } from "./stack-repos.js";
 import { planItem } from "../shared/sync/plan.js";
 import { sameCopy, type Copy } from "../shared/sync/merge.js";
-import { and, eq, sql, desc, isNull } from "drizzle-orm";
+import { and, eq, sql, desc, notInArray, isNull } from "drizzle-orm";
 
 import { groupSkills, skillDocument, repoShape } from "./repo-shape.js";
 import { connectionChoice, connectionPreview } from "../shared/skills.js";
@@ -22,6 +22,8 @@ import {
   githubRepo,
   skill,
   skillVersion,
+  skillVersionFile,
+  stackPluginFile,
   stack,
   stackSkill,
   stackRepo,
@@ -36,6 +38,8 @@ import {
 } from "./skills.js";
 
 type Client = ReturnType<typeof github>;
+const latestVersionId = sql`(select ${skillVersion.id} from ${skillVersion} where ${skillVersion.skillId} = ${skill.id} order by ${skillVersion.number} desc limit 1)`;
+const unknownSkillModes = sql<boolean>`exists (select 1 from ${skillVersionFile} where ${skillVersionFile.versionId} = ${latestVersionId} and not ${skillVersionFile.modeKnown})`;
 export async function readTree(
   client: Client,
   full: string,
@@ -183,7 +187,7 @@ export async function readFolder(
     warn?.(warning);
     return false;
   });
-  const files: { path: string; content: string }[] = [];
+  const files: { path: string; executable?: boolean; content: string }[] = [];
   const attachments: ReturnType<typeof rawAttachment>[] = [];
   let total = 0;
   for (let i = 0; i < blobs.length; i += 4) {
@@ -199,8 +203,15 @@ export async function readFolder(
       const content = fileText(data);
       const relative = path.slice(prefix.length);
       if (content === undefined)
-        attachments.push(rawAttachment(relative, data));
-      else files.push({ path: relative, content });
+        attachments.push(
+          rawAttachment(relative, data, batch[j].mode === "100755"),
+        );
+      else
+        files.push({
+          path: relative,
+          content,
+          executable: batch[j].mode === "100755",
+        });
     }
   }
   if (files.length + attachments.length > storageLimits.files)
@@ -274,7 +285,7 @@ export async function syncRepo(
       const changes: {
         attachments: ReturnType<typeof rawAttachment>[];
         folder: string;
-        files: { path: string; content: string }[];
+        files: { path: string; executable?: boolean; content: string }[];
         name: string;
         old: { id: string; name: string } | undefined;
         treeSha: string;
@@ -286,6 +297,8 @@ export async function syncRepo(
           name: skill.name,
           folder: skill.folder,
           treeSha: skill.treeSha,
+          unknownModes: unknownSkillModes,
+          conflict: skill.repoConflict,
           repoPending: skill.repoPending,
         })
         .from(skill)
@@ -354,6 +367,76 @@ export async function syncRepo(
             old?.treeSha === treeSha &&
             !names.has(old.name)
           ) {
+            if (old.unknownModes && !old.conflict) {
+              const executable = new Set(
+                grouped
+                  .get(folder)!
+                  .filter((e) => e.mode === "100755")
+                  .map((e) => e.path.slice(folder ? folder.length + 1 : 0)),
+              );
+              await db.transaction(async (tx) => {
+                await lockWorkspace(tx, workspaceId);
+                const [row] = await tx
+                  .select()
+                  .from(skill)
+                  .where(
+                    and(
+                      eq(skill.id, old.id),
+                      eq(skill.repoId, id),
+                      eq(skill.treeSha, treeSha),
+                    ),
+                  )
+                  .for("update");
+                if (!row || row.repoConflict) return;
+                const [version] = await tx
+                  .select()
+                  .from(skillVersion)
+                  .where(eq(skillVersion.skillId, row.id))
+                  .orderBy(desc(skillVersion.number))
+                  .limit(1);
+                const entries = await tx
+                  .select()
+                  .from(skillVersionFile)
+                  .where(eq(skillVersionFile.versionId, version.id));
+                if (!entries.some((f) => !f.modeKnown)) return;
+                if (
+                  entries.some((f) => !f.modeKnown && executable.has(f.path))
+                ) {
+                  const [saved] = await tx
+                    .insert(skillVersion)
+                    .values({
+                      skillId: row.id,
+                      number: version.number + 1,
+                      message: "Import executable file modes",
+                      authorUserId: repo.connectedBy,
+                      commitSha: head.sha,
+                      commitAuthor: head.commit.author.name,
+                      commitUrl:
+                        "https://github.com/" + full + "/commit/" + head.sha,
+                    })
+                    .returning();
+                  await tx.insert(skillVersionFile).values(
+                    entries.map((f) => ({
+                      ...f,
+                      versionId: saved.id,
+                      executable: f.modeKnown
+                        ? f.executable
+                        : executable.has(f.path),
+                      modeKnown: true,
+                    })),
+                  );
+                  if (row.repoBase === version.number)
+                    await tx
+                      .update(skill)
+                      .set({ repoBase: saved.number })
+                      .where(eq(skill.id, row.id));
+                } else
+                  await tx
+                    .update(skillVersionFile)
+                    .set({ modeKnown: true })
+                    .where(eq(skillVersionFile.versionId, version.id));
+              });
+            }
             names.add(old.name);
             continue;
           }
@@ -400,9 +483,29 @@ export async function syncRepo(
           skipped.push((folder || ".") + ": " + error.message);
         }
       }
+      let skippedPluginRead = false;
+      const previous: { warnings?: string[]; failed?: boolean } = JSON.parse(
+        repo.problems ?? "{}",
+      );
       const carried = new Map<string, { path: string; bytes: Buffer }[]>();
       if (config?.kind === "Plugin" || config?.kind === "Marketplace")
         for (const row of linked) {
+          if (!expectedSha && repo.lastSha === head.sha) {
+            const [unknown] = await db
+              .select({ path: stackPluginFile.path })
+              .from(stackPluginFile)
+              .where(
+                and(
+                  eq(stackPluginFile.stackId, row.id),
+                  eq(stackPluginFile.modeKnown, false),
+                ),
+              )
+              .limit(1);
+            if (!unknown) {
+              skippedPluginRead = true;
+              continue;
+            }
+          }
           const cache = new Map<string, Buffer>();
           const selected = await selectPluginFiles(
             tree.tree.filter((e) => e.type === "blob" && e.mode !== "120000"),
@@ -429,7 +532,8 @@ export async function syncRepo(
               selected.skipped,
               declared,
             );
-            if (bytes) files.push({ path, bytes });
+            if (bytes)
+              files.push({ path, bytes, executable: entry.mode === "100755" });
           }
           carried.set(row.id, files);
           warnings.push(...selected.skipped);
@@ -534,6 +638,26 @@ export async function syncRepo(
               const target = config
                 ? (old ?? previous)
                 : (existing.find((s) => s.name === name) ?? old);
+              if (target) {
+                const paths = [...files, ...attachments]
+                  .filter((f) => f.executable === true)
+                  .map((f) => f.path);
+                await tx
+                  .update(skillVersionFile)
+                  .set({ modeKnown: true })
+                  .where(
+                    and(
+                      eq(skillVersionFile.modeKnown, false),
+                      paths.length
+                        ? notInArray(skillVersionFile.path, paths)
+                        : undefined,
+                      eq(
+                        skillVersionFile.versionId,
+                        sql`(select ${latestVersionId} from ${skill} where ${skill.id} = ${target.id})`,
+                      ),
+                    ),
+                  );
+              }
               if (repo.writeBack && target) {
                 const [row] = await tx
                   .select()
@@ -557,14 +681,15 @@ export async function syncRepo(
                 );
                 if (plan.kind === "merge") merged = plan.files;
                 else if (plan.kind !== "take") {
+                  const nextTreeSha =
+                    plan.kind === "conflict" && name !== row.name
+                      ? "renamed"
+                      : treeSha;
                   await tx
                     .update(skill)
                     .set({
                       folder,
-                      treeSha:
-                        plan.kind === "conflict" && name !== row.name
-                          ? "renamed"
-                          : treeSha,
+                      treeSha: nextTreeSha,
                       repoConflict:
                         plan.kind === "conflict" ||
                         (declined && plan.kind === "send"),
@@ -573,7 +698,10 @@ export async function syncRepo(
                         : {}),
                     })
                     .where(eq(skill.id, row.id));
-                  if (plan.kind === "conflict")
+                  if (
+                    plan.kind === "conflict" &&
+                    (!row.repoConflict || row.treeSha !== nextTreeSha)
+                  )
                     await tx
                       .update(githubRepo)
                       .set({ dirty: true })
@@ -731,6 +859,8 @@ export async function syncRepo(
                 connectedStack.id,
                 carried.get(connectedStack.id)!,
                 warnings,
+                false,
+                true,
               );
             const group = groups.find(
               (g) => g.folder === connectedStack.folder,
@@ -747,14 +877,16 @@ export async function syncRepo(
                     {
                       stackId: connectedStack.id,
                       skillId: member.id,
-                      folder: carried.has(connectedStack.id)
-                        ? folder.slice(
-                            connectedStack.folder &&
-                              !connectedStack.folder.startsWith("./")
-                              ? connectedStack.folder.length + 1
-                              : 0,
-                          )
-                        : null,
+                      folder:
+                        config?.kind === "Plugin" ||
+                        config?.kind === "Marketplace"
+                          ? folder.slice(
+                              connectedStack.folder &&
+                                !connectedStack.folder.startsWith("./")
+                                ? connectedStack.folder.length + 1
+                                : 0,
+                            )
+                          : null,
                       position,
                     },
                   ]
@@ -803,7 +935,17 @@ export async function syncRepo(
             defaultBranch: branch,
             lastSha: head.sha,
             syncedAt: new Date(),
-            problems: JSON.stringify({ problems, warnings }),
+            problems: JSON.stringify({
+              problems,
+              warnings: skippedPluginRead
+                ? [
+                    ...new Set([
+                      ...warnings,
+                      ...(previous.failed ? [] : (previous.warnings ?? [])),
+                    ]),
+                  ]
+                : warnings,
+            }),
           })
           .where(eq(githubRepo.id, id));
         return true;
@@ -828,7 +970,9 @@ export async function syncRepo(
       skipped.push(warning);
       await db
         .update(githubRepo)
-        .set({ problems: JSON.stringify({ problems, warnings }) })
+        .set({
+          problems: JSON.stringify({ problems, warnings, failed: true }),
+        })
         .where(
           and(
             eq(githubRepo.id, id),

@@ -51,6 +51,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     }),
     "other/readme": "keep",
   };
+  let writes: TreeChange[] = [];
   let proposal = { ...main },
     merged = false,
     truncated = false,
@@ -119,7 +120,8 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     if (route === "/git/trees") {
       treeWrites++;
       proposal = { ...main };
-      for (const change of body.tree as TreeChange[]) {
+      writes = body.tree;
+      for (const change of writes) {
         if ("content" in change) proposal[change.path] = change.content;
         else delete proposal[change.path];
       }
@@ -252,6 +254,7 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       .insert(skillVersionFile)
       .values({ versionId: version.id, path: "oversized.bin", blobHash: hash });
     await replacePluginFiles(db.client, imported.id, [
+      { path: "hooks/start", bytes: Buffer.from("run"), executable: true },
       { path: "private.pem", bytes: Buffer.from("fixture") },
       {
         path: ".mcp.json",
@@ -271,6 +274,14 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       marketplace: true,
       repos: [repos[0].full_name],
     });
+    expect(writes).toContainEqual(
+      expect.objectContaining({
+        path: "plugins/imported/hooks/start",
+        mode: "100755",
+        content: "run",
+      }),
+    );
+    expect(proposal["plugins/imported/hooks/start"]).toBe("run");
     const state = await request("marketplace");
     expect(state.connections).toHaveLength(6);
     for (const connection of state.connections)
@@ -372,6 +383,9 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       (await request("skills/guide")).files[0].content,
     );
     merge();
+    await db.client
+      .update(marketplace)
+      .set({ pluginModes: { base: {}, pending: {} } });
     main[path] = main[path].replace("First", "Repo edit");
     main["plugins/imported/extras/notes/link"] = "elsewhere";
     const payload = JSON.stringify({
@@ -394,6 +408,9 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       ).status,
     ).toBe(204);
     expect((await request("marketplace")).status).toBe("needs review");
+    expect(
+      writes.some((change) => change.path === "plugins/imported/hooks/start"),
+    ).toBe(false);
     expect(lastBody).toContain("Skipped: plugins/imported/extras/notes/link");
     expect(proposal["plugins/imported/extras/notes/link"]).toBeUndefined();
     await save("Seventh");

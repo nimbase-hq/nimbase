@@ -67,6 +67,8 @@ type RecordEntry = {
   path?: string;
   alias?: boolean;
   teamHash?: string;
+  modeAware?: boolean;
+  executablePaths?: string[];
 };
 export async function run(
   args: string[],
@@ -360,17 +362,22 @@ export async function run(
     async function record(
       n: string,
       version: number,
-      digest: string,
+      files: LocalFile[],
       path: string,
       alias?: boolean,
       teamHash?: string,
     ) {
+      const digest = hash(files);
       const next = [...records];
       const i = records.findIndex((r) => r.name === n);
       next.splice(i < 0 ? records.length : i, i < 0 ? 0 : 1, {
         name: n,
         version,
         hash: digest,
+        modeAware: true,
+        executablePaths: files
+          .filter((f) => f.executable && process.platform !== "win32")
+          .map((f) => f.path),
         path,
         ...(teamHash && teamHash !== digest ? { teamHash } : {}),
         ...(alias ? { alias: true } : {}),
@@ -378,17 +385,17 @@ export async function run(
       await save(index, next);
       records = next;
     }
-    for (const r of records.filter((r) => !r.hash.startsWith("v2:"))) {
+    for (const r of records.filter((r) => !r.modeAware)) {
       const path = r.path ?? join(root, r.name);
       const files = await readFiles(
         r.alias ? await fs.realpath(path).catch(() => path) : path,
       ).catch(() => null);
       if (
         files &&
-        files.every((f) => "content" in f) &&
-        hash(files, true) === r.hash
+        ((files.every((f) => "content" in f) && hash(files, true) === r.hash) ||
+          hash(files, false, process.platform, true) === r.hash)
       )
-        await record(r.name, r.version, hash(files), path, r.alias);
+        await record(r.name, r.version, files, path, r.alias, r.teamHash);
     }
     const remote: { name: string; version: number }[] = await api("skills");
     if (command === "import") {
@@ -462,7 +469,7 @@ export async function run(
             const meta = importDocument(textFiles(files), n);
             row.n = meta.name;
             row.notes = meta.notes;
-            row.remoteDigest = hash(files);
+            row.remoteDigest = hash(files, false, process.platform, true);
             row.digest ??= digest;
             hashes.add(digest);
           }
@@ -484,6 +491,9 @@ export async function run(
                 [...detail.files, ...(detail.attachments ?? [])].filter(
                   (f: File) => f.path.split("/").at(-1) !== ".DS_Store",
                 ),
+                false,
+                process.platform,
+                true,
               ) === row.remoteDigest
                 ? "in Nimbase"
                 : "name taken";
@@ -598,7 +608,7 @@ export async function run(
             await record(
               r.n,
               version,
-              digest,
+              files,
               r.folder,
               r.alias,
               supportsUploads ? undefined : hash(textFiles(files)),
@@ -827,7 +837,6 @@ export async function run(
       }
       if (!files.some((f) => f.path === "SKILL.md"))
         throw new Error("SKILL.md is required.");
-      const digest = hash(files);
       const meta = importDocument(textFiles(files), basename(folder));
       if (r && meta.name !== n)
         throw new Error("SKILL.md names " + meta.name + ".");
@@ -837,18 +846,61 @@ export async function run(
           n +
             " already exists in the team's registry. Use --force to publish this folder as its next version.",
         );
+      const team = latest === undefined ? undefined : await api("skills/" + n);
+      const previous = new Set<string>(
+        [...(team?.files ?? []), ...(team?.attachments ?? [])].map(
+          (f) => f.path,
+        ),
+      );
+      const published = files.map((f) => ({
+        ...f,
+        executable:
+          f.executable === false &&
+          previous.has(f.path) &&
+          !r?.executablePaths?.includes(f.path)
+            ? undefined
+            : f.executable,
+      }));
       const result = await api("skills/" + n + "/files", {
         method: "PUT",
         body: JSON.stringify({
-          ...(await uploadManifest(files)),
+          ...(await uploadManifest(published)),
           message: values.message ?? "Publish from the CLI",
           base: values.force ? undefined : base,
         }),
       });
+      if (process.platform !== "win32") {
+        const modes = new Map<string, boolean | undefined>(
+          (result.modes ?? []).map(
+            (f: { path: string; executable?: boolean }) => [
+              f.path,
+              f.executable,
+            ],
+          ),
+        );
+        for (const file of files) {
+          const executable = modes.get(file.path);
+          if (executable === undefined || executable === file.executable)
+            continue;
+          const handle = await fs.open(
+            join(folder, file.path),
+            fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
+          );
+          try {
+            const { mode } = await handle.stat();
+            await handle.chmod(
+              executable ? mode | ((mode & 0o444) >> 2) : mode & ~0o111,
+            );
+            file.executable = executable;
+          } finally {
+            await handle.close();
+          }
+        }
+      }
       await record(
         n,
         result.version,
-        digest,
+        files,
         folder,
         r?.alias && (await stat(folder))?.isSymbolicLink(),
         supportsUploads ? undefined : hash(textFiles(files)),
@@ -1000,14 +1052,7 @@ export async function run(
         io.write("Skipped changed folder " + n + ".");
         continue;
       }
-      await record(
-        n,
-        team!.version,
-        hash(files),
-        folder,
-        undefined,
-        hash(detail),
-      );
+      await record(n, team!.version, files, folder, undefined, hash(detail));
       await link(n, folder);
       count++;
     }

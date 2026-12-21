@@ -15,8 +15,8 @@ import {
 export type ArchiveSkill = {
   folder: string;
   name: string;
-  files: { path: string; content: string }[];
-  attachments?: { path: string; bytes: Uint8Array }[];
+  files: { path: string; executable?: boolean; content: string }[];
+  attachments?: { path: string; executable?: boolean; bytes: Uint8Array }[];
   status: "New" | "Invalid" | "Name taken" | "Imported" | "Failed";
   reason?: string;
   notes?: string[];
@@ -31,15 +31,17 @@ export async function readArchive(
   const limit = limits.total + megabyte;
   if (file.size > limit)
     throw new Error("Keep the archive within " + limit / megabyte + " MB.");
-  const [{ unzipSync }, { importDocument }, { pluginNeedsFile }] =
+  const [{ unzipSync }, { importDocument }, { pluginNeedsFile }, { zipModes }] =
     await Promise.all([
       import("fflate"),
       import("../../shared/skill-document"),
       import("../../shared/import-needs"),
+      import("../../shared/zip-modes"),
     ]);
   let unpacked = 0,
     count = 0;
-  const archive = unzipSync(new Uint8Array(await file.arrayBuffer()), {
+  const input = new Uint8Array(await file.arrayBuffer());
+  const archive = unzipSync(input, {
     filter(entry) {
       if (++count > 10000)
         throw new Error("Use at most 10,000 archive entries.");
@@ -64,6 +66,7 @@ export async function readArchive(
       return true;
     },
   });
+  const modes = zipModes(input);
   const entries = Object.keys(archive).map((path) => ({ path }));
   let root = "";
   for (const segment of (entries[0]?.path ?? "").split("/").slice(0, -1)) {
@@ -135,10 +138,11 @@ export async function readArchive(
           throw new Error(limitMessage("files", limits));
         if (bytes.length > limits.attachment)
           throw new Error(limitMessage("attachment", limits));
+        const executable = modes.get(folder + path);
         const content = fileText(bytes);
         if (content === undefined)
-          (row.attachments ??= []).push({ path, bytes });
-        else row.files.push({ path, content });
+          (row.attachments ??= []).push({ path, bytes, executable });
+        else row.files.push({ path, content, executable });
       }
       const inherited = pluginNeedsFile(
         row.files,

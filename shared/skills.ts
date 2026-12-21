@@ -49,9 +49,16 @@ export const blobRef = z.object({
   hash: z.string().regex(/^[a-f0-9]{64}$/),
   size: z.number().int().nonnegative(),
 });
-export const attachment = blobRef.extend({ path: z.string() });
+export const attachment = blobRef.extend({
+  executable: z.boolean().optional(),
+  path: z.string(),
+});
 export type Attachment = z.infer<typeof attachment>;
-export const file = z.object({ path: z.string(), content: z.string() });
+export const file = z.object({
+  executable: z.boolean().optional(),
+  path: z.string(),
+  content: z.string(),
+});
 export const createSkill = z.object({
   name: skillName,
   description,

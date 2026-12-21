@@ -1,18 +1,44 @@
+import { zipModes } from "../shared/zip-modes.js";
 import { publicArchive, zipArchive } from "../server/public-import.js";
 import { expect, test } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { unzipSync, zipSync, strFromU8 } from "fflate";
+import { unzipSync, zipSync, strFromU8, type ZippableFile } from "fflate";
 import { eq } from "drizzle-orm";
 import { app, auth, db, person } from "./app.js";
 import { gzipTar } from "./tar.js";
 import { readArchive } from "../web/lib/skill-archive.js";
 import { createApp } from "../server/app.js";
-import { blob, rateLimit } from "../server/db/schema.js";
+import {
+  blob,
+  rateLimit,
+  skillVersionFile,
+  stackPluginFile,
+} from "../server/db/schema.js";
 import { digest, storageLimits } from "../server/blob-store.js";
 import { pluginBytes, selectPluginFiles } from "../server/plugin-files.js";
 import manifestSchema from "./schemas/plugin.schema.json";
 import mcpSchema from "./schemas/mcp.schema.json";
 
+test("only regular Unix zip entries carry an executable flag", () => {
+  const entries = Object.fromEntries(
+    Object.entries({
+      dos: [0, 0o100755],
+      link: [3, 0o120777],
+      missing: [3, 0],
+      script: [3, 0o104755],
+      plain: [3, 0o104644],
+    }).map(([name, [os, mode]]) => [
+      name,
+      [new Uint8Array(), { os, attrs: mode << 16 }] satisfies ZippableFile,
+    ]),
+  );
+  expect(zipModes(zipSync(entries))).toEqual(
+    new Map([
+      ["script", true],
+      ["plain", false],
+    ]),
+  );
+});
 test("a source plugin keeps current skills and sanitized plugin files through zip import and replacement", async () => {
   const owner = await person("Fern", "fern@bundle.example");
   await owner.request("workspaces", "POST", { name: "Grove" });
@@ -57,7 +83,8 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
                   : "./bin/new",
             }),
           ],
-          ["root/scripts/run.sh", "run"],
+          ["root/scripts/run.sh", "run", "0", 0o755],
+          ["root/packs/leaf/scripts/check", "run", "0", 0o755],
           ["root/agents/leaf.md", "Review leaves."],
           ["root/commands/read.md", "Read leaves."],
           ["root/README.md", "Guide"],
@@ -85,6 +112,33 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   ).json();
   expect(imported.imported).toEqual(["leaf"]);
   expect(imported.skipped.join(" ")).toContain("Removed env");
+  await db.client
+    .update(skillVersionFile)
+    .set({ modeKnown: false })
+    .where(eq(skillVersionFile.executable, false));
+  await db.client
+    .update(stackPluginFile)
+    .set({ modeKnown: false })
+    .where(eq(stackPluginFile.executable, false));
+  expect(
+    await (await post("stacks/kit/update-from-origin/preview", {})).json(),
+  ).toMatchObject({ differs: false, pluginFilesChanged: false, changed: [] });
+  const apply = await post("stacks/kit/update-from-origin", {
+    sha: "1".repeat(40),
+    add: [],
+    update: [],
+    remove: [],
+  });
+  expect(apply.status).toBe(200);
+  expect(await (await owner.request("skills/leaf")).json()).toMatchObject({
+    version: 1,
+  });
+  expect(
+    await db.client
+      .select({ known: stackPluginFile.modeKnown })
+      .from(stackPluginFile)
+      .where(eq(stackPluginFile.path, "bin/data")),
+  ).toEqual([{ known: false }]);
   await owner.request("skills/leaf", "PUT", {
     description: "Read leaves",
     instructions: "Edited leaves.",
@@ -114,6 +168,14 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   expect(
     (await readArchive(new File([bytes], "kit.zip"), [])).map((s) => s.name),
   ).toEqual(["leaf"]);
+  const modes = zipModes(bytes);
+  expect(modes.get("scripts/run.sh")).toBe(true);
+  expect(modes.get("packs/leaf/scripts/check")).toBe(true);
+  expect(
+    (await readArchive(new File([bytes], "kit.zip"), []))[0].files.find(
+      (f) => f.path === "scripts/check",
+    )?.executable,
+  ).toBe(true);
   const bundle = unzipSync(bytes);
   expect(strFromU8(bundle["packs/leaf/SKILL.md"])).toContain("Edited leaves.");
   expect(strFromU8(bundle["bin/data"])).toBe("binary\0one");
@@ -136,6 +198,7 @@ test("a source plugin keeps current skills and sanitized plugin files through zi
   });
   expect(await copy.json()).toMatchObject({ imported: ["leaf"] });
   expect(await summary(reader)).toEqual(first);
+  expect(zipModes(await download(reader))).toEqual(modes);
   expect(unzipSync(await download(reader))).toEqual(bundle);
   revision++;
   expect(

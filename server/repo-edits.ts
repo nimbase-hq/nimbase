@@ -3,8 +3,8 @@ import {
   githubRepo,
   skill,
   stack,
-  stackRepo,
   stackPluginFile,
+  stackRepo,
 } from "./db/schema.js";
 import type { github, TreeChange } from "./github.js";
 import {
@@ -23,6 +23,17 @@ export async function refreshRepoEdits(
   client: ReturnType<typeof github>,
   repoId: string,
 ): Promise<void> {
+  for (let pass = 1; pass <= 4; pass++) {
+    if (!(await refreshPass(db, client, repoId, pass))) return;
+  }
+}
+
+async function refreshPass(
+  db: Db,
+  client: ReturnType<typeof github>,
+  repoId: string,
+  pass: number,
+) {
   const key = eq(githubRepo.id, repoId);
   const lease = () => new Date(Date.now() + 300000);
   const until = lease();
@@ -40,6 +51,10 @@ export async function refreshRepoEdits(
   if (!repo) return;
   let claim = and(key, eq(githubRepo.leaseUntil, until));
   try {
+    if (pass > 3)
+      throw new Error(
+        "Repository changed during three refresh passes. Retry after backoff.",
+      );
     const [collision] = await db
       .select({ id: stackRepo.id })
       .from(stackRepo)
@@ -155,7 +170,7 @@ export async function refreshRepoEdits(
           .update(githubRepo)
           .set({ dirty: true, leaseUntil: null })
           .where(claim);
-        return refreshRepoEdits(db, client, repoId);
+        return true;
       }
       const delta = await treeChanges(
         db,
@@ -218,7 +233,7 @@ export async function refreshRepoEdits(
         .update(githubRepo)
         .set({ leaseUntil: null, dirty: true })
         .where(claim);
-      return refreshRepoEdits(db, client, repoId);
+      return true;
     }
     const { pr, url, branchHead } = await publishPull(
       client,
@@ -276,7 +291,7 @@ export async function refreshRepoEdits(
         .where(claim);
       return current.dirty || stale;
     });
-    if (again) await refreshRepoEdits(db, client, repoId);
+    return again;
   } catch (error) {
     await db
       .update(githubRepo)

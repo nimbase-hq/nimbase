@@ -1,3 +1,4 @@
+import { zipModes } from "../shared/zip-modes.js";
 import { unzipSync, Unzip, UnzipInflate } from "fflate";
 import { selectPluginFiles, pluginBytes } from "./plugin-files.js";
 import { rawAttachment, storageLimits } from "./blob-store.js";
@@ -49,7 +50,13 @@ export function githubLink(input: string) {
   if (match[3] === "blob" && parts.pop() !== "SKILL.md") throw invalid();
   return { repo: match[2], ref, folder: parts.join("/") };
 }
-type Entry = { path: string; type: string; size: number; data: Buffer };
+type Entry = {
+  executable?: boolean;
+  path: string;
+  type: string;
+  size: number;
+  data: Buffer;
+};
 
 export async function publicArchive(url: string, fetcher: typeof fetch) {
   const { repo, ref, folder } = githubLink(url);
@@ -121,7 +128,13 @@ export async function publicArchive(url: string, fetcher: typeof fetch) {
             const path = segments.slice(1).join("/");
             const entry = wanted
               ? entries[index++]
-              : { path, type: "blob", size: e.size, data: Buffer.alloc(0) };
+              : {
+                  path,
+                  executable: !!((e.mode ?? 0) & 0o100),
+                  type: "blob",
+                  size: e.size,
+                  data: Buffer.alloc(0),
+                };
             if (!wanted) entries.push(entry);
             if (
               wanted
@@ -242,7 +255,7 @@ async function parseEntries(
   if (wanted.size) await scan?.(wanted);
   const pluginNeeds = await readPluginNeeds?.();
   const skills = Array.from(groups, ([folder, blobs]) => {
-    const files: { path: string; content: string }[] = [],
+    const files: { path: string; executable?: boolean; content: string }[] = [],
       skipped: string[] = [];
     const attachments: ReturnType<typeof rawAttachment>[] = [];
     let notes: string[] = [];
@@ -282,8 +295,8 @@ async function parseEntries(
         }
         const content = fileText(blob.data);
         if (content === undefined)
-          attachments.push(rawAttachment(path, blob.data));
-        else files.push({ path, content });
+          attachments.push(rawAttachment(path, blob.data, blob.executable));
+        else files.push({ path, content, executable: blob.executable });
       }
       const inherited = pluginNeedsFile(files, pluginNeeds);
       if (inherited) files.push(inherited);
@@ -328,7 +341,7 @@ async function parseEntries(
   return {
     pluginFiles: carry.files.flatMap(({ path, entry }) => {
       const bytes = pluginBytes(path, entry.data, carry.skipped, declared);
-      return bytes ? [{ path, bytes }] : [];
+      return bytes ? [{ path, bytes, executable: entry.executable }] : [];
     }),
     pluginNotes: carry.skipped,
     url: plugin?.url ?? link(folder),
@@ -403,8 +416,10 @@ export function zipArchive(bytes: Uint8Array, name: string) {
     if (error instanceof SkillError) throw error;
     throw new SkillError(400, "Invalid zip archive.");
   }
+  const modes = zipModes(bytes);
   const entries = Array.from(files).map(([path, data]) => ({
     path,
+    executable: modes.get(path),
     data: Buffer.from(data.buffer, data.byteOffset, data.byteLength),
     size: data.length,
     type: "blob",

@@ -1,3 +1,4 @@
+import { hash, readFiles, writeFolder } from "../cli/files.js";
 import { operations } from "../server/operations.js";
 import { createHash, randomBytes } from "node:crypto";
 import { exchange, login } from "../cli/auth.js";
@@ -125,6 +126,7 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     const index = join(home, ".nimbase", "skills.json");
     const records = JSON.parse(await fs.readFile(index, "utf8"));
     const same = records.find((r: { name: string }) => r.name === "same");
+    delete same.modeAware;
     same.hash = createHash("sha256")
       .update(
         JSON.stringify([
@@ -296,7 +298,7 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     );
     expect(
       (await (await owner.request("skills/both")).json()).files,
-    ).toContainEqual({ path: "local", content: "edit" });
+    ).toContainEqual({ path: "local", content: "edit", executable: false });
     expect(await command(["publish", "both", "--force"])).toBe(0);
     await fs.mkdir(join(root, "local"));
     await fs.writeFile(
@@ -309,6 +311,68 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(output).toContain("Published local v2.");
     expect(await command(["publish", "local"])).toBe(0);
     expect(output).toContain("Nothing changed.");
+    if (db.kind !== "pglite") throw Error("Expected PGlite");
+    await db.client.$client.exec(`
+      update skill_version_file set mode_known = path='extra', executable = path='extra'
+      where version_id in (select v.id from skill_version v join skill s on s.id=v.skill_id where s.name='local' and v.number=2)
+    `);
+    const detail = async () =>
+      await (await owner.request("skills/local")).json();
+    const original = await detail();
+    const unchanged = await owner.request("skills/local/files", "PUT", {
+      files: original.files.map(
+        (f: { path: string; executable?: boolean }) => ({
+          ...f,
+          executable: f.executable ?? false,
+        }),
+      ),
+      message: "Publish unchanged files",
+    });
+    expect(await unchanged.json()).toMatchObject({ version: 2 });
+    expect(await command(["publish", "local"])).toBe(0);
+    expect(output).toContain("Nothing changed.");
+    expect(
+      (await fs.stat(join(root, "local", "extra"))).mode & 0o100,
+    ).toBeTruthy();
+    await fs.chmod(join(root, "local", "SKILL.md"), 0o755);
+    const recordsBeforeUpgrade = JSON.parse(await fs.readFile(index, "utf8"));
+    const legacyRecord = recordsBeforeUpgrade.find(
+      (r: { name: string }) => r.name === "local",
+    );
+    delete legacyRecord.modeAware;
+    legacyRecord.hash = hash(
+      await readFiles(join(root, "local")),
+      false,
+      process.platform,
+      true,
+    );
+    await fs.writeFile(index, JSON.stringify(recordsBeforeUpgrade));
+    await command(["status"]);
+    expect(
+      JSON.parse(await fs.readFile(index, "utf8")).find(
+        (r: { name: string }) => r.name === "local",
+      ).hash,
+    ).toBe(hash(await readFiles(join(root, "local"))));
+    await fs.chmod(join(root, "local", "SKILL.md"), 0o644);
+    await fs.writeFile(join(root, "local", "extra"), "updated");
+    expect(await command(["publish", "local"])).toBe(0);
+    const changed = await detail();
+    expect(changed.version).toBe(3);
+    expect(
+      changed.files.find((f: { path: string }) => f.path === "extra")
+        .executable,
+    ).toBe(true);
+    expect(
+      changed.files.find((f: { path: string }) => f.path === "SKILL.md")
+        .executable,
+    ).toBeUndefined();
+    await fs.chmod(join(root, "local", "extra"), 0o644);
+    expect(await command(["publish", "local"])).toBe(0);
+    expect(
+      (await detail()).files.find((f: { path: string }) => f.path === "extra")
+        .executable,
+    ).toBe(false);
+    expect((await fs.stat(join(root, "local", "extra"))).mode & 0o111).toBe(0);
     await create("unsafe");
     unsafe = true;
     expect(await command(["sync", "--yes"])).toBe(1);
@@ -668,6 +732,7 @@ test("plans and imports user skills and manages their original folders", async (
     await fs.writeFile(join(external, "SKILL.md"), markdown("alias"));
     await fs.symlink(external, join(home, ".claude", "skills", "alias"));
     const adopt = await folder("codex", "adopt");
+    await fs.chmod(join(adopt, "SKILL.md"), 0o755);
     const paired = (n: string) =>
       ["agents", "claude"].map((agent) => join(home, "." + agent, "skills", n));
     for (const copy of paired("adopt")) await fs.symlink(adopt, copy);
@@ -989,5 +1054,32 @@ test("quiet sync reports success silently and surfaces local failures", async ()
     expect(error).toHaveBeenCalledWith(expect.any(String));
   } finally {
     await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
+test("CLI installs and imports executable files", async () => {
+  const root = await fs.mkdtemp(join(tmpdir(), "skill-mode-"));
+  try {
+    const mask = process.umask(0o077);
+    try {
+      await writeFolder(root, [
+        { path: "scripts/start", content: "run", executable: true },
+      ]);
+    } finally {
+      process.umask(mask);
+    }
+    const windows = await readFiles(root, false, undefined, undefined, "win32");
+    expect(windows[0].executable).toBeUndefined();
+    expect(hash(windows, false, "win32")).toBe(
+      hash([{ ...windows[0], executable: true }], false, "win32"),
+    );
+    expect((await fs.stat(join(root, "scripts/start"))).mode & 0o777).toBe(
+      0o700,
+    );
+    expect(await readFiles(root)).toEqual([
+      { path: "scripts/start", content: "run", executable: true },
+    ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
   }
 });

@@ -147,7 +147,11 @@ test("creates a workspace and saves isolated, numbered skill versions", async ()
       version: 2,
       message: "Update SKILL.md",
     });
-    expect(saved.files).toEqual(expect.arrayContaining(input.files));
+    expect(saved.files).toEqual(
+      expect.arrayContaining(
+        input.files.map((f) => ({ ...f, executable: false })),
+      ),
+    );
   }
   expect(await db.client.select().from(skillVersion)).toHaveLength(2);
   expect(await (await callum.request("skills?created=me")).json()).toEqual([
@@ -194,6 +198,44 @@ test("creates a workspace and saves isolated, numbered skill versions", async ()
   }
 });
 
+test.each(["move", "restore"])(
+  "preserves the script mode on %s",
+  async (action) => {
+    const owner = await person("Reed Vale", action + "@vale.example");
+    await owner.request("workspaces", "POST", { name: "Vale" });
+    await owner.request("skills", "POST", {
+      name: "draft",
+      description: "Guide",
+      instructions: "Guide",
+      files: [{ path: "run.sh", content: "run", executable: true }],
+    });
+    const detail = async () =>
+      (await (await owner.request("skills/draft")).json()).files;
+    const doc = (await detail()).find(
+      (f: { path: string }) => f.path === "SKILL.md",
+    );
+    await owner.request("skills/draft/files", "PUT", {
+      files:
+        action === "move"
+          ? [doc, { path: "scripts/run.sh", content: "run" }]
+          : [doc],
+      message: "Move script",
+    });
+    if (action === "restore") {
+      if (db.kind !== "pglite") throw Error("Expected PGlite");
+      await db.client.$client.query(
+        "update skill_version_file set mode_known=false where path='run.sh' and version_id in (select v.id from skill_version v join skill s on s.id=v.skill_id join membership m on m.workspace_id=s.workspace_id where m.user_id=$1)",
+        [owner.userId],
+      );
+      await owner.request("skills/draft/restore", "POST", { version: 1 });
+    }
+    const script = (await detail()).find((f: { path: string }) =>
+      f.path.endsWith("run.sh"),
+    );
+    expect(script.path).toBe(action === "move" ? "scripts/run.sh" : "run.sh");
+    expect(script.executable).toBe(action === "move" ? true : undefined);
+  },
+);
 test("enables development sign-in only on loopback outside production", () => {
   const local = {
     APP_URL: "http://localhost:5173",
@@ -365,7 +407,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     message: "Create draft",
     files: [
       { path: "a", content: "A" },
-      { path: "b", content: "B" },
+      { path: "b", content: "B", executable: true },
     ],
   };
   expect((await call("save_skill", input)).content[0].text).toContain("v1");
@@ -382,6 +424,11 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect((await call("use_skill", { name: "draft" })).content[0].text).toBe(
     "Nimbase skill: draft · v2\n\nWrite notes.\n\nOther files, read with use_skill and file:\n- b",
   );
+  const mode = async () =>
+    (await (await owner.request("skills/draft")).json()).files.find(
+      (f: { path: string }) => f.path === "b",
+    ).executable;
+  expect(await mode()).toBe(true);
   if (db.kind !== "pglite") throw Error("Expected PGlite");
   const client = db.client.$client;
   const query = client.query.bind(client);
@@ -443,10 +490,23 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect(historyLines).toHaveLength(2);
   expect(historyLines[0]).toMatch(/^v2 .*Callum Fraser.*Claude Code/);
   expect((await call("skill_history", { name: "missing" })).isError).toBe(true);
+  await client.query(
+    "update skill_version_file set mode_known=false, executable=false where path='b' and version_id in (select v.id from skill_version v join skill s on s.id=v.skill_id where s.name='draft' and v.number=1)",
+  );
   expect(
     (await call("restore_skill", { name: "draft", version: 1 })).content[0]
       .text,
   ).toMatch(/v3 .*\/skills\/draft$/);
+  expect(await mode()).toBe(true);
+  expect(
+    (
+      await call("save_skill", {
+        ...input,
+        files: [{ path: "b", content: "Updated" }],
+      })
+    ).isError,
+  ).toBeUndefined();
+  expect(await mode()).toBe(true);
   expect(
     (await call("restore_skill", { name: "draft", version: 99 })).isError,
   ).toBe(true);
@@ -529,7 +589,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect(await rpc("tools/list", {})).not.toHaveProperty("instructions");
   const command = (await call("upload_link")).content[0].text;
   const url = command.match(/'(https?:[^']+)'/)[1];
-  const post = (entries: [string, string, string?][], target = url) => {
+  const post = (entries: Parameters<typeof gzipTar>[0], target = url) => {
     return app.request(target, {
       method: "POST",
       headers: { "x-message": "Add the notes" },
@@ -537,12 +597,12 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     });
   };
   const doc = "---\nname: folder\ndescription: Folder notes\n---\nRead notes.";
-  const entries: [string, string, string?][] = [
+  const entries: Parameters<typeof gzipTar>[0] = [
     ["./SKILL.md", doc],
     ["./._SKILL.md", "metadata"],
     [".git/HEAD", "ref: refs/heads/main"],
     ["pax", "21 path=./notes/info\n", "x"],
-    ["short", "Notes"],
+    ["short", "Notes", "0", 0o4755],
     ["assets/logo.png", "\0".repeat(1024 * 1024 + 1)],
   ];
   const large = "x".repeat(1024 * 1024);
@@ -573,7 +633,7 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
     authorAgent: "Claude Code",
     files: [
       { path: "SKILL.md", content: doc },
-      { path: "notes/info", content: "Notes" },
+      { path: "notes/info", content: "Notes", executable: true },
     ],
   });
   expect(
@@ -1328,7 +1388,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
   ).toMatchObject({
     number: 1,
     files: expect.arrayContaining([
-      { path: "notes/example", content: "Example" },
+      { path: "notes/example", content: "Example", executable: false },
     ]),
   });
   for (let i = 0; i < 2; i++)
@@ -2097,7 +2157,9 @@ test("publishes current stack members and copies selected skills into another wo
     attachments: [],
     createdAt: expect.any(String),
     instructions: draft.instructions,
-    files: [{ path: "SKILL.md", content: expect.any(String) }],
+    files: [
+      { path: "SKILL.md", content: expect.any(String), executable: false },
+    ],
   });
   await set(["three", "two", "one"]);
   for (const [suffix, files] of [

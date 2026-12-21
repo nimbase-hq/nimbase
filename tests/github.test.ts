@@ -6,7 +6,12 @@ import { app, auth, connector, db, person } from "./app.js";
 import { createApp } from "../server/app.js";
 import { env } from "../server/env.js";
 import { eq } from "drizzle-orm";
-import { githubRepo, membership } from "../server/db/schema.js";
+import {
+  githubRepo,
+  membership,
+  stackPluginFile,
+  stack,
+} from "../server/db/schema.js";
 
 test("repository integration tests inherit the suite timeout", ({ task }) => {
   expect(task.timeout).toBe(30000);
@@ -520,6 +525,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       skills: "pack",
       version: "2.1.0",
     });
+    manifest("private.pem", {});
     manifest(".mcp.json", { mcpServers: { tracker: { command: "track" } } });
     const group = await (
       await owner.request("teams", "POST", { name: "Reviewers" })
@@ -535,6 +541,37 @@ test("verifies installations, imports and reconciles skills through signed pushe
         (f: { path: string }) => f.path,
       ),
     ).not.toContain("nimbase.json");
+    const [pluginStack] = await db.client
+      .select()
+      .from(stack)
+      .where(eq(stack.repoId, plugin));
+    await db.client
+      .update(stackPluginFile)
+      .set({ modeKnown: false })
+      .where(eq(stackPluginFile.stackId, pluginStack.id));
+    const pluginReads = () =>
+      fetched.filter((p) => p.endsWith("/.mcp.json")).length;
+    const beforeBackfill = pluginReads();
+    await webhook("push");
+    expect(pluginReads()).toBeGreaterThan(beforeBackfill);
+    const afterBackfill = pluginReads();
+    const modes = await db.client
+      .select({ known: stackPluginFile.modeKnown })
+      .from(stackPluginFile)
+      .where(eq(stackPluginFile.stackId, pluginStack.id));
+    expect(modes.length).toBeGreaterThan(0);
+    expect(modes.every((f) => f.known)).toBe(true);
+    const warningsBefore = (
+      await (await request("repos")).json()
+    )[0].repos.find((r: { id: string }) => r.id === plugin).warnings;
+    expect(warningsBefore.length).toBeGreaterThan(0);
+    await webhook("push");
+    expect(
+      (await (await request("repos")).json())[0].repos.find(
+        (r: { id: string }) => r.id === plugin,
+      ).warnings,
+    ).toEqual(warningsBefore);
+    expect(pluginReads()).toBe(afterBackfill);
     expect((await stackDetail("chosen")).origin.version).toBe("2.1.0");
     expect((await (await member.request("stacks/chosen")).json()).on).toBe(
       false,

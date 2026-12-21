@@ -6,6 +6,7 @@ import { githubInstallation, githubRepo, skill } from "../server/db/schema.js";
 import { env } from "../server/env.js";
 import { github, type TreeChange } from "../server/github.js";
 import { storeAttachments, rawAttachment } from "../server/blob-store.js";
+import { syncRepo } from "../server/github-sync.js";
 import { refreshRepoEdits } from "../server/repo-edits.js";
 import { saveSkill } from "../server/skills.js";
 import { auth, connector, db, person } from "./app.js";
@@ -20,7 +21,7 @@ import {
   stackRepo,
 } from "../server/db/schema.js";
 
-test("migration 0024 leaves an existing connection one-way", async () => {
+test("migrations 0024 and 0025 preserve a legacy connection and its files", async () => {
   const local = connect("", "memory://");
   if (local.kind !== "pglite") throw Error("Expected PGlite");
   const pg = local.client.$client;
@@ -54,6 +55,30 @@ test("migration 0024 leaves an existing connection one-way", async () => {
     expect(await local.client.select().from(githubRepo)).toMatchObject([
       { writeBack: false, dirty: false, failures: 0, prNumber: null },
     ]);
+    await pg.exec(`
+      update github_repo set last_sha='head' where id='r';
+      update skill set repo_id='r', tree_sha='tree' where id='s';
+      insert into skill_version(id,skill_id,number,message) values ('v','s',1,'Import');
+      insert into blob(hash,content,size) values ('b','x',1);
+      insert into skill_version_file(version_id,path,blob_hash) values ('v','script','b');
+      insert into stack(id,workspace_id,name,description,created_by) values ('p','w','kit','Tools','u');
+      insert into stack_plugin_file(stack_id,path,blob_hash) values ('p','script','b');
+    `);
+    for (const statement of migrations[index + 1].sql) await pg.exec(statement);
+    expect(
+      (
+        await pg.query(
+          "select executable,mode_known from skill_version_file union all select executable,mode_known from stack_plugin_file",
+        )
+      ).rows,
+    ).toEqual(Array(2).fill({ executable: false, mode_known: false }));
+    expect(
+      (
+        await pg.query(
+          "select last_sha,tree_sha from github_repo join skill on skill.repo_id=github_repo.id",
+        )
+      ).rows,
+    ).toEqual([{ last_sha: "head", tree_sha: "tree" }]);
   } finally {
     await pg.close();
   }
@@ -99,6 +124,12 @@ test("a scheduled refresh finishes when its database closed after the response",
 });
 const scenarios = [
   "a connected repo reconciles edits through a single review branch",
+  "refresh with plain clash",
+  "refresh with renamed conflict and clash",
+  "refresh with renamed conflict and oversize",
+  "refresh with persistent writes",
+  "legacy file modes backfill once",
+  "mode-only edits sync in both directions",
   "legacy rename preserves pending history",
   "restoring base accepts a rename",
   "one-way folder move preserves identity",
@@ -110,6 +141,8 @@ const scenarios = [
   "cleanup failure still disables write-back",
   "a selected skill moves with its edit",
   "closing an empty PR tolerates its own webhook",
+  "legacy conflict reaches the pull",
+  "new path conflict reaches the pull",
 ];
 test.each(scenarios)(
   "%s",
@@ -167,6 +200,7 @@ test.each(scenarios)(
         extras = 0,
         branchTree = "",
         branchBase = "";
+      let mode = "100644";
       let rev = 1,
         opens = 0,
         commits = 0,
@@ -181,13 +215,21 @@ test.each(scenarios)(
       const blobs = new Map<string, Buffer>();
       let pause: (() => Promise<void>) | undefined;
       const requests: string[] = [];
+      let limit = Infinity;
+      let keepDirty = false;
       const fetcher: typeof fetch = async (input, init) => {
         const path = new URL(String(input)).pathname.replace(
             "/repos/" + full,
             "",
           ),
           payload = JSON.parse(String(init?.body ?? "{}"));
-        requests.push(path);
+        requests.push(
+          path === "/commits" && new URL(String(input)).searchParams.has("path")
+            ? "/commits?path"
+            : path,
+        );
+        if (requests.length > limit)
+          throw Error("GitHub request limit exceeded");
         if (path.endsWith("/access_tokens"))
           return Response.json({ token: "installation" });
         const metadata = {
@@ -230,6 +272,11 @@ test.each(scenarios)(
             },
           ]);
         if (path.startsWith("/git/trees/")) {
+          if (keepDirty)
+            await db.client
+              .update(githubRepo)
+              .set({ dirty: true })
+              .where(eq(githubRepo.id, repo.id));
           if (pause) {
             const wait = pause;
             pause = undefined;
@@ -239,7 +286,25 @@ test.each(scenarios)(
             sha: "tree" + rev,
             truncated: false,
             tree: [
-              { path: folder, type: "tree", sha: "folder" + rev },
+              {
+                path: folder,
+                type: "tree",
+                sha:
+                  scenario === "legacy file modes backfill once"
+                    ? "same"
+                    : "folder" + rev,
+              },
+              ...(files.has("z-later/SKILL.md")
+                ? [
+                    {
+                      path: "z-later",
+                      type: "tree",
+                      sha:
+                        "later" +
+                        (scenario.startsWith("refresh with") ? rev : ""),
+                    },
+                  ]
+                : []),
               ...Array.from({ length: extras }, (_, i) => ({
                 path: "unused" + i + "/SKILL.md",
                 type: "blob",
@@ -251,6 +316,7 @@ test.each(scenarios)(
                 return {
                   type: "blob",
                   path,
+                  mode,
                   sha,
                   size: path.endsWith("oversize.bin")
                     ? 1024 ** 3
@@ -383,8 +449,230 @@ test.each(scenarios)(
         expect(r.status, await r.clone().text()).toBe(200);
       };
       if (scenario !== scenarios[0]) {
+        if (scenario.startsWith("refresh with")) {
+          const sibling = (name: string) =>
+            doc("Sibling").replace("name: outline", "name: " + name);
+          files.set("z-later/SKILL.md", sibling("later"));
+          await push();
+          await toggle(true);
+          await drain();
+          if (scenario.includes("renamed")) {
+            await edit("Local");
+            await drain();
+            files.set("outline/SKILL.md", sibling("renamed"));
+            await push();
+            expect(
+              await db.client
+                .select()
+                .from(skill)
+                .where(eq(skill.repoId, repo.id)),
+            ).toContainEqual(
+              expect.objectContaining({
+                name: "outline",
+                treeSha: "renamed",
+                repoConflict: true,
+              }),
+            );
+          }
+          if (scenario.includes("oversize")) {
+            await db.client
+              .update(githubRepo)
+              .set({
+                selection: JSON.stringify({
+                  kind: "Folder of skills",
+                  grants: [],
+                }),
+              })
+              .where(eq(githubRepo.id, repo.id));
+            await db.client.insert(stack).values({
+              workspaceId: ws.id,
+              repoId: repo.id,
+              folder: "",
+              name: "handbook",
+              description: "Guide",
+            });
+            files.set("z-later/oversize.bin", "large");
+          } else {
+            expect(
+              (
+                await request("skills", "POST", {
+                  name: "taken",
+                  description: "Guide",
+                  instructions: "Guide",
+                })
+              ).status,
+            ).toBe(201);
+            files.set("z-later/SKILL.md", sibling("taken"));
+          }
+          await push();
+          const refresh = async (bound: number) => {
+            await db.client
+              .update(githubRepo)
+              .set({ dirty: true })
+              .where(eq(githubRepo.id, repo.id));
+            const start = requests.length;
+            limit = start + bound;
+            await refreshRepoEdits(db.client, github(fetcher), repo.id);
+            expect(requests.length).toBeLessThanOrEqual(limit);
+            return requests.length - start;
+          };
+          if (scenario.includes("persistent")) {
+            keepDirty = true;
+            expect(await refresh(12)).toBe(12);
+            expect(
+              (
+                await db.client
+                  .select()
+                  .from(githubRepo)
+                  .where(eq(githubRepo.id, repo.id))
+              )[0],
+            ).toMatchObject({
+              dirty: true,
+              lastError: expect.stringContaining("pass"),
+              retryAfter: expect.any(Date),
+            });
+            return;
+          }
+          const known = await refresh(21);
+          expect(known).toBe(scenario.includes("renamed") ? 10 : 4);
+          if (db.kind !== "pglite") throw Error("Expected PGlite");
+          await db.client.$client.query(
+            "update skill_version_file set mode_known=false where version_id in (select v.id from skill_version v join skill s on s.id=v.skill_id where s.repo_id=$1 and s.name='later')",
+            [repo.id],
+          );
+          limit = requests.length + 24;
+          const result = await syncRepo(
+            db.client,
+            github(fetcher),
+            repo.id,
+            ws.id,
+          );
+          expect(result.skipped.join(" ")).toMatch(
+            scenario.includes("oversize") ? /exceeds/ : /already exists/,
+          );
+          const unresolved = await db.client.$client.query(
+            "select s.name from skill_version_file f join skill_version v on v.id=f.version_id join skill s on s.id=v.skill_id where not f.mode_known and s.repo_id=$1 and s.name='later'",
+            [repo.id],
+          );
+          expect(unresolved.rows.length).toBeGreaterThan(0);
+          expect(
+            (
+              await db.client
+                .select()
+                .from(githubRepo)
+                .where(eq(githubRepo.id, repo.id))
+            )[0].dirty,
+          ).toBe(false);
+          expect(await refresh(known)).toBe(known);
+          return;
+        }
         await push();
         const original = await tracked();
+        if (scenario.endsWith("conflict reaches the pull")) {
+          await toggle(true);
+          await request("skills/outline/files", "PUT", {
+            files: [
+              { path: "SKILL.md", content: doc("Local") },
+              { path: "new.txt", content: "new" },
+            ],
+            message: "Local edit",
+          });
+          await drain();
+          if (scenario.startsWith("legacy")) {
+            if (db.kind !== "pglite") throw Error("Expected PGlite");
+            await db.client.$client.query(
+              "update skill_version_file set mode_known=false where version_id in (select id from skill_version where skill_id=$1)",
+              [original.id],
+            );
+            mode = "100755";
+          }
+          files.set("outline/SKILL.md", doc("Repository edit"));
+          limit = requests.length + 24;
+          await push();
+          expect(requests.length).toBeLessThanOrEqual(limit);
+          expect(pullBody).toContain("Review: outline");
+          expect(
+            (await live()).files.find(
+              (f: { path: string }) => f.path === "new.txt",
+            ).executable,
+          ).toBe(false);
+          return;
+        }
+        if (scenario === "legacy file modes backfill once") {
+          if (db.kind !== "pglite") throw Error("Expected PGlite");
+          const pg = db.client.$client;
+          const reset = () =>
+            pg.query(
+              "update skill_version_file set mode_known=false where version_id in (select id from skill_version where skill_id=$1)",
+              [original.id],
+            );
+          const version = (await live()).version;
+          limit = requests.length + 35;
+          const beforeBackfill = requests.length;
+          await reset();
+          await push();
+          expect(
+            requests
+              .slice(beforeBackfill)
+              .filter(
+                (path) =>
+                  path.includes("/git/blobs/") || path === "/commits?path",
+              ),
+          ).toEqual([]);
+          expect(await live()).toMatchObject({
+            version,
+            files: [expect.objectContaining({ executable: false })],
+          });
+          const before = reads;
+          await push();
+          expect(reads).toBe(before);
+          await reset();
+          mode = "100755";
+          failFolder = true;
+          files.set(
+            "z-later/SKILL.md",
+            doc("Later").replace("name: outline", "name: later"),
+          );
+          await push();
+          expect((await live()).version).toBe(version + 1);
+          files.delete("z-later/SKILL.md");
+          const start = requests.length;
+          await push();
+          expect(
+            requests
+              .slice(start)
+              .filter(
+                (path) =>
+                  path.startsWith("/git/blobs/") || path === "/commits?path",
+              ),
+          ).toEqual([]);
+          expect(requests.length).toBeLessThanOrEqual(limit);
+          expect(await live()).toMatchObject({
+            version: version + 1,
+            files: [expect.objectContaining({ executable: true })],
+          });
+          return;
+        }
+        if (scenario === "mode-only edits sync in both directions") {
+          await toggle(true);
+          mode = "100755";
+          await push();
+          const current = await live();
+          expect(current.files[0].executable).toBe(true);
+          expect(opens).toBe(0);
+          await request("skills/outline/files", "PUT", {
+            files: [{ ...current.files[0], executable: false }],
+            message: "Clear executable bit",
+          });
+          await drain();
+          expect(delta).toContainEqual(
+            expect.objectContaining({
+              path: "outline/SKILL.md",
+              mode: "100644",
+            }),
+          );
+          return;
+        }
         if (scenario !== "one-way folder move preserves identity") {
           expect((await toggle(true)).status).toBe(200);
           await edit("Local");
@@ -489,15 +777,35 @@ test.each(scenarios)(
             expect(await tracked()).toMatchObject({ repoConflict: true });
             expect(opens).toBe(1);
             break;
-          case "a kept skill can be deleted":
+          case "a kept skill can be deleted": {
             files.clear();
             await push();
+            if (db.kind !== "pglite") throw Error("Expected PGlite");
+            await db.client.$client.query(
+              "update skill_version_file set mode_known=false where version_id in (select id from skill_version where skill_id=$1)",
+              [original.id],
+            );
+            await db.client
+              .update(githubRepo)
+              .set({ dirty: true })
+              .where(eq(githubRepo.id, repo.id));
+            limit = requests.length + 16;
+            const beforeKept = requests.length;
+            await refreshRepoEdits(db.client, github(fetcher), repo.id);
+            expect(
+              requests
+                .slice(beforeKept)
+                .filter((path) => path.startsWith("/git/trees/")),
+            ).toHaveLength(1);
+            expect(requests.length).toBeLessThanOrEqual(limit);
+            limit = Infinity;
             expect((await request("skills/outline", "DELETE")).status).toBe(
               204,
             );
             await drain();
             expect(await tracked()).toBeUndefined();
             break;
+          }
           case "cleanup failure still disables write-back":
             failClose = true;
             expect(await (await toggle(false)).json()).toMatchObject({

@@ -409,20 +409,41 @@ async function versionDetail(db: Db, p: Policy, name: string, start?: string) {
   };
 }
 export async function versionAttachments(db: Db, id: string) {
-  return db
-    .select({ path: entry.path, hash: blob.hash, size: blob.size })
-    .from(entry)
-    .innerJoin(blob, eq(blob.hash, entry.blobHash))
-    .where(and(eq(entry.versionId, id), eq(blob.binary, true)))
-    .orderBy(entry.path);
+  return (
+    await db
+      .select({
+        executable: entry.executable,
+        modeKnown: entry.modeKnown,
+        path: entry.path,
+        hash: blob.hash,
+        size: blob.size,
+      })
+      .from(entry)
+      .innerJoin(blob, eq(blob.hash, entry.blobHash))
+      .where(and(eq(entry.versionId, id), eq(blob.binary, true)))
+      .orderBy(entry.path)
+  ).map(({ executable, modeKnown, ...file }) => ({
+    ...file,
+    ...(modeKnown ? { executable } : {}),
+  }));
 }
 export async function versionFiles(db: Db, id: string) {
-  return db
-    .select({ path: entry.path, content: blob.content })
-    .from(entry)
-    .innerJoin(blob, eq(blob.hash, entry.blobHash))
-    .where(and(eq(entry.versionId, id), eq(blob.binary, false)))
-    .orderBy(entry.path);
+  return (
+    await db
+      .select({
+        executable: entry.executable,
+        modeKnown: entry.modeKnown,
+        path: entry.path,
+        content: blob.content,
+      })
+      .from(entry)
+      .innerJoin(blob, eq(blob.hash, entry.blobHash))
+      .where(and(eq(entry.versionId, id), eq(blob.binary, false)))
+      .orderBy(entry.path)
+  ).map(({ executable, modeKnown, ...file }) => ({
+    ...file,
+    ...(modeKnown ? { executable } : {}),
+  }));
 }
 export async function readSkill(
   db: Db,
@@ -537,7 +558,12 @@ export function sameFiles(files: File[], previous: File[]) {
     files.length === previous.length &&
     new Set(files.map((file) => file.path)).size === files.length &&
     files.every((f) =>
-      previous.some((old) => old.path === f.path && old.content === f.content),
+      previous.some(
+        (old) =>
+          old.path === f.path &&
+          old.content === f.content &&
+          (f.executable === undefined || !!old.executable === !!f.executable),
+      ),
     )
   );
 }
@@ -721,6 +747,47 @@ export async function saveSkill(
         files = change.files;
         message = change.message.trim();
       } else throw new SkillError(409, "Choose another skill name.");
+      const previous = new Map(
+        [...live.files, ...live.attachments].map((f) => [f.path, f]),
+      );
+      const contentHash = (file: { content: string } | { hash: string }) =>
+        "hash" in file
+          ? file.hash
+          : createHash("sha256").update(file.content).digest("hex");
+      const byHash = new Map(
+        [...previous.values()].map((file) => [contentHash(file), file]),
+      );
+      const inherit = <
+        T extends { path: string; executable?: boolean } & (
+          { content: string } | { hash: string }
+        ),
+      >(
+        f: T,
+      ) => {
+        const old =
+          previous.get(f.path) ??
+          (change.kind !== "restore" && f.executable === undefined
+            ? byHash.get(contentHash(f))
+            : undefined);
+        return {
+          ...f,
+          executable:
+            old &&
+            old.executable === undefined &&
+            f.executable === false &&
+            !origin &&
+            change.kind !== "restore"
+              ? undefined
+              : (f.executable ??
+                (old
+                  ? old.executable
+                  : change.kind === "restore"
+                    ? undefined
+                    : false)),
+        };
+      };
+      files = files.map(inherit);
+      attachments = attachments.map(inherit);
       if (!message || /[\r\n\u2028\u2029\0]/u.test(message))
         throw new SkillError(400, "Use a one-line version message.");
       if (
@@ -731,7 +798,10 @@ export async function saveSkill(
         attachments.every((f) =>
           live.attachments.some(
             (old) =>
-              old.path === f.path && old.hash === f.hash && old.size === f.size,
+              old.path === f.path &&
+              old.hash === f.hash &&
+              old.size === f.size &&
+              !!old.executable === !!f.executable,
           ),
         )
       ) {
@@ -803,6 +873,8 @@ export async function saveSkill(
       files.map((f, i) => ({
         path: f.path,
         versionId: saved.id,
+        modeKnown: number === 1 || f.executable !== undefined,
+        executable: f.executable,
         blobHash: blobs[i].hash,
       })),
     );
@@ -811,6 +883,8 @@ export async function saveSkill(
         attachments.map((f) => ({
           versionId: saved.id,
           path: f.path,
+          modeKnown: number === 1 || f.executable !== undefined,
+          executable: f.executable,
           blobHash: f.hash,
         })),
       );

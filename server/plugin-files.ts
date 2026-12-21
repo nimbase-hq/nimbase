@@ -340,9 +340,10 @@ function manifests(stack: { name: string; description: string }) {
 export async function replacePluginFiles(
   db: Db,
   id: string,
-  files: { path: string; bytes: Buffer }[],
+  files: { path: string; executable?: boolean; bytes: Buffer }[],
   notes?: string[],
   preview = false,
+  backfill = false,
 ) {
   if (notes) {
     const [stack] = await db
@@ -351,7 +352,11 @@ export async function replacePluginFiles(
       .where(eq(stackTable.id, id));
     const missing = manifests(stack)
       .filter((m) => !files.some((f) => f.path === m.path))
-      .map((m) => ({ path: m.path, bytes: Buffer.from(m.content) }));
+      .map((m) => ({
+        path: m.path,
+        bytes: Buffer.from(m.content),
+        executable: backfill ? false : undefined,
+      }));
     const selected = await selectPluginFiles(
       [...missing, ...files].map((f) => ({ ...f, size: f.bytes.length })),
       "",
@@ -361,14 +366,50 @@ export async function replacePluginFiles(
     notes.push(...selected.skipped);
   }
   const old = await storedPluginFiles(db, id);
-  const prior = new Map(old.map((f) => [f.path, f.hash]));
-  const current = files.map((f) => ({ ...f, hash: digest(f.bytes) }));
+  const prior = new Map(old.map((f) => [f.path, f]));
+  const current = files.map((f) => ({
+    ...f,
+    hash: digest(f.bytes),
+    executable:
+      !backfill &&
+      f.executable === false &&
+      prior.has(f.path) &&
+      prior.get(f.path)?.executable === undefined
+        ? undefined
+        : (f.executable ?? prior.get(f.path)?.executable),
+  }));
   const kept = new Set(
-    current.filter((f) => prior.get(f.path) === f.hash).map((f) => f.path),
+    current
+      .filter(
+        (f) =>
+          prior.get(f.path)?.hash === f.hash &&
+          !!prior.get(f.path)?.executable === !!f.executable,
+      )
+      .map((f) => f.path),
   );
   const removed = old.filter((f) => !kept.has(f.path));
   const added = current.filter((f) => !kept.has(f.path));
   if (!preview) {
+    if (backfill) {
+      const paths = current
+        .filter(
+          (f) =>
+            kept.has(f.path) &&
+            prior.get(f.path)?.executable === undefined &&
+            f.executable === false,
+        )
+        .map((f) => f.path);
+      if (paths.length)
+        await db
+          .update(stackPluginFile)
+          .set({ modeKnown: true })
+          .where(
+            and(
+              eq(stackPluginFile.stackId, id),
+              inArray(stackPluginFile.path, paths),
+            ),
+          );
+    }
     if (removed.length)
       await db.delete(stackPluginFile).where(
         and(
@@ -381,28 +422,39 @@ export async function replacePluginFiles(
       );
     for (const f of added) await blobStore(db).put(f.hash, f.bytes);
     if (added.length)
-      await db
-        .insert(stackPluginFile)
-        .values(
-          added.map((f) => ({ stackId: id, path: f.path, blobHash: f.hash })),
-        );
+      await db.insert(stackPluginFile).values(
+        added.map((f) => ({
+          stackId: id,
+          path: f.path,
+          modeKnown: f.executable !== undefined,
+          executable: f.executable,
+          blobHash: f.hash,
+        })),
+      );
     await discardUnused(db, removed);
   }
   return !!(removed.length || added.length);
 }
 
-export function storedPluginFiles(db: Db, id: string) {
-  return db
-    .select({
-      path: stackPluginFile.path,
-      hash: blob.hash,
-      size: blob.size,
-      binary: blob.binary,
-    })
-    .from(stackPluginFile)
-    .innerJoin(blob, eq(blob.hash, stackPluginFile.blobHash))
-    .where(eq(stackPluginFile.stackId, id))
-    .orderBy(stackPluginFile.path);
+export async function storedPluginFiles(db: Db, id: string) {
+  return (
+    await db
+      .select({
+        executable: stackPluginFile.executable,
+        modeKnown: stackPluginFile.modeKnown,
+        path: stackPluginFile.path,
+        hash: blob.hash,
+        size: blob.size,
+        binary: blob.binary,
+      })
+      .from(stackPluginFile)
+      .innerJoin(blob, eq(blob.hash, stackPluginFile.blobHash))
+      .where(eq(stackPluginFile.stackId, id))
+      .orderBy(stackPluginFile.path)
+  ).map(({ executable, modeKnown, ...file }) => ({
+    ...file,
+    ...(modeKnown ? { executable } : {}),
+  }));
 }
 export async function storedPluginSummary(db: Db, id: string) {
   const refs = await storedPluginFiles(db, id);
@@ -447,7 +499,7 @@ export function pluginSummary(
 type BundleMember = {
   name: string;
   folder?: string | null;
-  files: { path: string; content: string }[];
+  files: { path: string; executable?: boolean; content: string }[];
   attachments?: Attachment[];
 };
 export async function pluginBundle(

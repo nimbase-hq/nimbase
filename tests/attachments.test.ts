@@ -88,7 +88,7 @@ test("versions, links and workspace copies retain attachment bytes until their l
   expect(
     (await (await owner.request("skills/sketch/versions/1")).json())
       .attachments,
-  ).toEqual([ref]);
+  ).toEqual([{ ...ref, executable: false }]);
   expect(
     (await owner.request("skills/sketch/restore", "POST", { version: 1 }))
       .status,

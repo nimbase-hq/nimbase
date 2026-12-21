@@ -328,20 +328,31 @@ export function blobStore(db: Db, caller?: Access): BlobStore {
     },
   };
 }
-export function rawAttachment(path: string, bytes: Buffer) {
-  return { path, hash: digest(bytes), size: bytes.length, bytes };
+export function rawAttachment(
+  path: string,
+  bytes: Buffer,
+  executable?: boolean,
+) {
+  return { path, executable, hash: digest(bytes), size: bytes.length, bytes };
 }
 export async function storeAttachments(
   db: Db,
   files: ReturnType<typeof rawAttachment>[],
 ) {
   for (const { hash, bytes } of files) await blobStore(db).put(hash, bytes);
-  return files.map(({ path, hash, size }) => ({ path, hash, size }));
+  return files.map(({ path, hash, size, executable }) => ({
+    path,
+    hash,
+    size,
+    executable,
+  }));
 }
 
 export async function resolveText(
   db: Db,
-  files: ({ path: string; content: string } | Attachment)[],
+  files: (
+    { path: string; executable?: boolean; content: string } | Attachment
+  )[],
   caller?: Access,
 ) {
   const refs = files.filter((f) => "hash" in f);
@@ -374,6 +385,6 @@ export async function resolveText(
         400,
         "Prepare and upload missing text files before saving.",
       );
-    return { path: f.path, content: row.content };
+    return { path: f.path, executable: f.executable, content: row.content };
   });
 }

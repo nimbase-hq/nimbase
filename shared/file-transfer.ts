@@ -19,10 +19,10 @@ type UploadTarget = Extract<
   z.infer<typeof uploadTargets>[number],
   { target: unknown }
 >["target"];
-type TextFile = { path: string; content: string };
+type TextFile = { path: string; executable?: boolean; content: string };
 export async function prepareFiles(
   files: TextFile[],
-  attachments: { path: string; bytes: Uint8Array }[],
+  attachments: { path: string; executable?: boolean; bytes: Uint8Array }[],
   prepare: (refs: z.infer<typeof blobRef>[]) => Promise<unknown>,
   upload: (target: UploadTarget, bytes: Uint8Array) => Promise<void>,
 ) {
@@ -30,19 +30,31 @@ export async function prepareFiles(
   const separateText =
     encoder.encode(JSON.stringify(files)).length > fileLimits.attachment;
   const payloads = new Map<string, Uint8Array>();
-  async function ref({ path, bytes }: { path: string; bytes: Uint8Array }) {
+  async function ref({
+    path,
+    bytes,
+    executable,
+  }: {
+    path: string;
+    executable?: boolean;
+    bytes: Uint8Array;
+  }) {
     const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
     const hash = Array.from(new Uint8Array(digest), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");
     payloads.set(hash, bytes);
-    return { path, hash, size: bytes.length };
+    return { path, executable, hash, size: bytes.length };
   }
   const manifest = {
     files: separateText
       ? await Promise.all(
           files.map((f) =>
-            ref({ path: f.path, bytes: encoder.encode(f.content) }),
+            ref({
+              executable: f.executable,
+              path: f.path,
+              bytes: encoder.encode(f.content),
+            }),
           ),
         )
       : files,

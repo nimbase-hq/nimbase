@@ -7,9 +7,16 @@ import {
 import * as fs from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-export type File = { path: string; content: string };
+export type File = { path: string; executable?: boolean; content: string };
 export type LocalFile =
-  File | { path: string; bytes: Buffer; hash: string; size: number };
+  | File
+  | {
+      path: string;
+      executable?: boolean;
+      bytes: Buffer;
+      hash: string;
+      size: number;
+    };
 export function textFiles(files: LocalFile[]) {
   return files.filter((f) => "content" in f);
 }
@@ -37,6 +44,7 @@ export async function readFiles(
   limited = false,
   limits = fileLimits,
   reportSkipped?: () => void,
+  platform = process.platform,
 ) {
   const files: LocalFile[] = [];
   let total = 0;
@@ -55,10 +63,11 @@ export async function readFiles(
       const path = prefix + item.name;
       if (item.isDirectory()) await walk(path + "/");
       else if (item.isFile()) {
+        const { size, mode } = await fs.stat(join(root, path));
+        const executable = platform === "win32" ? undefined : !!(mode & 0o100);
         if (limited) {
           if (files.length >= limits.files)
             throw new Error(limitMessage("files", limits));
-          const size = (await fs.stat(join(root, path))).size;
           total += size;
           if (size > limits.attachment)
             throw new Error(limitMessage("attachment", limits));
@@ -71,10 +80,11 @@ export async function readFiles(
           files.push({
             path,
             bytes,
+            executable,
             size: bytes.length,
             hash: createHash("sha256").update(bytes).digest("hex"),
           });
-        else files.push({ path, content });
+        else files.push({ path, content, executable });
       } else throw new Error("Unsupported file: " + path);
     }
   }
@@ -83,8 +93,10 @@ export async function readFiles(
   return files;
 }
 export function hash(
-  files: (File | { path: string; hash: string })[],
+  files: (File | { path: string; executable?: boolean; hash: string })[],
   legacy = false,
+  platform = process.platform,
+  ignoreMode = false,
 ) {
   return (
     (legacy ? "" : "v2:") +
@@ -94,6 +106,9 @@ export function hash(
           files
             .map((f) => [
               f.path,
+              ...(!legacy && !ignoreMode && platform !== "win32" && f.executable
+                ? ["100755"]
+                : []),
               "hash" in f
                 ? f.hash
                 : legacy
@@ -136,6 +151,7 @@ export async function writeFolder(root: string, files: LocalFile[]) {
     await fs.mkdir(dirname(target), { recursive: true });
     await fs.writeFile(target, "content" in file ? file.content : file.bytes, {
       flag: "wx",
+      mode: file.executable ? 0o777 : 0o666,
     });
   }
 }

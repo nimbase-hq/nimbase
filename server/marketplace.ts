@@ -298,6 +298,9 @@ export async function refreshMarketplace(
       );
     const state = await pullState(client, repo, scan, branch);
     if (state === "merged") repo.owned = repo.pending;
+    const baseModes =
+      state === "merged" ? repo.pluginModes.pending : repo.pluginModes.base;
+    const nextModes: Record<string, boolean> = {};
     const indexes = new Map<string, string | undefined>();
     for (const path of catalogs) {
       const entry = scan.tree.tree.find((e) => e.path === path);
@@ -326,10 +329,18 @@ export async function refreshMarketplace(
       body: string[] = [],
       keep = new Set<string>(),
       planned = new Set<string>();
-    async function write(path: string, content: Buffer, binary = false) {
+    async function write(
+      path: string,
+      content: Buffer,
+      binary = false,
+      executable?: boolean,
+    ) {
       keep.add(path);
       const entry = scan.tree.tree.find((e) => e.path === path);
+      const mode =
+        (executable ?? entry?.mode === "100755") ? "100755" : "100644";
       if (
+        mode === (entry?.mode ?? "100644") &&
         entry?.type === "blob" &&
         entry.mode !== "120000" &&
         (await client.blob(repo.fullName, entry.sha, scan.token)).equals(
@@ -339,7 +350,7 @@ export async function refreshMarketplace(
         return;
       changes.push({
         path,
-        mode: "100644",
+        mode,
         type: "blob",
         ...(binary
           ? { sha: await client.createBlob(repo.fullName, content, scan.token) }
@@ -426,6 +437,7 @@ export async function refreshMarketplace(
         path: string,
         input: Buffer,
         binary: boolean,
+        executable?: boolean,
       ) {
         if (credentialFile(path)) return;
         let bytes = pluginBytes(path, input, [], declared);
@@ -437,7 +449,21 @@ export async function refreshMarketplace(
             bytes = Buffer.from(JSON.stringify(value, null, 2) + "\n");
           }
         }
-        await write(folder + "/" + path, bytes, binary);
+        const target = folder + "/" + path;
+        if (executable !== undefined) nextModes[target] = executable;
+        const existing = scan.tree.tree.find(
+          (e) => e.path === target && e.type === "blob" && e.mode !== "120000",
+        );
+        const first = existing && !(target in baseModes);
+        if (first) baseModes[target] = executable ?? existing.mode === "100755";
+        await write(
+          target,
+          bytes,
+          binary,
+          existing && (first || baseModes[target] === executable)
+            ? undefined
+            : executable,
+        );
       }
       const files = plugin.files.sort(
         (a, b) =>
@@ -445,9 +471,19 @@ export async function refreshMarketplace(
           Number(a.path.endsWith("plugin.json")),
       );
       for (const f of files)
-        await writePluginFile(f.path, Buffer.from(f.content), false);
+        await writePluginFile(
+          f.path,
+          Buffer.from(f.content),
+          false,
+          f.executable,
+        );
       for (const f of plugin.attachments ?? [])
-        await writePluginFile(f.path, await blobStore(db).get(f.hash), true);
+        await writePluginFile(
+          f.path,
+          await blobStore(db).get(f.hash),
+          true,
+          f.executable,
+        );
       if (!repo.owned.includes(s.name)) body.push("Added: " + s.name);
     }
     const owned = new Set([...repo.owned, ...names]);
@@ -557,6 +593,7 @@ export async function refreshMarketplace(
           branchHead,
           prNumber: pr,
           prUrl: url,
+          pluginModes: { base: pr ? baseModes : nextModes, pending: nextModes },
           owned: pr ? repo.owned : names,
           pending: names,
         })

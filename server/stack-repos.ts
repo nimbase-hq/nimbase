@@ -43,7 +43,7 @@ import { blobStore, rawAttachment, storageLimits } from "./blob-store.js";
 import type { Attachment } from "../shared/skills.js";
 type Client = ReturnType<typeof github>;
 type Scan = Awaited<ReturnType<typeof readTree>>;
-type Files = { path: string; content: string }[];
+type Files = { path: string; executable?: boolean; content: string }[];
 type RepoFile = Files[number] | (Attachment & { bytes?: Buffer });
 export async function versionCopy(
   db: Db,
@@ -158,7 +158,9 @@ async function copy(
     const path = e.path.slice(prefix.length);
     const content = fileText(bytes);
     files.push(
-      content === undefined ? rawAttachment(path, bytes) : { path, content },
+      content === undefined
+        ? rawAttachment(path, bytes, e.mode === "100755")
+        : { path, content, executable: e.mode === "100755" },
     );
   }
   return files;
@@ -306,11 +308,24 @@ export async function treeChanges(
   const changes: TreeChange[] = [];
   for (const path of new Set([...ours, ...target].map((f) => f.path))) {
     const next = target.find((f) => f.path === path);
+    const previousMode =
+      scan.tree.tree.find((e) => e.path === prefix + path)?.mode ?? "100644";
+    let mode = previousMode;
+    if (sanitizeLinks || previousMode !== "120000") {
+      if (next?.executable !== undefined)
+        mode = next.executable ? "100755" : "100644";
+      else if (previousMode === "120000") mode = "100644";
+    }
     if (next && "hash" in next) {
-      if (fileKey(next) !== fileKey(ours.find((f) => f.path === path)))
+      if (previousMode === "120000")
+        mode = next.executable ? "100755" : "100644";
+      if (
+        mode !== previousMode ||
+        fileKey(next) !== fileKey(ours.find((f) => f.path === path))
+      )
         changes.push({
           path: prefix + path,
-          mode: "100644",
+          mode,
           type: "blob",
           sha: await client.createBlob(
             full,
@@ -327,14 +342,13 @@ export async function treeChanges(
     if (
       content !== undefined &&
       existing !== undefined &&
+      mode === previousMode &&
       withoutEnding(content) === withoutEnding(existing)
     )
       continue;
-    const mode =
-      scan.tree.tree.find((e) => e.path === prefix + path)?.mode ?? "100644";
     changes.push({
       path: prefix + path,
-      mode: sanitizeLinks && mode === "120000" ? "100644" : mode,
+      mode,
       type: "blob",
       ...(content === undefined
         ? { sha: null }
@@ -408,13 +422,17 @@ export async function planStack(
         ? files.filter(permitted).flatMap((file): RepoFile[] => {
             if (!("content" in file)) return [file];
             const bytes = pluginBytes(file.path, Buffer.from(file.content), []);
-            return bytes
-              ? [{ path: file.path, content: bytes.toString() }]
-              : [];
+            return bytes ? [{ ...file, content: bytes.toString() }] : [];
           })
         : files;
-    const latest = publishable(latestFiles);
-    const base = row.base === m.latest ? latest : publishable(baseFiles);
+    const inherited = (files: RepoFile[]) =>
+      publishable(files).map((f) => ({
+        ...f,
+        executable:
+          f.executable ?? ours.find((o) => o.path === f.path)?.executable,
+      }));
+    const latest = inherited(latestFiles);
+    const base = row.base === m.latest ? latest : inherited(baseFiles);
     row.resetting ||= replace === m.name;
     row.edited = ours.length > 0 && !sameCopy(ours, base);
     row.pending = null;

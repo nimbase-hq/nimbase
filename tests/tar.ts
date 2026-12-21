@@ -1,8 +1,9 @@
 import { gzipSync } from "node:zlib";
-export function gzipTar(entries: [string, string, string?][]) {
-  const blocks = entries.flatMap(([path, content, type]) => {
+export function gzipTar(entries: [string, string, string?, number?][]) {
+  const blocks = entries.flatMap(([path, content, type, mode = 0o644]) => {
     const header = Buffer.alloc(512);
     header.write(path);
+    header.write(mode.toString(8), 100);
     const data = Buffer.from(content);
     header.write(data.length.toString(8).padStart(11, "0"), 124);
     header.fill(32, 148, 156);

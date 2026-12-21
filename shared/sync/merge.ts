@@ -1,6 +1,6 @@
 import { merge } from "node-diff3";
 import type { Attachment } from "../skills.js";
-type Files = { path: string; content: string }[];
+type Files = { path: string; executable?: boolean; content: string }[];
 type RepoFile = Files[number] | Attachment;
 export type Copy = RepoFile[];
 export function withoutEnding(content: string) {
@@ -16,7 +16,12 @@ export function fileKey(f: RepoFile | undefined) {
 export function sameCopy(a: RepoFile[], b: RepoFile[]) {
   return (
     a.length === b.length &&
-    a.every((f) => fileKey(f) === fileKey(b.find((g) => g.path === f.path)))
+    a.every((f) => {
+      const other = b.find((g) => g.path === f.path);
+      return (
+        fileKey(f) === fileKey(other) && !!f.executable === !!other?.executable
+      );
+    })
   );
 }
 export function mergeCopy(
@@ -52,6 +57,33 @@ export function mergeCopy(
     const chosen =
       changed && !overlap ? local : (remote ?? (overlap ? local : undefined));
     if (chosen) files.push(chosen);
+  }
+  for (const original of base) {
+    const local = ours.find((f) => f.path === original.path);
+    const remote = theirs.find((f) => f.path === original.path);
+    const survivor = local ?? remote;
+    if (
+      (!local || !remote) &&
+      survivor &&
+      original.executable !== undefined &&
+      !!survivor.executable !== !!original.executable &&
+      !paths.includes(original.path)
+    ) {
+      paths.push(original.path);
+      files.push(survivor);
+    }
+  }
+  for (const [i, file] of files.entries()) {
+    const mode = (copy: Copy) =>
+      copy.find((f) => f.path === file.path)?.executable;
+    const local = mode(ours),
+      remote = mode(theirs);
+    const executable = paths.includes(file.path)
+      ? local || remote
+      : !!local === !!mode(base)
+        ? (remote ?? local)
+        : (local ?? remote);
+    if (executable !== undefined) files[i] = { ...file, executable };
   }
   return { files, conflict: paths.length > 0, paths };
 }

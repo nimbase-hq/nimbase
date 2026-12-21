@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import { mergeCopy, sameCopy, type Copy } from "../shared/sync/merge.js";
+import { planItem } from "../shared/sync/plan.js";
 const text = (content: string): Copy => [{ path: "guide", content }];
 const binary = (hash: string): Copy => [{ path: "guide", hash, size: 1 }];
 const a = text("first\nmiddle\nlast\n"),
@@ -43,3 +44,34 @@ test.each(rows)("%s", (_, base, team, local, files, conflict) => {
 });
 test("one trailing newline compares equal", () =>
   expect(sameCopy(text("old"), text("old\n"))).toBe(true));
+
+test("mode-only edits combine with content edits and survive content conflicts", () => {
+  const base = text("old");
+  const enabled = [{ ...base[0], executable: true }];
+  const labels = { remote: "repo", nimbase: "team" };
+  expect(sameCopy(base, enabled)).toBe(false);
+  expect(mergeCopy(base, text("new"), enabled, labels).files).toEqual([
+    { ...text("new")[0], executable: true },
+  ]);
+  expect(
+    mergeCopy(
+      base,
+      [{ ...text("left")[0], executable: true }],
+      text("right"),
+      labels,
+    ),
+  ).toMatchObject({ conflict: true, files: [{ executable: true }] });
+});
+test("deleting a legacy file wins over a newly discovered mode", () => {
+  const base = text("old");
+  expect(
+    planItem(base, [], [{ ...base[0], executable: true }], "write"),
+  ).toMatchObject({ kind: "merge", files: [] });
+});
+test("deleting a file conflicts with a chmod on the other side", () => {
+  const base = [{ ...text("old")[0], executable: false }];
+  const enabled = [{ ...base[0], executable: true }];
+  expect(
+    mergeCopy(base, enabled, [], { remote: "repo", nimbase: "team" }),
+  ).toEqual({ files: enabled, conflict: true, paths: ["guide"] });
+});

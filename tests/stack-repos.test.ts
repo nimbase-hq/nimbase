@@ -9,13 +9,51 @@ import {
   stackRepoSkill,
 } from "../server/db/schema.js";
 import { eq } from "drizzle-orm";
-import type { TreeChange } from "../server/github.js";
+import { treeChanges } from "../server/stack-repos.js";
+import { github, type TreeChange } from "../server/github.js";
 import {
   stackRepos,
   stackRepoDetail,
   availableRepos,
 } from "../shared/skills.js";
 
+test("a stack binary replaces a destination symlink with a regular file", async () => {
+  const blob = {
+    path: "icon",
+    size: 1,
+    hash: "binary",
+    bytes: Buffer.from([0]),
+    executable: true,
+  };
+  const scan = {
+    token: "token",
+    branch: "main",
+    head: {
+      sha: "head",
+      commit: {
+        tree: { sha: "tree" },
+        message: "Update",
+        author: { name: "Aspen" },
+      },
+    },
+    tree: {
+      sha: "tree",
+      truncated: false,
+      tree: [{ path: "icon", sha: "old", type: "blob", mode: "120000" }],
+    },
+  };
+  expect(
+    await treeChanges(
+      db.client,
+      github(async () => Response.json({ sha: "new" })),
+      "grove/kit",
+      scan,
+      "",
+      [],
+      [blob],
+    ),
+  ).toEqual([{ path: "icon", type: "blob", mode: "100755", sha: "new" }]);
+});
 test("delivers and reconciles stack copies through pull requests", async () => {
   const settings = { ...env };
   Object.assign(env, {
@@ -71,7 +109,9 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       (
         await owner.request("skills/guide/files", "PUT", {
           files: firstGuide.files,
-          attachments: [{ path: "icon", hash, size: bytes.length }],
+          attachments: [
+            { path: "icon", hash, size: bytes.length, executable: true },
+          ],
           message: "Add icon",
         })
       ).status,
@@ -129,7 +169,14 @@ test("delivers and reconciles stack copies through pull requests", async () => {
             path,
             sha: Buffer.from(path).toString("hex"),
             type: "blob",
-            mode: path === ".claude/skills/guide" ? "120000" : "100644",
+            mode:
+              path === ".claude/skills/guide"
+                ? "120000"
+                : path.endsWith("/icon") ||
+                    (path.startsWith(".agents/") &&
+                      path.endsWith("/example.txt"))
+                  ? "100755"
+                  : "100644",
           })),
         });
       if (route === "/git/blobs") {
@@ -238,6 +285,12 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     expect(first.map((r) => r.status)).toEqual(["failed", "open"]);
     const id = first[1].id,
       full = repos[0].full_name;
+    expect(changes.get(full)).toContainEqual(
+      expect.objectContaining({
+        path: ".claude/skills/guide/icon",
+        mode: "100755",
+      }),
+    );
     expect(prs).toBe(1);
     expect(
       await call("list_stack_repos", { stack: "kit", available: true }),
@@ -330,7 +383,7 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       .repos.find((r) => r.fullName === repos[1].full_name)!;
     expect(existing).toMatchObject({
       folder: ".agents/skills",
-      edits: 1,
+      edits: 2,
       pr: null,
     });
     expect(changes.has(existing.fullName)).toBe(false);

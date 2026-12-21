@@ -236,6 +236,8 @@ export const skillVersionFile = pgTable(
       .notNull()
       .references(() => skillVersion.id, { onDelete: "cascade" }),
     path: text().notNull(),
+    executable: boolean().notNull().default(false),
+    modeKnown: boolean("mode_known").notNull().default(false),
     blobHash: text("blob_hash")
       .notNull()
       .references(() => blob.hash),
@@ -541,6 +543,8 @@ export const stackPluginFile = pgTable(
       .notNull()
       .references(() => stack.id, { onDelete: "cascade" }),
     path: text().notNull(),
+    executable: boolean().notNull().default(false),
+    modeKnown: boolean("mode_known").notNull().default(false),
     blobHash: text("blob_hash")
       .notNull()
       .references(() => blob.hash),
@@ -588,6 +592,13 @@ export const marketplace = pgTable("marketplace", {
   fullName: text("full_name").notNull(),
   prNumber: integer("pr_number"),
   prUrl: text("pr_url"),
+  pluginModes: jsonb("plugin_modes")
+    .$type<{
+      base: Record<string, boolean>;
+      pending: Record<string, boolean>;
+    }>()
+    .notNull()
+    .default({ base: {}, pending: {} }),
   owned: jsonb().$type<string[]>().notNull().default([]),
   pending: jsonb().$type<string[]>().notNull().default([]),
   enabled: boolean().notNull().default(true),
