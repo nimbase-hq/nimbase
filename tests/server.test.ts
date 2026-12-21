@@ -575,6 +575,13 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect((await initialize()).instructions).toContain(
     "Skills in this workspace:\n- draft: Prepare notes",
   );
+  await owner.request("skills/draft/state", "PUT", {
+    state: "deprecated",
+    reason: "Old",
+  });
+  expect((await initialize()).instructions).toContain(
+    "draft: Prepare notes · Deprecated · Old",
+  );
   const behind = "Skill files on this laptop are behind Nimbase.";
   expect((await owner.request("sync", "PUT")).status).toBe(204);
   expect((await initialize()).instructions).not.toContain(behind);
@@ -636,6 +643,13 @@ test("registers, authorizes and refreshes a workspace-scoped connector", async (
   expect(await (await post(entries)).text()).toContain(
     "folder is already up to date (v0.1.0).",
   );
+  await owner.request("skills/folder/state", "PUT", { state: "archived" });
+  const refused = await post(entries);
+  expect(refused.status).toBe(409);
+  expect(await refused.text()).toContain(
+    "folder is archived. Restore it first.",
+  );
+  await owner.request("skills/folder/state", "PUT", { state: "active" });
   const detail = await (await owner.request("skills/folder")).json();
   expect(detail).toMatchObject({
     version: 1,
@@ -2113,12 +2127,22 @@ test("migration keeps existing stacks on and changes the default for new stacks"
         [name],
       );
     await insert("legacy");
+    await pg.exec(
+      "insert into skill(id,workspace_id,name,description) values ('legacy','w','legacy','Notes')",
+    );
     for (const statement of migrations[current].sql) await pg.exec(statement);
     for (const migration of migrations.slice(current + 1))
       for (const statement of migration.sql) await pg.exec(statement);
     expect((await pg.query("select link from stack")).rows).toEqual([
       { link: null },
     ]);
+    expect(
+      (
+        await pg.query(
+          "select state,reason,replacement_id from skill where id='legacy'",
+        )
+      ).rows,
+    ).toEqual([{ state: "active", reason: null, replacement_id: null }]);
     await insert("fresh");
     expect(
       (await pg.query("select name,default_on from stack order by name")).rows,
@@ -2207,6 +2231,50 @@ test("publishes current stack members and copies selected skills into another wo
       ),
     ).toEqual(files);
   }
+  const bundles = async () =>
+    Promise.all(
+      [
+        read("/download"),
+        publisher.request("stacks/field/download"),
+        publisher.request("workspace/export"),
+      ].map(async (res) =>
+        unzipSync(new Uint8Array(await (await res).arrayBuffer())),
+      ),
+    );
+  await publisher.request("skills/one/state", "PUT", {
+    state: "deprecated",
+    reason: "Old",
+    replacement: "two",
+  });
+  expect(await (await read("/skills/one")).json()).toMatchObject({
+    reason: "Old",
+    replacement: "two",
+  });
+  const before = await bundles();
+  for (const state of ["archived", "active"]) {
+    expect(
+      (await publisher.request("skills/two/state", "PUT", { state })).status,
+    ).toBe(200);
+    const archived = state === "archived";
+    expect(await (await read("/skills/one")).json()).toMatchObject({
+      reason: "Old",
+      replacement: archived ? null : "two",
+    });
+    expect((await read("/skills/two")).status).toBe(archived ? 404 : 200);
+    expect(
+      (await (await read()).json()).skills.map((s: { name: string }) => s.name),
+    ).toEqual(archived ? ["three", "one"] : ["three", "two", "one"]);
+    for (const [i, bundle] of (await bundles()).entries()) {
+      const paths = Object.keys(before[i]);
+      expect(Object.keys(bundle).sort()).toEqual(
+        paths.filter((p) => !archived || !p.split("/").includes("two")).sort(),
+      );
+      for (const path of paths.filter(
+        (p) => p.endsWith("SKILL.md") && !p.split("/").includes("two"),
+      ))
+        expect(bundle[path]).toEqual(before[i][path]);
+    }
+  }
   const input = { name: "copied", names: ["one", "two", "three"] };
   expect((await visitor.request(add, "POST", input)).status).toBe(403);
   await visitor.request("workspaces", "POST", { name: "Dune" });
@@ -2248,7 +2316,13 @@ test("publishes current stack members and copies selected skills into another wo
     (await visitor.request(add, "POST", { ...input, name: "empty" })).status,
   ).toBe(409);
   expect((await visitor.request("stacks/empty")).status).toBe(404);
-  for (let i = 0; i < 7; i++)
+  await visitor.request("skills/two/state", "PUT", { state: "archived" });
+  const collision = await visitor.request(add, "POST", input);
+  expect(collision.status).toBe(409);
+  expect(await collision.json()).toMatchObject({
+    message: "two is archived. Restore it first.",
+  });
+  for (let i = 0; i < 6; i++)
     expect((await visitor.request(add, "POST", input)).status).toBe(409);
   expect((await visitor.request(add, "POST", input)).status).toBe(429);
   await publisher.request("workspace", "PATCH", { publicLinks: false });

@@ -102,7 +102,27 @@ export const repoSyncReport = z.object({
   problems: repoProblems,
   warnings: z.array(z.string()),
 });
+export const retirementState = z.enum(["active", "deprecated", "archived"]);
+export type Retirement = {
+  state?: string;
+  replacement?: string | null;
+  reason?: string | null;
+};
+export function retirementNote(s: Retirement, full = false) {
+  if (s.state === "archived") return "Archived.";
+  if (s.state !== "deprecated") return "";
+  const use = s.replacement ? "Use " + s.replacement + " instead." : "";
+  return (
+    "Deprecated · " +
+    (full ? [s.reason, use].filter(Boolean).join(" ") : use || s.reason)
+  );
+}
 export const summary = z.object({
+  state: retirementState.optional(),
+  reason: z.string().nullable().optional(),
+  replacement: z.string().nullable().optional(),
+  stateChangedBy: z.string().nullable().optional(),
+  stateChangedAt: z.string().nullable().optional(),
   uses: z.number().optional(),
   lastUsed: z.string().nullable().optional(),
   stacks: z.array(z.string()).optional(),
@@ -112,6 +132,7 @@ export const summary = z.object({
   source: z
     .object({
       writeBack: z.boolean().optional(),
+      canArchive: z.boolean().optional(),
       needsReview: z.boolean().optional(),
       prUrl: z.string().nullable().optional(),
       fullName: z.string(),

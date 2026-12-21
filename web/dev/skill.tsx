@@ -1,5 +1,12 @@
 import { Needs } from "../components/needs";
-import { type ReactNode } from "react";
+import { DeprecateDialog, RetirementNotice, SkillMenu } from "../pages/skill";
+import { Tag } from "../components/ui/tag";
+import { VersionChoice } from "../components/skill-editor";
+import { Dialog, DialogContent, DialogFooter } from "../components/ui/dialog";
+import { Input } from "../components/ui/input";
+import { Textarea } from "../components/ui/textarea";
+import { nextVersion, bump as bumpSchema } from "../../shared/skills";
+import { useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { PreviewShell } from "./preview-shell";
 import { access, skills } from "./fixtures";
@@ -36,6 +43,21 @@ export function SkillPage({
   children: ReactNode;
 }) {
   const navigate = useNavigate();
+  const [state, setState] = useState<"active" | "deprecated" | "archived">(
+    "active",
+  );
+  const [dialog, setDialog] = useState<"edit" | "deprecate" | null>(null);
+  const [reason, setReason] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [version, setVersion] = useState("0.1.12");
+  const [bump, setBump] = useState("patch");
+  const [changedAt, setChangedAt] = useState("");
+  const change = (next: typeof state) => {
+    setState(next);
+    setChangedAt(new Date().toISOString());
+    setDialog(null);
+  };
+
   return (
     <PreviewShell
       title={
@@ -48,17 +70,115 @@ export function SkillPage({
       <div className="px-6 pt-5">
         <header className="mb-3 flex items-center gap-3">
           <div className="flex-1">
-            <h1 className="text-title font-mono font-semibold">code-review</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-title font-mono font-semibold">
+                code-review
+              </h1>
+              {state !== "active" && (
+                <Tag>{state === "archived" ? "Archived" : "Deprecated"}</Tag>
+              )}
+            </div>
             <p>{skills[1].description}</p>
             <p className="text-label text-ink-faint">
-              v0.1.12 · {skills[1].changed}
+              v{version} · {skills[1].changed}
             </p>
           </div>
-          <Button>Edit</Button>
-          <Button variant="primary" onClick={() => navigate("/preview/share")}>
-            Share
-          </Button>
+          {state !== "archived" && (
+            <>
+              <Button
+                onClick={() => {
+                  setBump("patch");
+                  setDialog("edit");
+                }}
+              >
+                Edit
+              </Button>
+              <Button
+                variant="primary"
+                onClick={() => navigate("/preview/share")}
+              >
+                Share
+              </Button>
+            </>
+          )}
+          <SkillMenu
+            download="data:text/plain,Review"
+            deprecate={
+              state === "active" ? () => setDialog("deprecate") : undefined
+            }
+            archive={
+              state !== "archived" ? () => change("archived") : undefined
+            }
+            remove={() => navigate("/preview/skills")}
+          />
         </header>
+        {state !== "active" && (
+          <RetirementNotice
+            data={{
+              state,
+              reason,
+              replacement: state === "deprecated" ? replacement : null,
+              stateChangedAt: changedAt,
+              stateChangedBy: "You",
+            }}
+            restore={() => change("active")}
+          />
+        )}
+        {dialog === "deprecate" && (
+          <DeprecateDialog
+            name="code-review"
+            choices={skills
+              .map((s) => s.name)
+              .filter((n) => n !== "code-review")}
+            close={() => setDialog(null)}
+            submit={(note, skill) => {
+              setReason(note);
+              setReplacement(skill);
+              change("deprecated");
+            }}
+          />
+        )}
+        {dialog === "edit" && (
+          <Dialog open onOpenChange={() => setDialog(null)}>
+            <DialogContent title="Edit skill">
+              <label className="grid gap-1.5">
+                Description
+                <Input defaultValue={skills[1].description} />
+              </label>
+              <label className="grid gap-1.5">
+                Instructions
+                <Textarea
+                  rows={8}
+                  defaultValue="Read the ticket, then review the changes."
+                />
+              </label>
+              <label className="grid gap-1.5">
+                What changed
+                <Input />
+              </label>
+              <DialogFooter className="justify-end gap-2">
+                <VersionChoice
+                  version={version}
+                  bump={bump}
+                  setBump={setBump}
+                />
+                <Button variant="bare" onClick={() => setDialog(null)}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setVersion(nextVersion(version, bumpSchema.parse(bump)));
+                    setDialog(null);
+                  }}
+                >
+                  Save
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
+
         <Tabs
           value={history ? "History" : "Files"}
           onValueChange={(v) =>

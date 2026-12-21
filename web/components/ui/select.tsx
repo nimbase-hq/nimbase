@@ -1,3 +1,4 @@
+import { cn } from "../../lib/cn";
 import { Menu, MenuCheckboxItem, MenuContent, MenuTrigger } from "./menu";
 
 export function Select({
@@ -5,9 +6,12 @@ export function Select({
   onChange,
   options,
   prefix,
+  size = "sm",
+  className,
   ...trigger
 }: {
   prefix?: string;
+  size?: "sm" | "md";
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
@@ -17,7 +21,10 @@ export function Select({
 }) {
   return (
     <Menu>
-      <MenuTrigger {...trigger}>
+      <MenuTrigger
+        {...trigger}
+        className={cn(size === "md" && "h-8", className)}
+      >
         {prefix && <span className="text-ink-faint">{prefix}</span>}
         {options.find((option) => option.value === value)?.label}
       </MenuTrigger>

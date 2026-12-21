@@ -18,12 +18,21 @@ import {
   MenuTrigger,
   MenuContent,
   MenuItem,
+  MenuSeparator,
 } from "../components/ui/menu";
 import { ListRow } from "../components/ui/list-row";
 import { useMatch, useNavigate, useParams } from "react-router";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { skillAccess, skillDetail } from "../../shared/skills";
+import { Input } from "../components/ui/input";
+import { Select } from "../components/ui/select";
+import { Link } from "react-router";
+import {
+  retirementNote,
+  skillList,
+  skillAccess,
+  skillDetail,
+} from "../../shared/skills";
 import { request, ago, useResource } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -51,6 +60,26 @@ function Detail({ name }: { name: string }) {
 
   const [editing, setEditing] = useState(false);
 
+  const [deprecating, setDeprecating] = useState(false);
+  const choices = useResource(deprecating ? "skills" : null, skillList);
+  const editable = (access.data?.level ?? data?.access) === "edit";
+  const archived = data?.state === "archived";
+  function changeState(
+    input:
+      | { state: "active" | "archived" }
+      | { state: "deprecated"; reason: string; replacement?: string },
+  ) {
+    return action.run(async () => {
+      const result = await request(
+        "skills/" + name + "/state",
+        skillDetail,
+        "PUT",
+        input,
+      );
+      setData(result);
+      setDeprecating(false);
+    });
+  }
   return (
     <>
       <PageHeader>
@@ -70,6 +99,8 @@ function Detail({ name }: { name: string }) {
                   <h1 className="text-title font-mono font-semibold break-all">
                     {name}
                   </h1>
+                  {data.state === "deprecated" && <Tag>Deprecated</Tag>}
+                  {archived && <Tag>Archived</Tag>}
                   {data.source?.needsReview && <Tag>Needs review</Tag>}
                   {data.source && !data.source.writeBack && (
                     <Tag>Read-only</Tag>
@@ -104,40 +135,70 @@ function Detail({ name }: { name: string }) {
                   )}
                 </p>
               </div>
-              {data.source && !data.source.writeBack ? (
-                <Button asChild>
-                  <a href={data.source.url}>Edit on GitHub</a>
-                </Button>
-              ) : (
-                (access.data?.level ?? data.access) === "edit" && (
-                  <Button onClick={() => setEditing(true)}>Edit</Button>
-                )
-              )}
-              {access.data?.canChangeAccess && (
+              {!archived &&
+                (data.source && !data.source.writeBack ? (
+                  <Button asChild>
+                    <a href={data.source.url}>Edit on GitHub</a>
+                  </Button>
+                ) : (
+                  (access.data?.level ?? data.access) === "edit" && (
+                    <Button onClick={() => setEditing(true)}>Edit</Button>
+                  )
+                ))}
+              {!archived && access.data?.canChangeAccess && (
                 <Button variant="primary" onClick={() => share(true)}>
                   Share
                 </Button>
               )}
-              <Menu>
-                <MenuTrigger asChild>
-                  <IconButton aria-label="More">
-                    <Ellipsis />
-                  </IconButton>
-                </MenuTrigger>
-                <MenuContent align="end">
-                  <MenuItem asChild>
-                    <a download href={"/api/skills/" + name + "/download"}>
-                      Download
-                    </a>
-                  </MenuItem>
-                  {!data.source && access.data?.canDelete && (
-                    <MenuItem danger onSelect={() => confirm(true)}>
-                      Delete skill
-                    </MenuItem>
-                  )}
-                </MenuContent>
-              </Menu>
+              <SkillMenu
+                download={"/api/skills/" + name + "/download"}
+                deprecate={
+                  editable && !archived && data.state !== "deprecated"
+                    ? () => setDeprecating(true)
+                    : undefined
+                }
+                archive={
+                  editable &&
+                  !archived &&
+                  (!data.source || data.source.canArchive)
+                    ? () => changeState({ state: "archived" })
+                    : undefined
+                }
+                remove={
+                  (!data.source || (archived && data.source.canArchive)) &&
+                  access.data?.canDelete
+                    ? () => confirm(true)
+                    : undefined
+                }
+              />
             </header>
+            {(archived || data.state === "deprecated") && (
+              <RetirementNotice
+                data={data}
+                busy={action.busy}
+                restore={
+                  editable ? () => changeState({ state: "active" }) : undefined
+                }
+              />
+            )}
+            {deprecating && (
+              <DeprecateDialog
+                name={name}
+                choices={(choices.data ?? [])
+                  .filter((s) => s.name !== name && s.state !== "archived")
+                  .map((s) => s.name)}
+                close={() => setDeprecating(false)}
+                submit={(reason, replacement) =>
+                  changeState({
+                    state: "deprecated",
+                    reason,
+                    replacement: replacement || undefined,
+                  })
+                }
+                busy={action.busy}
+                error={action.error || choices.error}
+              />
+            )}
             <Tabs
               value={history ? "History" : "Files"}
               onValueChange={(v) =>
@@ -155,6 +216,7 @@ function Detail({ name }: { name: string }) {
                   name={name}
                   branch={data.source?.branch}
                   edit={
+                    !archived &&
                     (!data.source || data.source.writeBack === true) &&
                     (access.data?.level ?? data.access) === "edit"
                   }
@@ -242,6 +304,7 @@ function Detail({ name }: { name: string }) {
                             data.source?.needsReview && data.source.prUrl ? (
                               <PullRequest pr={data.source.prUrl} />
                             ) : (
+                              !archived &&
                               data.origin &&
                               data.access === "edit" && (
                                 <Button
@@ -337,11 +400,180 @@ function Detail({ name }: { name: string }) {
   );
 }
 
+export function SkillMenu({
+  download,
+  archive,
+  deprecate,
+  remove,
+}: {
+  download: string;
+  archive?: () => void;
+  deprecate?: () => void;
+  remove?: () => void;
+}) {
+  return (
+    <Menu>
+      <MenuTrigger asChild>
+        <IconButton aria-label="More">
+          <Ellipsis />
+        </IconButton>
+      </MenuTrigger>
+      <MenuContent align="end">
+        <MenuItem asChild>
+          <a download href={download}>
+            Download
+          </a>
+        </MenuItem>
+        {(deprecate || archive) && (
+          <>
+            <MenuSeparator />
+            {deprecate && <MenuItem onSelect={deprecate}>Deprecate…</MenuItem>}
+            {archive && <MenuItem onSelect={archive}>Archive</MenuItem>}
+          </>
+        )}
+        {remove && <MenuSeparator />}
+        {remove && (
+          <MenuItem danger onSelect={remove}>
+            Delete skill
+          </MenuItem>
+        )}
+      </MenuContent>
+    </Menu>
+  );
+}
+export function RetirementNotice({
+  data,
+  busy,
+  restore,
+}: {
+  data: Pick<
+    z.infer<typeof skillDetail>,
+    "state" | "replacement" | "reason" | "stateChangedAt" | "stateChangedBy"
+  >;
+  busy?: boolean;
+  restore?: () => void;
+}) {
+  const archived = data.state === "archived";
+  return (
+    <section className="rounded-card bg-sub text-label mb-5 flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+      <p>
+        {archived
+          ? "Archived. Hidden from lists and search, and not sent to agents, laptops or repos."
+          : data.reason}
+        {data.replacement && (
+          <>
+            {" "}
+            Use{" "}
+            <Link
+              className="font-mono underline"
+              to={"/skills/" + data.replacement}
+            >
+              {data.replacement}
+            </Link>{" "}
+            instead.
+          </>
+        )}
+      </p>
+      <div className="text-label text-ink-faint flex items-center gap-2">
+        {data.stateChangedBy && data.stateChangedBy + " · "}
+        {data.stateChangedAt && ago(data.stateChangedAt)}
+        {restore && (
+          <Button
+            variant={archived ? "default" : "bare"}
+            disabled={busy}
+            onClick={restore}
+          >
+            {archived ? "Restore" : "Undo"}
+          </Button>
+        )}
+      </div>
+    </section>
+  );
+}
+export function DeprecateDialog({
+  name,
+  choices,
+  close,
+  submit,
+  busy,
+  error,
+}: {
+  name: string;
+  choices: string[];
+  close: () => void;
+  submit: (reason: string, replacement: string) => void;
+  busy?: boolean;
+  error?: string;
+}) {
+  const [reason, setReason] = useState("");
+  const [replacement, setReplacement] = useState("");
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) close();
+      }}
+    >
+      <DialogContent title={"Deprecate " + name + "?"}>
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit(reason, replacement);
+          }}
+        >
+          <p className="text-label text-ink-faint">
+            It keeps working. People and agents see your note.
+          </p>
+          <label className="text-label grid gap-1.5">
+            Reason
+            <Input
+              required
+              maxLength={200}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+          <div className="text-label space-y-1.5">
+            Use instead <span className="text-ink-faint">Optional</span>
+            <Select
+              aria-label="Use instead"
+              size="md"
+              className="w-full justify-between"
+              value={replacement}
+              onChange={setReplacement}
+              options={[
+                { value: "", label: "None" },
+                ...choices.map((value) => ({ value, label: value })),
+              ]}
+            />
+          </div>
+          {error && <p role="alert">{error}</p>}
+          <DialogFooter className="justify-end gap-2">
+            <Button variant="bare" onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={busy || !reason.trim()}
+            >
+              Deprecate
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
 export const publicSkill = skillDetail.pick({
   name: true,
   description: true,
   version: true,
   semver: true,
+  state: true,
+  reason: true,
+  replacement: true,
   createdAt: true,
   instructions: true,
   files: true,
@@ -502,7 +734,8 @@ function PublicDetail({ token }: { token: string }) {
       <main className="space-y-4 p-6">
         <p>{data.description}</p>
         <p className="text-ink-faint">
-          v{data.semver} · {ago(data.createdAt)}
+          {retirementNote(data, true) || "v" + data.semver} ·{" "}
+          {ago(data.createdAt)}
         </p>
         <Button asChild>
           <a download href={"/api/" + path + "/download"}>

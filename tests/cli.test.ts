@@ -150,8 +150,15 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(output).toContain("update   both  v0.1.1");
     for (const n of ["changed", "both", "keep"])
       await fs.writeFile(join(root, n, "local"), "edit");
-    for (const n of ["gone", "keep"])
-      await owner.request("skills/" + n, "DELETE");
+    await owner.request("skills/gone", "DELETE");
+    await owner.request("skills/keep/state", "PUT", { state: "archived" });
+    expect(await command(["publish", "keep"])).toBe(1);
+    expect(output).toContain("keep is archived. Restore it first.");
+    await owner.request("skills/same/state", "PUT", {
+      state: "deprecated",
+      reason: "Old",
+      replacement: "update",
+    });
     await fs.mkdir(links, { recursive: true });
     await fs.mkdir(join(links, "blocked"));
     await create("blocked");
@@ -168,6 +175,7 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       "update   update  v0.1.0 → v0.1.1",
       "can be merged   both  v0.1.0 → v0.1.1",
       "changed here   changed",
+      "same  Deprecated · Use update instead.",
       "removed   keep",
       "blocked   blocked",
       "changed here: nimbase publish <name>",
@@ -185,6 +193,9 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(output).toContain("Nothing to sync.");
     expect(reports).toBe(4);
+    await owner.request("skills/keep/state", "PUT", { state: "active" });
+    expect(await command(["status"])).toBe(0);
+    expect(output).toContain("blocked   keep");
     await update("same");
     expect(await command(["sync", "--yes"])).toBe(0);
     expect(output).toContain("1 skill synced.");
@@ -291,6 +302,10 @@ test("signs in, compares, syncs and publishes skill folders", async () => {
       join(links, "blocked", "SKILL.md"),
       "---\nname: blocked\ndescription: Guide\n---\nReplacement",
     );
+    await owner.request("skills/blocked/state", "PUT", { state: "archived" });
+    expect(await command(["publish", "blocked"])).toBe(1);
+    expect(output).toContain("blocked is archived. Restore it first.");
+    await owner.request("skills/blocked/state", "PUT", { state: "active" });
     expect(await command(["publish", "blocked"])).toBe(1);
     expect(output).toContain(
       "blocked already exists in the team's registry. Use --force to publish this folder as its next version.",

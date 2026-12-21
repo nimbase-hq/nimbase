@@ -8,6 +8,7 @@ import { Button } from "./ui/button";
 import { IconButton } from "./ui/icon-button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
+import { Select } from "./ui/select";
 type Detail = z.infer<typeof api.skillDetail>;
 export function SkillEditor({
   skill,
@@ -20,6 +21,7 @@ export function SkillEditor({
 }) {
   const nameRef = useRef<HTMLInputElement>(null);
   const descriptionRef = useRef<HTMLInputElement>(null);
+  const [bump, setBump] = useState("patch");
   const picker = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState("");
@@ -47,7 +49,7 @@ export function SkillEditor({
             setBusy(true);
             try {
               const input = skill
-                ? fields
+                ? { ...fields, bump }
                 : {
                     ...fields,
                     files: await Promise.all(
@@ -161,6 +163,13 @@ export function SkillEditor({
             </p>
           )}
           <DialogFooter className="justify-end gap-2">
+            {skill && (
+              <VersionChoice
+                version={skill.semver}
+                bump={bump}
+                setBump={setBump}
+              />
+            )}
             <Button disabled={busy} variant="bare" onClick={close}>
               Cancel
             </Button>
@@ -177,5 +186,32 @@ export function SkillEditor({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+export function VersionChoice({
+  version,
+  bump,
+  setBump,
+}: {
+  version: string;
+  bump: string;
+  setBump: (v: string) => void;
+}) {
+  return (
+    <Select
+      aria-label="Version bump"
+      className="mr-auto"
+      value={bump}
+      onChange={setBump}
+      options={api.bump.options.map((value) => ({
+        value,
+        label:
+          value[0].toUpperCase() +
+          value.slice(1) +
+          " v" +
+          api.nextVersion(version, value),
+      }))}
+    />
   );
 }

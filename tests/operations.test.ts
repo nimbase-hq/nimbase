@@ -549,3 +549,124 @@ test("Codex tool dependencies supply needs until explicitly overridden", async (
     ),
   ).not.toContain("nimbase.json");
 });
+
+test("retirement respects access, preserves versions and changes discovery and delivery", async () => {
+  const owner = await person("Elm", "elm@ridge.example"),
+    editor = await person("Ash", "ash@ridge.example");
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Ridge" })
+  ).json();
+  await db.client
+    .insert(membership)
+    .values({ workspaceId: ws.id, userId: editor.userId, role: "member" });
+  for (const name of ["outline", "review"])
+    await owner.request("skills", "POST", {
+      name,
+      description: "Prepare notes",
+      instructions: "Draft",
+    });
+  const path = "skills/outline",
+    change = (state: unknown) => editor.request(path + "/state", "PUT", state);
+  const grant = (level: string) =>
+    owner.request(path + "/access", "PUT", {
+      grants: [{ kind: "user", id: editor.userId, level }],
+    });
+  await grant("use");
+  expect((await change({ state: "archived" })).status).toBe(403);
+  await grant("edit");
+  const deprecate = (reason: string, replacement?: string) =>
+    change({ state: "deprecated", reason, replacement });
+  for (const reason of ["", " ", "x".repeat(201), "a\nb"])
+    expect((await deprecate(reason)).status).toBe(400);
+  expect((await deprecate("Old", "outline")).status).toBe(400);
+  expect((await deprecate("Old", "review")).status).toBe(404);
+  await owner.request("skills/review/access", "PUT", {
+    grants: [{ kind: "user", id: editor.userId, level: "use" }],
+  });
+  await owner.request("skills/review/state", "PUT", { state: "archived" });
+  expect((await deprecate("Old", "review")).status).toBe(400);
+  await owner.request("skills/review/state", "PUT", { state: "active" });
+  expect((await deprecate("Old", "review")).status).toBe(200);
+  const call = await connector(owner.cookie);
+  expect(await call("find_skills")).toContain(
+    "Deprecated · Use review instead.",
+  );
+  for (const tool of ["get_skill", "use_skill"])
+    expect((await call(tool, { name: "outline" })).split("\n")[0]).toBe(
+      "Deprecated · Old Use review instead.",
+    );
+  await owner.request("skills/review/access", "PUT", { grants: [] });
+  expect(await (await editor.request(path)).json()).toMatchObject({
+    replacement: null,
+    reason: "Old",
+  });
+  const reader = await connector(editor.cookie);
+  expect(await reader("find_skills")).toContain("Deprecated · Old");
+  expect(await reader("use_skill", { name: "outline" })).not.toContain(
+    "Use review instead.",
+  );
+  await owner.request("skills/review/state", "PUT", { state: "archived" });
+  expect(await call("find_skills")).toContain(
+    "Prepare notes · Deprecated · Old",
+  );
+  await owner.request("skills/review", "DELETE");
+  expect(await (await owner.request(path)).json()).toMatchObject({
+    replacement: null,
+    state: "deprecated",
+  });
+  const { token } = await (
+    await owner.request(path + "/link", "PUT", { enabled: true })
+  ).json();
+  const link = () => app.request("/api/public/skills/" + token);
+  expect((await link()).status).toBe(200);
+  expect((await change({ state: "archived" })).status).toBe(200);
+  expect(await (await editor.request("skills")).json()).toEqual([]);
+  expect((await link()).status).toBe(404);
+  const name = "outline",
+    message = name + " is archived. Restore it first.";
+  const draft = { name, description: "Prepare notes", instructions: "Draft" };
+  for (const [tool, args] of [
+    ["save_skill", { ...draft, message: "Change" }],
+    ["restore_skill", { name, version: 1 }],
+    ["share", { name, kind: "skill", with: "workspace", level: "use" }],
+    ["set_public_link", { name, kind: "skill", on: false }],
+    [
+      "save_stack",
+      { name: "writing", add_skills: [name], description: "Notes" },
+    ],
+    ["update_from_source", { name, kind: "skill" }],
+  ] as const)
+    expect(await call(tool, args)).toContain(message);
+  const files = (await (await owner.request(path)).json()).files;
+  for (const [route, method, input] of [
+    ["skills", "POST", draft],
+    [path, "PUT", draft],
+    ...[{}, { base: 1 }, { createOnly: true }].map(
+      (base) =>
+        [
+          path + "/files",
+          "PUT",
+          { files, message: "Publish", ...base },
+        ] as const,
+    ),
+  ] as const) {
+    const response = await owner.request(route, method, input);
+    expect(await response.json()).toMatchObject({ message });
+    expect(response.status).toBe(409);
+  }
+  const report = await (await owner.request("usage")).json();
+  expect(report).toMatchObject({ total: 0, byAgent: [], byPerson: [] });
+  expect(report.days.every((day: { uses: number }) => day.uses === 0)).toBe(
+    true,
+  );
+  expect(await call("find_skills", { query: "outline" })).not.toContain(
+    "outline",
+  );
+  expect(await call("use_skill", { name: "outline" })).toContain("is archived");
+  expect(await call("get_skill", { name: "outline" })).toMatch(/^Archived\./);
+  expect((await change({ state: "active" })).status).toBe(200);
+  expect((await link()).status).toBe(200);
+  expect(await (await owner.request(path + "/versions")).json()).toHaveLength(
+    1,
+  );
+});

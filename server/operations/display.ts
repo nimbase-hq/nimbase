@@ -1,3 +1,4 @@
+import { retirementNote } from "../../shared/skills.js";
 import { eq, and } from "drizzle-orm";
 import {
   skill,
@@ -67,12 +68,23 @@ export async function sharing(
     "Public link: " + (row.enabled && row.link ? "on" : "off"),
   ];
 }
+export function skillDescription(
+  s: Parameters<typeof retirementNote>[0] & { description: string },
+) {
+  const note = retirementNote(s);
+  const short = (text: string, limit: number) =>
+    [...text.replace(/\s+/gu, " ")].slice(0, limit).join("");
+  return note
+    ? short(s.description, 80) + " · " + short(note, 120)
+    : short(s.description, 120);
+}
 export function skillLine(s: {
   name: string;
+  state?: string;
+  replacement?: string | null;
+  reason?: string | null;
   description: string;
   semver: string;
 }) {
-  return (
-    s.name + " · " + s.description.replace(/\s+/gu, " ") + " · v" + s.semver
-  );
+  return s.name + " · " + skillDescription(s) + " · v" + s.semver;
 }

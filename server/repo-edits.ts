@@ -126,6 +126,7 @@ async function refreshPass(
       "Nimbase rebuilds this branch. Commits pushed to it are overwritten.",
     ];
     for (const row of rows) {
+      if (row.state === "archived") continue;
       const latest = await latestRepoVersion(db, row.id);
       if (
         latest === row.repoBase &&

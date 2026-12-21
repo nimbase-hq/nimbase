@@ -27,7 +27,7 @@ import {
   useOutletContext,
   useSearchParams,
 } from "react-router";
-import { skillList, type agents } from "../../shared/skills";
+import { retirementNote, skillList, type agents } from "../../shared/skills";
 import { ago, useResource } from "../lib/api";
 import { Button } from "../components/ui/button";
 import { Card } from "../components/ui/card";
@@ -142,10 +142,16 @@ export function AllSkills() {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const { data, error } = useResource("skills", skillList, revision);
+  const [showArchived, setShowArchived] = useState(false);
+  const archiveList = useResource("skills?archived=only", skillList, revision);
+  const archived = (archiveList.data ?? []).filter(
+    (row) => row.state === "archived",
+  );
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const matches = (data ?? []).filter((row) => {
+  const matches = (row: z.infer<typeof skillList>[number]) => {
     const text = (row.name + " " + row.description).toLowerCase();
     return (
+      (!stack || row.stacks?.includes(stack)) &&
       words.every((word) => text.includes(word)) &&
       (owner === "me"
         ? row.createdByMe
@@ -153,10 +159,8 @@ export function AllSkills() {
           ? row.sharedWithMe
           : true)
     );
-  });
-  const filtered = matches.filter(
-    (row) => !stack || row.stacks?.includes(stack),
-  );
+  };
+  const filtered = (data ?? []).filter(matches);
   const rows =
     sort === "uses"
       ? sortedUses(filtered, direction)
@@ -167,11 +171,15 @@ export function AllSkills() {
               ? a.name.localeCompare(b.name)
               : Date.parse(a.createdAt) - Date.parse(b.createdAt)),
         );
+  const displayed = showArchived
+    ? [...rows, ...archived.filter(matches)]
+    : rows;
+  const hasSkills = !!(data?.length || archived.length);
   return (
     <>
       <PageHeader
         actions={
-          !!data?.length && (
+          hasSkills && (
             <Menu>
               <MenuTrigger asChild>
                 <Button variant="primary">New skill</Button>
@@ -201,7 +209,7 @@ export function AllSkills() {
         }
       >
         <h1 className="text-lead font-medium">Skills</h1>
-        {!!data?.length && (
+        {data && hasSkills && (
           <span className="text-label text-ink-faint">
             {words.length || owner || stack
               ? rows.length + " of " + data.length
@@ -213,7 +221,7 @@ export function AllSkills() {
         {error ||
           (data && (
             <>
-              {data.length > 0 && (
+              {hasSkills && (
                 <div className="mb-4 flex flex-wrap items-center gap-3">
                   <SearchField
                     placeholder="Search by name or what it does"
@@ -284,7 +292,7 @@ export function AllSkills() {
                   />
                 </div>
               )}
-              {data.length ? (
+              {data.length || archived.length ? (
                 <Card className="overflow-x-auto">
                   <Table className="min-w-250 table-fixed">
                     <colgroup>
@@ -306,10 +314,11 @@ export function AllSkills() {
                       </TableHeaderRow>
                     </thead>
                     <tbody>
-                      {rows.map((row) => (
+                      {displayed.map((row) => (
                         <TableRow
                           key={row.name}
                           className={
+                            row.state === "archived" ||
                             row.reachesAgents === false
                               ? "hover:bg-sub relative opacity-60"
                               : "hover:bg-sub relative"
@@ -330,7 +339,9 @@ export function AllSkills() {
                             </Link>
                           </TableCell>
                           <TableCell className="truncate">
-                            {row.description}
+                            {row.state === "deprecated"
+                              ? retirementNote(row)
+                              : row.description}
                           </TableCell>
                           <TableCell className="truncate">
                             {audience(row)}
@@ -345,7 +356,7 @@ export function AllSkills() {
                           </TableCell>
                         </TableRow>
                       ))}
-                      {!rows.length && (
+                      {!displayed.length && (
                         <tr>
                           <TableCell colSpan={6} className="py-12 text-center">
                             <p className="text-ink-soft mb-3">
@@ -384,6 +395,18 @@ export function AllSkills() {
                   create={() => setEditing(true)}
                   github={() => setImporting("github")}
                 />
+              )}
+              {archived.length > 0 && (
+                <div className="text-ink-faint mt-3">
+                  {archived.length} archived{" "}
+                  {archived.length === 1 ? "skill" : "skills"}{" "}
+                  <Button
+                    variant="bare"
+                    onClick={() => setShowArchived(!showArchived)}
+                  >
+                    {showArchived ? "Hide" : "Show"}
+                  </Button>
+                </div>
               )}
             </>
           ))}

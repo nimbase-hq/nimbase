@@ -1,3 +1,4 @@
+import { retirementNote, type Retirement } from "../shared/skills.js";
 import { planItem } from "../shared/sync/plan.js";
 import type { Copy } from "../shared/sync/merge.js";
 import { fileLimits, limitsSchema } from "../shared/file-limits.js";
@@ -409,8 +410,16 @@ export async function run(
           r.semver,
         );
     }
-    const remote: { name: string; version: number; semver?: string }[] =
-      await api("skills");
+    const remote: (Retirement & {
+      name: string;
+      version: number;
+      semver?: string;
+    })[] = await api("skills");
+    if (!quiet && (command === "status" || command === "sync"))
+      for (const item of remote) {
+        const note = retirementNote(item);
+        if (note) io.write(item.name + "  " + note);
+      }
     if (command === "import") {
       const label = (p: string) =>
         "~" + p.slice(io.home.length).split(sep).join("/");

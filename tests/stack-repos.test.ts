@@ -375,6 +375,20 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         action: "use_shared",
       }),
     ).toMatch(/The repo is up to date\.$/);
+    const setState = (state: string) =>
+      server.request("/api/skills/guide/state", {
+        method: "PUT",
+        headers: { cookie: owner.cookie, "content-type": "application/json" },
+        body: JSON.stringify({ state }),
+      });
+    const content = files[path];
+    for (const state of ["archived", "active"]) {
+      expect((await setState(state)).status).toBe(200);
+      await Promise.all(tasks.splice(0));
+      expect((await status()).status).toBe("open");
+      await accept();
+      expect(files[path]).toBe(state === "archived" ? undefined : content);
+    }
     for (const [p, v] of Object.entries(files))
       archive[p.replace(".claude", ".agents")] = v;
     archive[path.replace(".claude", ".agents")] += "\nRepo note";
@@ -407,6 +421,10 @@ test("delivers and reconciles stack copies through pull requests", async () => {
     expect(await call("update_stack_repos", { stack: "kit" })).toContain(
       "update open",
     );
+    for (const state of ["archived", "active"]) {
+      expect((await setState(state)).status).toBe(200);
+      await Promise.all(tasks.splice(0));
+    }
     expect(proposed()).toMatchObject({
       content: expect.stringContaining("Shared line"),
     });

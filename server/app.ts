@@ -128,6 +128,8 @@ import {
   checkGrantLevels,
   skillPermission,
   requireEdit,
+  requireWritable,
+  requireLocal,
   lockWorkspace,
   type Db,
   listSkills,
@@ -712,6 +714,11 @@ export function createApp(
               description: row.description,
               version: row.version,
               semver: row.semver,
+              ...(row.state === "deprecated" && {
+                state: row.state,
+                reason: row.reason,
+                replacement: row.replacement,
+              }),
               createdAt: row.createdAt,
               ...(await linkedFiles(tx, row.id)),
             };
@@ -749,6 +756,11 @@ export function createApp(
               description: m.description,
               version: m.version,
               semver: m.semver,
+              ...(m.state === "deprecated" && {
+                state: m.state,
+                reason: m.reason,
+                replacement: m.replacement,
+              }),
             })),
           });
         },
@@ -1799,7 +1811,9 @@ export function createApp(
     const p = await skillPermission(tx, a, name, stack);
     const [row] = await tx.select().from(stack).where(eq(stack.id, p.id));
     const policy = await access(tx, a);
-    const members = await stackMembers(tx, p.id);
+    const members = (await stackMembers(tx, p.id)).filter(
+      (m) => m.state !== "archived",
+    );
     return pluginBundle(
       tx,
       row,
@@ -1819,7 +1833,12 @@ export function createApp(
       const names = await tx
         .select({ name: skill.name })
         .from(skill)
-        .where(eq(skill.workspaceId, m.workspaceId));
+        .where(
+          and(
+            eq(skill.workspaceId, m.workspaceId),
+            sql`${skill.state} <> 'archived'`,
+          ),
+        );
       const skills: Parameters<typeof archive>[1] = [];
       const permission = await access(tx, a);
       for (const { name } of names)
@@ -1928,17 +1947,21 @@ export function createApp(
         await lockWorkspace(tx, a.workspaceId);
         const source = await linkedStack(tx, c.req.param("token"));
         const names = source.members.map((m) => m.name);
-        const taken = (
-          await tx
-            .select({ name: skill.name })
-            .from(skill)
-            .where(
-              and(
-                eq(skill.workspaceId, a.workspaceId),
-                inArray(skill.name, names),
-              ),
-            )
-        ).map((s) => s.name);
+        const policy = await access(tx, a);
+        const collisions = await tx
+          .select({
+            name: skill.name,
+            state: skill.state,
+            visible: sql<boolean>`${policy.scope}`,
+          })
+          .from(skill)
+          .where(
+            and(
+              eq(skill.workspaceId, a.workspaceId),
+              inArray(skill.name, names),
+            ),
+          );
+        const taken = collisions.map((s) => s.name);
         const local = source.workspaceId === a.workspaceId;
         if (c.req.method === "GET") {
           const policy = await access(tx, a, stack);
@@ -1960,6 +1983,9 @@ export function createApp(
             names: z.array(api.skillName).min(1),
           }),
         );
+        for (const collision of collisions)
+          if (collision.visible && input.names.includes(collision.name))
+            requireWritable(collision);
         const selected = source.members.filter(
           (m) => input.names.includes(m.name) && !taken.includes(m.name),
         );
@@ -2082,6 +2108,7 @@ export function createApp(
         api.listQuery.parse(c.req.query()).created === "me",
         c.req.query("shared") === "me",
         !!c.get("connector"),
+        c.req.query("archived") === "only",
       ),
     );
   });
@@ -2235,13 +2262,14 @@ export function createApp(
         async () => ({ emails: [input.email] }),
         undefined,
         async (tx, inviteId, workspaceId) => {
-          const { id, level } = await skillPermission(
+          const permission = await skillPermission(
             tx,
             { userId: a.userId, workspaceId },
             c.req.param("name")!,
             resource,
           );
-          requireEdit(level);
+          const { id, level } = permission;
+          requireEdit(level, permission);
           await tx
             .insert(pendingShare)
             .values({
@@ -2260,13 +2288,14 @@ export function createApp(
       return c.json(
         await db.transaction(async (tx) => {
           await lockWorkspace(tx, a.workspaceId);
-          const { id, level } = await skillPermission(
+          const permission = await skillPermission(
             tx,
             a,
             c.req.param("name")!,
             resource,
           );
-          requireEdit(level);
+          const { id, level } = permission;
+          requireEdit(level, permission);
           const input = await body(
             c,
             z.object({ level: api.level.nullable() }),
@@ -2296,8 +2325,13 @@ export function createApp(
           await db.transaction(async (tx) => {
             const a = c.get("access");
             await lockWorkspace(tx, a.workspaceId);
-            const { id, level, canDelete, canChangeAccess } =
-              await skillPermission(tx, a, c.req.param("name"), resource);
+            const permission = await skillPermission(
+              tx,
+              a,
+              c.req.param("name"),
+              resource,
+            );
+            const { id, level, canDelete, canChangeAccess } = permission;
             const { people, teams } = await directory(tx, a.workspaceId);
             const [ws] = await tx
               .select()
@@ -2324,7 +2358,7 @@ export function createApp(
               })),
             ];
             if (c.req.method === "PUT") {
-              requireEdit(level);
+              requireEdit(level, permission);
               const { grants } = await body(c, api.replaceGrants);
               await checkGrantLevels(
                 tx,
@@ -2393,7 +2427,7 @@ export function createApp(
               .from(pendingShare)
               .innerJoin(invite, eq(invite.id, pendingShare.inviteId))
               .where(and(eq(pendingKey, id), gt(invite.expiresAt, new Date())));
-            const permission =
+            const updatedPermission =
               c.req.method === "PUT"
                 ? await skillPermission(
                     tx,
@@ -2406,9 +2440,9 @@ export function createApp(
                     throw e;
                   })
                 : { level, canChangeAccess, canDelete };
-            return permission
+            return updatedPermission
               ? api.skillAccess.parse({
-                  ...permission,
+                  ...updatedPermission,
                   publicLinks: ws.publicLinks,
                   grants: [
                     ...grants,
@@ -2439,6 +2473,95 @@ export function createApp(
         ),
     );
   }
+  app.put("/api/skills/:name/state", async (c) => {
+    const input = await body(
+      c,
+      z.discriminatedUnion("state", [
+        z.object({ state: z.enum(["active", "archived"]) }).strict(),
+        z
+          .object({
+            state: z.literal("deprecated"),
+            reason: z
+              .string()
+              .regex(/^[^\r\n\u2028\u2029]*$/u)
+              .trim()
+              .min(1)
+              .max(200),
+            replacement: api.skillName.optional(),
+          })
+          .strict(),
+      ]),
+    );
+    const a = c.get("access"),
+      name = c.req.param("name");
+    const targets: string[] = [];
+    const saved = await db.transaction(async (tx) => {
+      await lockWorkspace(tx, a.workspaceId);
+      const p = await skillPermission(tx, a, name);
+      requireEdit(p.level, input.state === "active" ? undefined : p);
+      if (input.state === "archived") {
+        const [row] = await tx.select().from(skill).where(eq(skill.id, p.id));
+        await requireLocal(tx, p.id, !(row.treeSha === "" && row.repoConflict));
+      }
+      let replacementId: string | null = null;
+      if (input.state === "deprecated" && input.replacement) {
+        const replacement = await skillPermission(tx, a, input.replacement);
+        const [row] = await tx
+          .select()
+          .from(skill)
+          .where(eq(skill.id, replacement.id));
+        if (row.id === p.id || row.state === "archived")
+          throw new SkillError(
+            400,
+            "Choose another skill that is not archived.",
+          );
+        replacementId = row.id;
+      }
+      await tx
+        .update(skill)
+        .set({
+          state: input.state,
+          reason: input.state === "deprecated" ? input.reason : null,
+          replacementId,
+          stateChangedBy: a.userId,
+          stateChangedAt: new Date(),
+        })
+        .where(eq(skill.id, p.id));
+      if ((input.state === "archived") !== (p.state === "archived")) {
+        if (env.GITHUB_APP_ID) {
+          const repos = await tx
+            .select({ id: stackRepo.id })
+            .from(stackRepo)
+            .innerJoin(stackSkill, eq(stackSkill.stackId, stackRepo.stackId))
+            .where(
+              and(
+                eq(stackSkill.skillId, p.id),
+                sql`${stackRepo.marketplaceId} is null`,
+              ),
+            );
+          targets.push(...repos.map((r) => r.id));
+        }
+        await tx
+          .update(githubRepo)
+          .set({ dirty: true })
+          .where(
+            sql`${githubRepo.id} = (select ${skill.repoId} from ${skill} where ${skill.id}=${p.id})`,
+          );
+      }
+      await tx
+        .update(marketplace)
+        .set({ dirty: true })
+        .where(eq(marketplace.workspaceId, a.workspaceId));
+      return readSkill(tx, a, name, false, 30);
+    });
+    if (targets.length)
+      waitUntil(
+        Promise.all(
+          targets.map((id) => deliveries.deliver(db, client, id)),
+        ).then(() => {}),
+      );
+    return c.json(saved);
+  });
   app.delete("/api/skills/:name", async (c) => {
     const a = c.get("access");
     await db.transaction(async (tx) => {

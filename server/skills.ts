@@ -145,12 +145,21 @@ export async function skillPermission(
 ) {
   const p = await access(db, a, resource);
   const [row] = await db
-    .select({ id: resource.id, level: p.fields.access, canDelete: p.canDelete })
+    .select({
+      id: resource.id,
+      name: resource.name,
+      state: resource === skill ? skill.state : sql<null>`null`,
+      level: p.fields.access,
+      canDelete: p.canDelete,
+    })
     .from(resource)
     .where(
       and(
         p.scope,
         eq(resource.name, name),
+        agent && resource === skill
+          ? sql`${skill.state} <> 'archived'`
+          : undefined,
         agent ? p.reachesAgents : undefined,
       ),
     );
@@ -176,7 +185,18 @@ export async function requireLocal(db: Db, skillId: string, strict = false) {
         (strict ? "" : " An admin can enable two-way sync for this repo."),
     );
 }
-export function requireEdit(level: "edit" | "use") {
+export function archivedMessage(name: string) {
+  return name + " is archived. Restore it first.";
+}
+export function requireWritable(row: { name: string; state?: string | null }) {
+  if (row.state === "archived")
+    throw new SkillError(409, archivedMessage(row.name));
+}
+export function requireEdit(
+  level: "edit" | "use",
+  row?: { name: string; state?: string | null },
+) {
+  if (row) requireWritable(row);
   if (level !== "edit")
     throw new SkillError(403, "You can use this skill but not edit it.");
 }
@@ -301,6 +321,7 @@ export function skillMetadata(files: File[]) {
 function sourceFields<
   T extends {
     writeBack: boolean | null;
+    canArchive: boolean;
     needsReview: boolean;
     prUrl: string | null;
     repoName: string | null;
@@ -308,14 +329,23 @@ function sourceFields<
     folder: string | null;
   },
 >(row: T) {
-  const { repoName, writeBack, needsReview, prUrl, branch, folder, ...fields } =
-    row;
+  const {
+    repoName,
+    writeBack,
+    canArchive,
+    needsReview,
+    prUrl,
+    branch,
+    folder,
+    ...fields
+  } = row;
   return repoName && branch && folder !== null
     ? {
         ...fields,
         source: {
           fullName: repoName,
           writeBack: !!writeBack,
+          ...(canArchive ? { canArchive: true } : {}),
           needsReview,
           prUrl,
           branch,
@@ -330,10 +360,20 @@ function sourceFields<
     : fields;
 }
 const columns = {
+  state: skill.state,
+  reason: skill.reason,
+
+  stateChangedBy: sql<
+    string | null
+  >`(select u.name from "user" u where u.id=${skill.stateChangedBy})`,
+  stateChangedAt: sql<string | null>`${skill.stateChangedAt}`.mapWith((value) =>
+    new Date(value).toISOString(),
+  ),
   originUrl: skill.originUrl,
   originSha: skill.originSha,
   repoName: githubRepo.fullName,
   writeBack: githubRepo.writeBack,
+  canArchive: sql<boolean>`(${skill.treeSha}='' and ${skill.repoConflict} and ${githubRepo.writeBack})`,
   needsReview: skill.repoConflict,
   prUrl: githubRepo.prUrl,
   branch: githubRepo.defaultBranch,
@@ -352,6 +392,9 @@ function latest(db: Db, p: Policy, start?: string, list = false) {
   return db
     .selectDistinctOn([skill.name], {
       ...columns,
+      replacement: sql<
+        string | null
+      >`(select r.name from skill r where r.id=${skill.replacementId} and r.state <> 'archived' and r.id in (select ${skill.id} from ${skill} where ${p.scope}))`,
       ...(list
         ? {
             stacks: p.stackNames,
@@ -458,6 +501,8 @@ export async function readSkill(
       const policy = await access(tx, a);
       const start = days ? windowStart(days) : undefined;
       const result = await detail(tx, policy, name, start);
+      if (agent && result.state === "archived")
+        throw new SkillError(409, name + " is archived.");
       if (agent && !result.reachesAgents)
         throw new SkillError(
           result.offStack ? 403 : 404,
@@ -503,9 +548,20 @@ export async function listSkills(
   mine: boolean,
   shared = false,
   agent = false,
+  archivedOnly = false,
 ) {
   return db.transaction(
-    (tx) => skillSummaries(tx, a, mine, shared, undefined, agent),
+    (tx) =>
+      skillSummaries(
+        tx,
+        a,
+        mine,
+        shared,
+        undefined,
+        agent,
+        undefined,
+        archivedOnly && !agent ? "only" : "hide",
+      ),
     {
       isolationLevel: "repeatable read",
       accessMode: "read only",
@@ -520,12 +576,18 @@ export async function skillSummaries(
   names?: string[],
   agent = false,
   start = windowStart(30),
+  archived: "show" | "only" | "hide" = "hide",
 ) {
   const p = await access(db, a);
   const rows = await latest(db, p, start, !agent)
     .where(
       and(
         p.scope,
+        archived === "only"
+          ? eq(skill.state, "archived")
+          : archived === "show"
+            ? undefined
+            : sql`${skill.state} <> 'archived'`,
         agent ? p.reachesAgents : undefined,
         names ? inArray(skill.name, names) : undefined,
         shared ? p.sharedWithMe : undefined,
@@ -681,13 +743,14 @@ export async function saveSkill(
       }
     }
     if (!skillId) {
-      if (change.kind === "files" && change.createOnly)
-        throw new SkillError(409, "A skill with this name already exists.");
       const [existing] = await tx
         .select()
         .from(skill)
         .where(and(policy.scope, eq(skill.name, name)))
         .for("update");
+      if (existing) requireWritable(existing);
+      if (change.kind === "files" && change.createOnly)
+        throw new SkillError(409, "A skill with this name already exists.");
       if (!existing && change.kind === "files" && change.base !== undefined)
         throw new SkillError(409, "The team's copy changed.");
       if (!existing) throw new SkillError(404, "Skill not found.");
@@ -988,6 +1051,8 @@ export async function publicSkill(db: Db, token: string) {
     async (tx) => {
       const [row] = await tx
         .select({
+          reason: skill.reason,
+          state: skill.state,
           name: skill.name,
           description: skill.description,
           version: version.number,
@@ -998,12 +1063,22 @@ export async function publicSkill(db: Db, token: string) {
         .from(skill)
         .innerJoin(version, eq(version.skillId, skill.id))
         .innerJoin(workspace, eq(workspace.id, skill.workspaceId))
-        .where(and(eq(skill.link, token), eq(workspace.publicLinks, true)))
+        .where(
+          and(
+            sql`${skill.state} <> 'archived'`,
+            eq(skill.link, token),
+            eq(workspace.publicLinks, true),
+          ),
+        )
         .orderBy(desc(version.number))
         .limit(1);
       if (!row) throw new SkillError(404, "Skill not found.");
-      const { id, ...fields } = row;
-      return { ...fields, ...(await linkedFiles(tx, id)) };
+      const { id, state, reason, ...fields } = row;
+      return {
+        ...fields,
+        ...(state === "deprecated" && { state, reason }),
+        ...(await linkedFiles(tx, id)),
+      };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -1025,7 +1100,12 @@ export async function linkedStack(tx: Db, token: string) {
   const members = await tx
     .selectDistinctOn([stackSkill.position], {
       position: stackSkill.position,
+      reason: skill.reason,
+      replacement: sql<
+        string | null
+      >`(select r.name from skill r join stack_skill m on m.skill_id=r.id where r.id=${skill.replacementId} and r.state <> 'archived' and m.stack_id=${row.id})`,
       folder: stackSkill.folder,
+      state: skill.state,
       id: version.id,
       name: skill.name,
       description: skill.description,
@@ -1036,7 +1116,9 @@ export async function linkedStack(tx: Db, token: string) {
     .from(stackSkill)
     .innerJoin(skill, eq(skill.id, stackSkill.skillId))
     .innerJoin(version, eq(version.skillId, skill.id))
-    .where(eq(stackSkill.stackId, row.id))
+    .where(
+      and(sql`${skill.state} <> 'archived'`, eq(stackSkill.stackId, row.id)),
+    )
     .orderBy(stackSkill.position, desc(version.number));
   return { ...row, members };
 }
@@ -1060,7 +1142,7 @@ export async function setPublicLink(
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
     const p = await skillPermission(tx, a, name, resource);
-    requireEdit(p.level);
+    requireEdit(p.level, p);
     const [ws] = await tx
       .select()
       .from(workspace)
@@ -1115,7 +1197,7 @@ export async function shareResource(
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
     const permission = await skillPermission(tx, a, name, resource);
-    requireEdit(permission.level);
+    requireEdit(permission.level, permission);
     await checkGrantLevels(tx, resource, permission.id, level === "edit");
     let subjectId = a.workspaceId;
     let kind: "workspace" | "team" | "user" = "workspace";
@@ -1237,7 +1319,11 @@ export async function usageReport(db: Db, a: Access, days: number) {
   const topSkills = rows
     .filter((row) => row.uses)
     .sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0));
-  const scope = and(p.scope, sql`${skillUse.createdAt} >= ${start}`)!;
+  const scope = and(
+    p.scope,
+    sql`${skill.state} <> 'archived'`,
+    sql`${skillUse.createdAt} >= ${start}`,
+  )!;
   const groups = await breakdown(db, a, p.admin, scope);
   const day = sql<string>`to_char(${skillUse.createdAt} at time zone 'UTC','YYYY-MM-DD')`;
   const buckets = await db

@@ -1214,6 +1214,25 @@ test("places the editable import's update action with its origin", async () => {
   expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
 });
 
+test("hides the archived import's update action", async () => {
+  open("/skills/review", {
+    "skills/review": {
+      ...detail,
+      state: "archived",
+      access: "edit",
+      origin: {
+        repo: "vale/library",
+        url: "https://github.com/vale/library/tree/main/skills/review",
+        sha: "abcdef012345",
+      },
+    },
+  });
+  expect(await screen.findByText("skills/review at abcdef0")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Update from GitHub" }),
+  ).toBeNull();
+});
+
 test("share dialog omits public links when the workspace disables them", async () => {
   const { user } = open("/skills/review", {
     "skills/review/access": { ...permission, publicLinks: false },
@@ -1765,4 +1784,73 @@ test("reviews repo edits, promotes or resets a skill, and stops updates", async 
     "/api/" + path,
     expect.objectContaining({ method: "DELETE" }),
   );
+});
+
+test("chooses the bump for one save only", async () => {
+  const { user, fetch } = open("/skills/review");
+  await user.click(await button("Edit"));
+  await user.click(await button("Version bump"));
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "Minor v0.2.0" }),
+  );
+  await user.click(await button("Save"));
+  await waitFor(() =>
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/skills/review",
+      expect.objectContaining({
+        method: "PUT",
+        body: expect.stringContaining('"bump":"minor"'),
+      }),
+    ),
+  );
+  await user.click(await button("Edit"));
+  expect((await button("Version bump")).textContent).toBe("Patch v0.1.1");
+});
+
+test("deprecates, undoes, archives and restores a skill", async () => {
+  const { user, routes } = open("/skills/review", {
+    skills: [detail, { ...detail, name: "outline" }],
+  });
+  await user.click(await button("More"));
+  await user.click(await screen.findByRole("menuitem", { name: "Deprecate…" }));
+  await user.type(screen.getByLabelText("Reason"), "Use the new guide.");
+  await user.click(await button("Use instead"));
+  await user.click(
+    await screen.findByRole("menuitemcheckbox", { name: "outline" }),
+  );
+  const route = "PUT skills/review/state";
+  routes[route] = {
+    ...detail,
+    state: "deprecated",
+    replacement: "outline",
+    reason: "Use the new guide.",
+  };
+  await user.click(await button("Deprecate"));
+  expect(await screen.findByRole("link", { name: "outline" })).toBeTruthy();
+  routes[route] = detail;
+  await user.click(await button("Undo"));
+  await user.click(await button("More"));
+  routes[route] = { ...detail, state: "archived" };
+  await user.click(await screen.findByRole("menuitem", { name: "Archive" }));
+  expect(
+    await screen.findByText(
+      "Archived. Hidden from lists and search, and not sent to agents, laptops or repos.",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+  routes[route] = detail;
+  await user.click(await button("Restore"));
+  expect(await button("Share")).toBeTruthy();
+});
+test("reveals archived rows below the active list", async () => {
+  const { user } = open("/", {
+    skills: [detail],
+    "skills?archived=only": [
+      { ...detail, name: "old-guide", state: "archived" },
+    ],
+  });
+  expect(await screen.findByText("1 archived skill")).toBeTruthy();
+  expect(screen.queryByText("old-guide")).toBeNull();
+  await user.click(await button("Show"));
+  expect(await screen.findByText("old-guide")).toBeTruthy();
 });

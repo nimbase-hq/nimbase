@@ -11,6 +11,7 @@ import {
   stackCreatorCanEdit,
   lockWorkspace,
   requireEdit,
+  requireWritable,
   requireLocal,
   SkillError,
   type Access,
@@ -187,7 +188,13 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         .select({ total: count() })
         .from(stackSkill)
         .innerJoin(skill, eq(skill.id, stackSkill.skillId))
-        .where(and(eq(stackSkill.stackId, stack.id), visible.scope));
+        .where(
+          and(
+            eq(stackSkill.stackId, stack.id),
+            sql`${skill.state} <> 'archived'`,
+            visible.scope,
+          ),
+        );
       return tx
         .select({
           name: stack.name,
@@ -274,24 +281,34 @@ export async function replaceStack(
       throw new SkillError(400, "Choose each skill once.");
     const ids = [];
     for (const name of skills) ids.push(await editableSkillId(tx, a, name));
-    await writeStackMembers(tx, id, ids);
+    const previous = await stackMembers(tx, id);
+    for (const [position, member] of previous.entries())
+      if (member.state === "archived" && !ids.includes(member.skillId))
+        ids.splice(position, 0, member.skillId);
+    await writeStackMembers(tx, id, ids, previous);
   }
 }
 export async function editableStack(db: Db, a: Access, name: string) {
   const p = await skillPermission(db, a, name, stack);
   await localStack(db, p.id);
-  requireEdit(p.level);
+  requireEdit(p.level, p);
   return p;
 }
 export async function stackMembers(db: Db, id: string, publish = false) {
   return db
-    .select({ name: skill.name, skillId: skill.id, folder: stackSkill.folder })
+    .select({
+      name: skill.name,
+      skillId: skill.id,
+      folder: stackSkill.folder,
+      state: skill.state,
+    })
     .from(stackSkill)
     .innerJoin(skill, eq(skill.id, stackSkill.skillId))
     .innerJoin(stack, eq(stack.id, stackSkill.stackId))
     .where(
       and(
         eq(stackSkill.stackId, id),
+        publish ? sql`${skill.state} <> 'archived'` : undefined,
         publish ? stackCreatorCanEdit : undefined,
       ),
     )
@@ -299,7 +316,11 @@ export async function stackMembers(db: Db, id: string, publish = false) {
 }
 export async function appendSkill(db: Db, a: Access, id: string, name: string) {
   const members = await stackMembers(db, id);
-  if (members.some((m) => m.name === name)) return false;
+  const existing = members.find((m) => m.name === name);
+  if (existing) {
+    requireWritable(existing);
+    return false;
+  }
   const skillId = await editableSkillId(db, a, name).catch((e) => {
     if (e instanceof SkillError && e.status === 404)
       throw new SkillError(
@@ -333,11 +354,16 @@ export async function saveIntoStack<T>(
 
 async function editableSkillId(db: Db, a: Access, name: string) {
   const p = await skillPermission(db, a, name);
-  requireEdit(p.level);
+  requireEdit(p.level, p);
   return p.id;
 }
-export async function writeStackMembers(db: Db, id: string, ids: string[]) {
-  const previous = await stackMembers(db, id);
+export async function writeStackMembers(
+  db: Db,
+  id: string,
+  ids: string[],
+  members?: Awaited<ReturnType<typeof stackMembers>>,
+) {
+  const previous = members ?? (await stackMembers(db, id));
   await db.delete(stackSkill).where(eq(stackSkill.stackId, id));
   if (ids.length)
     await db.insert(stackSkill).values(

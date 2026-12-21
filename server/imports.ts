@@ -14,6 +14,7 @@ import {
   lockWorkspace,
   readSkill,
   requireEdit,
+  archivedMessage,
   sameFiles,
   saveSkill,
   skillPermission,
@@ -87,6 +88,7 @@ export async function importArchive(
         id: skill.id,
         name: skill.name,
         originUrl: skill.originUrl,
+        archived: sql<boolean>`(${policy.scope} and ${skill.state}='archived')`,
         level: policy.fields.access,
       })
       .from(skill)
@@ -112,10 +114,17 @@ export async function importArchive(
       const { name, folder, description } = item;
       const reason =
         item.reason ??
-        (taken.has(name) ? "A skill with this name already exists" : undefined);
+        (existing.some((s) => s.name === name && s.archived)
+          ? archivedMessage(name)
+          : taken.has(name)
+            ? "A skill with this name already exists"
+            : undefined);
       const match = editable.get(name);
       const reusable =
-        !!archive.sha && !item.reason && match?.originUrl === item.url;
+        !!archive.sha &&
+        !match?.archived &&
+        !item.reason &&
+        match?.originUrl === item.url;
       skills.push({
         name,
         folder,
@@ -239,9 +248,9 @@ export async function updateSkillFromSource(
   connector = false,
 ) {
   const live = await readSkill(db, a, name);
-  if (connector && "source" in live && live.source)
+  if (connector && "source" in live && live.source && live.state !== "archived")
     throw new SkillError(403, connectedMessage);
-  requireEdit(live.access);
+  requireEdit(live.access, live);
   if (!live.origin)
     throw new SkillError(400, "This skill has no import source.");
   const archive = await publicArchive(live.origin.url, fetcher);
@@ -349,6 +358,7 @@ export async function updateStackFromSource(
         description: skill.description,
         url: skill.originUrl,
         baseline: skill.originVersion,
+        state: skill.state,
         visible: sql<boolean>`${policy.scope}`,
         position: stackSkill.position,
         folder: stackSkill.folder,
@@ -366,6 +376,7 @@ export async function updateStackFromSource(
         name: skill.name,
         url: skill.originUrl,
         baseline: skill.originVersion,
+        archived: sql<boolean>`(${policy.scope} and ${skill.state}='archived')`,
         level: policy.fields.access,
       })
       .from(skill)
@@ -436,6 +447,12 @@ export async function updateStackFromSource(
       let base: number | undefined;
       if (member) {
         if (!member.visible) continue;
+        if (member.state === "archived") {
+          row.reason = archivedMessage(member.name);
+          changed.push(row);
+          select("update", row);
+          continue;
+        }
         if (!preview && archive.plugin && member.folder === null)
           await tx
             .update(stackSkill)
@@ -466,10 +483,15 @@ export async function updateStackFromSource(
       } else {
         const reuse = existing.find(
           (s) =>
-            s.name === item.name && s.url === item.url && s.level === "edit",
+            !s.archived &&
+            s.name === item.name &&
+            s.url === item.url &&
+            s.level === "edit",
         );
         if (!reuse && !row.reason && taken.has(item.name)) {
-          row.reason = "A skill with this name already exists";
+          row.reason = existing.some((s) => s.name === item.name && s.archived)
+            ? archivedMessage(item.name)
+            : "A skill with this name already exists";
           row.reasonCode = "nameTaken";
         }
         if (!row.reason) taken.add(item.name);
@@ -539,7 +561,14 @@ export async function updateStackFromSource(
         urls.has(member.url)
       )
         continue;
-      const row = { name: member.name, description: member.description };
+      const row = {
+        name: member.name,
+        description: member.description,
+        reason:
+          member.state === "archived"
+            ? archivedMessage(member.name)
+            : undefined,
+      };
       removed.push(row);
       if (select("remove", row))
         await tx

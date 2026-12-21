@@ -2,7 +2,7 @@ import { PluginFiles, pluginSummary } from "../components/plugin-files";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router";
 import { z } from "zod";
-import { session } from "../../shared/skills";
+import { retirementNote, session } from "../../shared/skills";
 import { request, useResource, ago } from "../lib/api";
 import { useAction } from "../lib/action";
 import { Button } from "../components/ui/button";
@@ -16,6 +16,9 @@ const memberSchema = publicSkill.pick({
   description: true,
   version: true,
   semver: true,
+  state: true,
+  reason: true,
+  replacement: true,
 });
 const schema = z.object({
   name: z.string(),
@@ -142,7 +145,7 @@ function Page({ token, member }: { token: string; member?: string }) {
                               </Link>
                             </td>
                             <td>{s.description}</td>
-                            <td>v{s.semver}</td>
+                            <td>{retirementNote(s, true) || "v" + s.semver}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -174,7 +177,7 @@ function Member({ path, position }: { path: string; position: string }) {
           <p>{data.description}</p>
           <div className="flex items-center justify-between">
             <span>
-              v{data.semver} · {position}
+              {retirementNote(data, true) || "v" + data.semver} · {position}
             </span>
             <Download path={path} />
           </div>
@@ -232,7 +235,7 @@ function Add({
             {data.skills.map((s) => (
               <SkillChecklistRow
                 key={s.name}
-                skill={s}
+                skill={{ name: s.name, description: s.description }}
                 available={!info?.taken.includes(s.name)}
                 busy={action.busy}
                 checked={names.includes(s.name)}

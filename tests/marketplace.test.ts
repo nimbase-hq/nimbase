@@ -478,6 +478,25 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
     expect(
       (await read("imports/github/preview", { url })).skills,
     ).toMatchObject([{ name: "guide" }]);
+    await save("Pending");
+    const original = proposal[path];
+    await request("skills/guide/state", "PUT", { state: "archived" });
+    expect(proposal[path]).toBeUndefined();
+    await request("skills/guide/state", "PUT", { state: "active" });
+    expect(proposal[path]).toBe(original);
+    merge();
+    const afterRestore = opened;
+    for (let i = 0; i < 2; i++) {
+      await call("update_stack_repos", { marketplace: true });
+      expect((await request("marketplace")).status).toBe("up to date");
+      expect(opened).toBe(afterRestore);
+    }
+    await request("skills/guide/state", "PUT", { state: "archived" });
+    expect(proposal[path]).toBeUndefined();
+    merge();
+    await request("skills/guide/state", "PUT", { state: "active" });
+    expect(proposal[path]).toBe(original);
+    merge();
     main[path] = main[path].replace("First", "Repo edit");
     main["plugins/imported/extras/notes/link"] = "elsewhere";
     const payload = JSON.stringify({

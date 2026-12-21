@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { check } from "drizzle-orm/pg-core";
 import {
+  type AnyPgColumn,
   pgTable,
   pgEnum,
   index,
@@ -184,6 +185,18 @@ export const skill = pgTable(
     repoId: text("repo_id").references(() => githubRepo.id, {
       onDelete: "set null",
     }),
+    state: text({ enum: ["active", "deprecated", "archived"] })
+      .notNull()
+      .default("active"),
+    reason: text(),
+    replacementId: text("replacement_id").references(
+      (): AnyPgColumn => skill.id,
+      { onDelete: "set null" },
+    ),
+    stateChangedBy: text("state_changed_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    stateChangedAt: time("state_changed_at"),
     originUrl: text("origin_url"),
     originSha: text("origin_sha"),
     originVersion: integer("origin_version"),

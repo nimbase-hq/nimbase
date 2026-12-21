@@ -5,7 +5,7 @@ Nimbase holds this team's agent skills. A skill is a set of instructions, someti
 
 ## Before a task
 
-Call find_skills once and read the names and descriptions. If one fits the task, call use_skill with its name and follow it. If none fits, carry on as usual.
+Call find_skills once and read the names and descriptions. If one fits the task, call use_skill with its name and follow it. Deprecated skills still work. Read the note and use the replacement when one is listed. Archived skills are hidden. If none fits, carry on as usual.
 
 use_skill returns the skill's current name, version, instructions and the paths of its other files. If use_skill lists needs, check you have each one before starting. Tell the person what is missing. Briefly say which skill and version you are applying. Read another file only when the instructions point you to it. Load the skill again for a new task rather than assuming an earlier copy is current. A successful load confirms access to the instructions, not that the task is complete.
 

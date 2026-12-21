@@ -1,7 +1,7 @@
 import { PluginFiles, pluginSummary } from "../components/plugin-files";
 import { RepoTabs, AddRepos } from "./stack-repos";
 import { Needs } from "../components/needs";
-import { stackNeed, stackRepos } from "../../shared/skills";
+import { retirementNote, stackNeed, stackRepos } from "../../shared/skills";
 import { UsageCells, UsesHeader, sortedUses } from "./usage";
 import { GitHubMark } from "../components/ui/github-mark";
 import { Account } from "../session";
@@ -503,7 +503,10 @@ function AddSkills({
                       return (
                         <SkillChecklistRow
                           key={skill.name}
-                          skill={skill}
+                          skill={{
+                            name: skill.name,
+                            description: skill.description,
+                          }}
                           available={!inStack}
                           busy={action.busy}
                           checked={selected.includes(skill.name)}
@@ -821,7 +824,9 @@ function Detail({ name }: { name: string }) {
                       </Link>
                     </TableCell>
                     <TableCell className="truncate">{s.description}</TableCell>
-                    <TableCell>v{s.semver}</TableCell>
+                    <TableCell>
+                      {retirementNote(s, true) || "v" + s.semver}
+                    </TableCell>
                     <UsageCells row={s} />
                     {editable && !data.connection && (
                       <TableCell onClick={(e) => e.stopPropagation()}>

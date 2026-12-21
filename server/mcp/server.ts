@@ -1,3 +1,4 @@
+import { skillDescription } from "../operations/display.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
@@ -35,11 +36,7 @@ export async function handleMcp(
       listing += "\n\n" + line;
     if (skills.length) listing += "\n\nSkills in this workspace:";
     for (const [index, skill] of skills.entries()) {
-      const line =
-        "\n- " +
-        skill.name +
-        ": " +
-        [...skill.description.replace(/\s+/gu, " ")].slice(0, 120).join("");
+      const line = "\n- " + skill.name + ": " + skillDescription(skill);
       if (listing.length + line.length > 1200) {
         listing +=
           "\nAnd " +

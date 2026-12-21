@@ -4,7 +4,12 @@ import { eq } from "drizzle-orm";
 import { operation } from "./define.js";
 import { stack, skill, githubRepo } from "../db/schema.js";
 import { skillName, description, named } from "../../shared/skills.js";
-import { lockWorkspace, skillPermission, SkillError } from "../skills.js";
+import {
+  requireWritable,
+  lockWorkspace,
+  skillPermission,
+  SkillError,
+} from "../skills.js";
 import {
   createStack,
   setStackOn,
@@ -135,9 +140,14 @@ export const stackOperations = [
         const added = [];
         for (const n of add_skills)
           if (await appendSkill(tx, a, id, n)) added.push(n);
-        const members = new Map(
-          (await stackMembers(tx, id)).map((m) => [m.name, m.skillId]),
-        );
+        const previous = await stackMembers(tx, id);
+        for (const member of previous)
+          if (
+            remove_skills.includes(member.name) ||
+            order.includes(member.name)
+          )
+            requireWritable(member);
+        const members = new Map(previous.map((m) => [m.name, m.skillId]));
         const missing = (n: string) =>
           new SkillError(
             400,
@@ -151,6 +161,7 @@ export const stackOperations = [
             tx,
             id,
             sorted.map((n) => members.get(n)!),
+            previous,
           );
         return (
           "Saved " +

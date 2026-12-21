@@ -22,6 +22,7 @@ import {
   githubInstallation,
   stackRepo,
   stackRepoSkill,
+  skill,
   stack,
   skillVersion,
 } from "./db/schema.js";
@@ -405,6 +406,38 @@ export async function planStack(
     scan.tree.tree.some(
       (e) => e.mode === "120000" && /^\.claude\/skills\/[^/]+$/.test(e.path),
     );
+  for (const m of allMembers.filter((m) => m.state === "archived")) {
+    const tracked = previous.find((r) => r.skillId === m.skillId);
+    if (!tracked) continue;
+    const prefix = skillPrefix(repo, m);
+    const link = ".claude/skills/" + m.name;
+    const entries = scan.tree.tree.filter(
+      (e) =>
+        e.type === "blob" &&
+        (e.path.startsWith(prefix) ||
+          (linked && e.mode === "120000" && e.path === link)),
+    );
+    if (
+      repo.marketplaceId
+        ? entries.some((e) => e.path === prefix + "SKILL.md")
+        : entries.length
+    )
+      rows.push({
+        ...tracked,
+        pending: null,
+        edited: false,
+        resetting: false,
+        conflict: false,
+      });
+    if (repo.marketplaceId) continue;
+    for (const entry of entries)
+      changes.push({
+        path: entry.path,
+        mode: entry.mode ?? "100644",
+        type: "blob",
+        sha: null,
+      });
+  }
   const keep = new Set<string>();
   for (const {
     member: m,
@@ -603,8 +636,13 @@ async function describe(
   live?: { client: Client; scan: Scan; allFiles: boolean },
 ) {
   const rows = await db
-    .select({ row: stackRepoSkill, semver: skillVersion.version })
+    .select({
+      row: stackRepoSkill,
+      state: skill.state,
+      semver: skillVersion.version,
+    })
     .from(stackRepoSkill)
+    .innerJoin(skill, eq(skill.id, stackRepoSkill.skillId))
     .leftJoin(
       skillVersion,
       and(
@@ -674,7 +712,8 @@ async function describe(
       : rows.some(({ row }) => row.conflict)
         ? "conflict"
         : "open"
-    : skills.some((s) => s.base === null || s.base < s.latest)
+    : rows.some(({ state }) => state === "archived") ||
+        skills.some((s) => s.base === null || s.base < s.latest)
       ? "behind"
       : "current";
   return {

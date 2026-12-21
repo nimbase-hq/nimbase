@@ -248,6 +248,17 @@ test("preview imports and follow their sources", async () => {
     "Already up to date. · edited by your team",
   );
   revision = 2;
+  await owner.request("skills/notes/state", "PUT", { state: "archived" });
+  expect(await importLink(single)).toContain(
+    "notes is archived. Restore it first.",
+  );
+  expect(await update({ update: ["notes"], add: ["new"] })).toContain(
+    "notes is archived. Restore it first.",
+  );
+  expect(await call("get_stack", { name: "kit" })).toContain("new ·");
+  await owner.request("skills/notes/state", "PUT", { state: "active" });
+  await call("save_stack", { name: "kit", remove_skills: ["new"] });
+  await owner.request("skills/new", "DELETE");
   const preview = await update({ dry_run: true });
   for (const line of [
     "Added · new",

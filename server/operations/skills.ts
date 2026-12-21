@@ -1,3 +1,4 @@
+import { retirementNote } from "../../shared/skills.js";
 import { importNudge, syncNudge } from "./import-nudge.js";
 import { searchSkills } from "./search.js";
 import { editableStack, saveIntoStack } from "../stacks.js";
@@ -129,18 +130,23 @@ export const skillOperations = [
 
     run: async ({ access: a, db, agent, origin, secret }, { name, file }) => {
       const skill = await readSkill(db, a, name, "connector");
+      const note = retirementNote(skill, true);
+      const prefix = note ? note + "\n" : "";
       const binary = skill.attachments.find((f) => f.path === file);
       if (binary)
-        return binaryNote(
-          binary,
-          origin,
-          downloadToken(secret, {
-            ...a,
-            name,
-            skillId: skill.skillId,
-            hash: binary.hash,
-            version: skill.version,
-          }),
+        return (
+          prefix +
+          binaryNote(
+            binary,
+            origin,
+            downloadToken(secret, {
+              ...a,
+              name,
+              skillId: skill.skillId,
+              hash: binary.hash,
+              version: skill.version,
+            }),
+          )
         );
       const found =
         file === undefined
@@ -206,13 +212,16 @@ export const skillOperations = [
           .map((f) => f.path)
           .filter((p) => p !== "SKILL.md" && p !== needsPath)
           .concat(skill.attachments.map(binaryLabel));
-        return others.length
-          ? instructions.trimEnd() +
+        return (
+          prefix +
+          (others.length
+            ? instructions.trimEnd() +
               "\n\nOther files, read with use_skill and file:\n" +
               others.map((p) => "- " + p).join("\n")
-          : instructions;
+            : instructions)
+        );
       }
-      return found.content;
+      return prefix + found.content;
     },
   }),
   operation({
@@ -230,6 +239,7 @@ export const skillOperations = [
       db.transaction(
         async (tx) => {
           const current = await readSkill(tx, a, name);
+          const note = retirementNote(current, true);
           const selected = version
             ? await historyVersion(tx, current.skillId, version)
             : current;
@@ -237,27 +247,38 @@ export const skillOperations = [
           if (file !== undefined) {
             const binary = attachments.find((f) => f.path === file);
             if (binary)
-              return binaryNote(
-                binary,
-                origin,
-                downloadToken(secret, {
-                  ...a,
-                  name,
-                  skillId: current.skillId,
-                  hash: binary.hash,
-                  version:
-                    "number" in selected ? selected.number : current.version,
-                }),
+              return (
+                (note ? note + "\n" : "") +
+                binaryNote(
+                  binary,
+                  origin,
+                  downloadToken(secret, {
+                    ...a,
+                    name,
+                    skillId: current.skillId,
+                    hash: binary.hash,
+                    version:
+                      "number" in selected ? selected.number : current.version,
+                  }),
+                )
               );
             const entry = files.find((f) => f.path === file);
             if (!entry) throw new SkillError(404, "File not found.");
-            return entry.content;
+            return (note ? note + "\n" : "") + entry.content;
           }
-          const [summaryRow] = await skillSummaries(tx, a, false, false, [
-            name,
-          ]);
+          const [summaryRow] = await skillSummaries(
+            tx,
+            a,
+            false,
+            false,
+            [name],
+            false,
+            undefined,
+            "show",
+          );
           const stacks = summaryRow.stacks;
           const lines = [
+            ...(note ? [note] : []),
             name +
               " · v" +
               (version

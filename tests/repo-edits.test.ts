@@ -50,7 +50,15 @@ test("migrations 0024 through 0026 preserve a legacy connection and its files", 
       "insert into skill(id,workspace_id,name,description) values ('s','w','outline','Outline')",
     );
     for (const statement of migrations[index].sql) await pg.exec(statement);
-    expect(await local.client.select().from(skill)).toMatchObject([
+    expect(
+      await local.client
+        .select({
+          repoBase: skill.repoBase,
+          repoPending: skill.repoPending,
+          repoConflict: skill.repoConflict,
+        })
+        .from(skill),
+    ).toMatchObject([
       { repoBase: null, repoPending: null, repoConflict: false },
     ]);
     expect(await local.client.select().from(githubRepo)).toMatchObject([
@@ -835,6 +843,19 @@ test.each(scenarios)(
             ).toHaveLength(1);
             expect(requests.length).toBeLessThanOrEqual(limit);
             limit = Infinity;
+            expect(
+              (
+                await request("skills/outline/state", "PUT", {
+                  state: "archived",
+                })
+              ).status,
+            ).toBe(200);
+            await drain();
+            expect([...pulls.values()]).not.toContain("open");
+            await request("skills/outline/state", "PUT", { state: "active" });
+            await drain();
+            expect([...pulls.values()]).toContain("open");
+            await request("skills/outline/state", "PUT", { state: "archived" });
             expect((await request("skills/outline", "DELETE")).status).toBe(
               204,
             );
@@ -992,6 +1013,10 @@ test.each(scenarios)(
         ).status,
       ).toBe(409);
       expect((await tracked()).repoBase).toBe(1);
+      expect(
+        (await request("skills/outline/state", "PUT", { state: "archived" }))
+          .status,
+      ).toBe(409);
       expect((await request("skills/outline", "DELETE")).status).toBe(409);
       files.set("outline/SKILL.md", doc("Repo edit"));
       await push();
