@@ -472,7 +472,7 @@ test("shared list summarizes each audience", async () => {
     "Anyone with the link",
   ])
     expect(screen.getByRole("cell", { name: text })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "New skill" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "New" })).toBeTruthy();
 });
 test("empty shared list", async () => {
   open("/shared", { skills: [] });
@@ -643,9 +643,9 @@ test("creates a stack, adds skills, shares it and deletes it", async () => {
   expect(
     screen.getByRole("link", { name: "bundle", current: "page" }),
   ).toBeTruthy();
-  await user.click(await button("Add skills"));
+  await user.click(await button("Add"));
   await user.click(await screen.findByRole("checkbox", { name: /review/ }));
-  await user.click(await button("Add 1 skill"));
+  await user.click(await button("Add 1"));
   await screen.findByRole("row", { name: /review/ });
   expect(fetch).toHaveBeenCalledWith(
     "/api/stacks/bundle",
@@ -695,7 +695,7 @@ test("filters additions and preserves stack and checklist order", async () => {
     "stacks/bundle/access": permission,
     "PUT stacks/bundle": { ...bundle, skills },
   });
-  await user.click(await button("Add skills"));
+  await user.click(await button("Add"));
   const dialog = within(await screen.findByRole("dialog"));
   const existing = await dialog.findByRole<HTMLInputElement>("checkbox", {
     name: /gamma/,
@@ -703,8 +703,7 @@ test("filters additions and preserves stack and checklist order", async () => {
   expect(existing.disabled).toBe(true);
   expect(existing.checked).toBe(false);
   expect(
-    dialog.getByRole<HTMLButtonElement>("button", { name: "Add skills" })
-      .disabled,
+    dialog.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled,
   ).toBe(true);
   const search = dialog.getByRole("textbox");
   await user.type(search, "FIND");
@@ -712,7 +711,7 @@ test("filters additions and preserves stack and checklist order", async () => {
   await user.click(dialog.getByRole("checkbox", { name: /delta/ }));
   await user.clear(search);
   await user.click(dialog.getByRole("checkbox", { name: /beta/ }));
-  await user.click(dialog.getByRole("button", { name: "Add 2 skills" }));
+  await user.click(dialog.getByRole("button", { name: "Add 2" }));
   expect(fetch).toHaveBeenCalledWith(
     "/api/stacks/bundle",
     expect.objectContaining({
@@ -755,7 +754,7 @@ test("opens a use-only stack from the sidebar", async () => {
   });
   await user.click(await screen.findByRole("link", { name: "bundle" }));
   await screen.findByRole("row", { name: /review/ });
-  for (const name of ["Add skills", "Share", "More"])
+  for (const name of ["Add", "Share", "More"])
     expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
@@ -879,13 +878,13 @@ test("only deletes a team after confirmation", async () => {
 });
 
 test.each([
-  ["New skill", "Name", "Add a name."],
+  ["New", "Name", "Add a name."],
   [
-    "New skill",
+    "New",
     "Name",
     "Use lowercase letters, digits and single hyphens in the name.",
   ],
-  ["New skill", "Description", "Add a description."],
+  ["New", "Description", "Add a description."],
   ["Edit", "Description", "Add a description."],
 ])("focuses the invalid %s field %s for %s", async (dialog, field, message) => {
   const editing = dialog === "Edit";
@@ -896,6 +895,8 @@ test.each([
     ),
   });
   await user.click(await button(dialog));
+  if (!editing)
+    await user.click(screen.getByRole("menuitem", { name: "Skill" }));
   const input = screen.getByLabelText(field);
   expect(input.getAttribute("aria-required")).toBe("true");
   await user.click(await button(editing ? "Save" : "Create"));
@@ -1634,12 +1635,7 @@ test("shows the connected stack source, skipped folder and read-only membership"
   ).toBeTruthy();
   await button("Sync now");
   await button("Share");
-  for (const name of [
-    "Add skills",
-    "Actions for review",
-    "More",
-    "Check for updates",
-  ])
+  for (const name of ["Add", "Actions for review", "More", "Check for updates"])
     expect(screen.queryByRole("button", { name })).toBeNull();
 });
 const publishedStack = {
@@ -1899,12 +1895,14 @@ test("chooses the bump for one save only", async () => {
 
 test("deprecates, undoes, archives and restores a skill", async () => {
   const { user, routes } = open("/skills/review", {
-    skills: [detail, { ...detail, name: "outline" }],
+    skills: [detail, { ...detail, name: "outline" }, inspector, tracker],
   });
   await user.click(await button("More"));
   await user.click(await screen.findByRole("menuitem", { name: "Deprecate…" }));
   await user.type(screen.getByLabelText("Reason"), "Use the new guide.");
   await user.click(await button("Use instead"));
+  for (const name of ["inspector", "tracker"])
+    expect(screen.queryByRole("menuitemcheckbox", { name })).toBeNull();
   await user.click(
     await screen.findByRole("menuitemcheckbox", { name: "outline" }),
   );
@@ -1943,4 +1941,160 @@ test("reveals archived rows below the active list", async () => {
   expect(screen.queryByText("old-guide")).toBeNull();
   await user.click(await button("Show"));
   expect(await screen.findByText("old-guide")).toBeTruthy();
+});
+
+const inspector = {
+  ...detail,
+  name: "inspector",
+  kind: "agent",
+  access: "edit",
+  files: [
+    {
+      path: "AGENT.md",
+      content:
+        "---\nname: inspector\ndescription: Inspect\ntools: Read\nmodel: oak\n---\n\nReview",
+    },
+  ],
+};
+const tracker = {
+  ...detail,
+  name: "tracker",
+  kind: "mcp",
+  access: "edit",
+  files: [
+    {
+      path: "server.json",
+      content: JSON.stringify({
+        description: "Track",
+        command: "runner --watch",
+        secrets: [{ name: "ISSUES_TOKEN", hint: "Project settings" }],
+      }),
+    },
+  ],
+};
+test("filters mixed rows by kind and keeps the skills-only toolbar compact", async () => {
+  const { user } = open("/", { skills: [detail, inspector, tracker] });
+  await screen.findByText("3 items");
+  expect(
+    within(await screen.findByRole("row", { name: /inspector/ })).getAllByText(
+      "–",
+    ),
+  ).toHaveLength(2);
+  await user.click(await button("Kind"));
+  await user.click(
+    screen.getByRole("menuitemcheckbox", { name: /Subagents 1/ }),
+  );
+  await screen.findByText("1 of 3");
+  expect(screen.queryByRole("link", { name: /tracker/ })).toBeNull();
+  cleanup();
+  open("/", { skills: [detail] });
+  await screen.findByText("1 skill");
+  expect(screen.queryByRole("button", { name: "Kind" })).toBeNull();
+});
+test.each([
+  ["Subagent", "Tools", "Model"],
+  ["MCP server", "How it connects", "Secrets it needs"],
+])("opens the New %s editor", async (label, first, second) => {
+  const { user } = open("/", { skills: [detail] });
+  await user.click(await button("New"));
+  await user.click(screen.getByRole("menuitem", { name: label }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(
+    dialog.getByText("New " + (label === "Subagent" ? "subagent" : label)),
+  ).toBeTruthy();
+  expect(dialog.getByText(first, { exact: false })).toBeTruthy();
+  expect(dialog.getByText(second, { exact: false })).toBeTruthy();
+  if (label === "MCP server") {
+    await user.click(dialog.getByRole("button", { name: "Add a secret" }));
+    expect(dialog.getByText("Don't put tokens in the address.")).toBeTruthy();
+    await user.click(dialog.getByText("Command"));
+    expect(
+      dialog.getByText(
+        "Don't put tokens or passwords here. List their names below.",
+      ),
+    ).toBeTruthy();
+    await user.click(dialog.getByRole("button", { name: "Add a secret" }));
+    for (const i of [1, 2]) {
+      expect(
+        dialog.getByRole("textbox", { name: `Secret ${i} name` }),
+      ).toBeTruthy();
+      expect(
+        dialog.getByRole("textbox", { name: `Secret ${i} hint` }),
+      ).toBeTruthy();
+      expect(
+        dialog.getByRole("button", { name: `Remove secret ${i}` }),
+      ).toBeTruthy();
+    }
+  }
+});
+test.each([
+  [inspector, "Instructions"],
+  [tracker, "Setup"],
+] as const)("opens the appropriate item tab for $name", async (row, tab) => {
+  const { user } = open("/skills/" + row.name, {
+    ["skills/" + row.name]: row,
+    ["skills/" + row.name + "/access"]: permission,
+  });
+  await screen.findByRole("tab", { name: tab });
+  await screen.findByRole("heading", { name: "In stacks" });
+  if (row.kind === "mcp") {
+    await screen.findByText("Runs code");
+    await user.click(screen.getByRole("tab", { name: "Codex" }));
+    expect(
+      screen.getByText(
+        "codex mcp add tracker --env ISSUES_TOKEN=your-token -- runner --watch",
+      ),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: "VS Code" }));
+    expect(screen.getByText(".vscode/mcp.json")).toBeTruthy();
+  }
+  await user.click(await button("More"));
+  expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull();
+});
+test("groups mixed stack cards and offers all kinds in the add picker", async () => {
+  const { user } = open("/stacks/bundle", {
+    skills: [{ ...detail, access: "edit" }, inspector, tracker],
+    "stacks/bundle": { ...bundle, skills: [tracker, inspector, detail] },
+    "stacks/bundle/access": permission,
+  });
+  await screen.findByText(/1 skill · 1 subagent · 1 MCP server/);
+  for (const label of ["Skills", "Subagents", "MCP servers"])
+    expect(screen.getByRole("heading", { name: label })).toBeTruthy();
+  await user.click(await button("Add"));
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "Add to stack" }),
+  );
+  for (const label of ["Skills", "Subagents", "MCP servers"])
+    expect(dialog.getByRole("heading", { name: label })).toBeTruthy();
+  expect(dialog.getAllByText("In stack")).toHaveLength(3);
+});
+
+test("updates public copy approval when the selected server is removed", async () => {
+  const { user } = open("/k/sample", {
+    "public/stacks/sample": {
+      ...publishedStack,
+      skills: [detail, tracker],
+      pluginFiles: runningFiles,
+    },
+    "imports/stack/sample": {
+      taken: [],
+      open: false,
+      local: false,
+      admin: false,
+    },
+    "imports/stack/sample?member=review": {
+      selection: "member=review",
+      running: { fingerprint: null, description: "", summary: [] },
+    },
+  });
+  await user.click(await button("Add to Vale"));
+  expect(screen.getByText("An admin needs to import it.")).toBeTruthy();
+  await user.click(screen.getByRole("checkbox", { name: /tracker/ }));
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Add 1 skill" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  expect(screen.queryByText("An admin needs to import it.")).toBeNull();
 });

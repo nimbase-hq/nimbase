@@ -56,20 +56,22 @@ export async function versionCopy(
   return [...row.files, ...row.attachments];
 }
 type Repo = typeof stackRepo.$inferSelect;
-async function members(db: Db, id: string) {
+async function members(db: Db, id: string, allKinds = false) {
   return Promise.all(
-    (await stackMembers(db, id, true)).map(async (m) => {
-      const [v] = await db
-        .select({
-          latest: skillVersion.number,
-          latestSemver: skillVersion.version,
-        })
-        .from(skillVersion)
-        .where(eq(skillVersion.skillId, m.skillId))
-        .orderBy(desc(skillVersion.number))
-        .limit(1);
-      return { ...m, ...v };
-    }),
+    (await stackMembers(db, id, true))
+      .filter((m) => allKinds || m.kind === "skill")
+      .map(async (m) => {
+        const [v] = await db
+          .select({
+            latest: skillVersion.number,
+            latestSemver: skillVersion.version,
+          })
+          .from(skillVersion)
+          .where(eq(skillVersion.skillId, m.skillId))
+          .orderBy(desc(skillVersion.number))
+          .limit(1);
+        return { ...m, ...v };
+      }),
   );
 }
 function detectedFolder(scan: Scan, fallback: string) {
@@ -218,19 +220,13 @@ async function update(db: Db, client: Client, id: string, replace?: string) {
   if (!repo.checkedAt) repo.folder = detectedFolder(scan, repo.folder);
   const branch = "nimbase/" + name;
   const state = await pullState(client, repo, scan, branch);
-  const { changes, rows, links, updated, kept, conflicts } = await planStack(
-    db,
-    client,
-    repo,
-    scan,
-    name,
-    state,
-    replace,
-  );
+  const { changes, rows, links, updated, kept, conflicts, leftOut } =
+    await planStack(db, client, repo, scan, name, state, replace);
   const body = [
     ...(updated.length ? ["Updated: " + updated.join(", ")] : []),
     "Repo edits kept: " + (kept.join(", ") || "none"),
     "Overlapping edits to review: " + (conflicts.join(", ") || "none"),
+    ...(leftOut ? [leftOut + " left out"] : []),
     ...(links.length ? ["Links added: " + links.join(", ")] : []),
   ].join("\n");
   const { pr, url } = await publishPull(
@@ -295,7 +291,7 @@ export async function publicationMembers(
       row.conflict = false;
     }
   const allMembers = await stackMembers(db, repo.stackId);
-  const published = await members(db, repo.stackId);
+  const published = await members(db, repo.stackId, !!repo.marketplaceId);
   const versions = await Promise.all(
     published.map(async (m) => {
       const row = previous.find((r) => r.skillId === m.skillId);
@@ -444,6 +440,7 @@ export async function planStack(
     latest: latestFiles,
     base: baseFiles,
   } of inputs.versions) {
+    if (m.kind !== "skill") continue;
     const old = previous.find((r) => r.skillId === m.skillId);
     const row = old ?? {
       stackRepoId: id,
@@ -545,6 +542,10 @@ export async function planStack(
     conflicts,
     skipped,
     keep,
+    leftOut: allMembers.some((m) => m.kind !== "skill")
+      ? allMembers.filter((m) => m.kind !== "skill" || m.state === "archived")
+          .length
+      : 0,
     removed: previous
       .filter((p) => !rows.some((r) => r.skillId === p.skillId))
       .flatMap((p) =>
@@ -716,8 +717,12 @@ async function describe(
         skills.some((s) => s.base === null || s.base < s.latest)
       ? "behind"
       : "current";
+  const leftOut = (await stackMembers(db, repo.stackId)).filter(
+    (m) => m.state === "archived" || m.kind !== "skill",
+  ).length;
   return {
     detail: {
+      ...(leftOut && !repo.marketplaceId ? { leftOut } : {}),
       id: repo.id,
       fullName: repo.fullName,
       folder: repo.folder,

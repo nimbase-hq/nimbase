@@ -19,7 +19,7 @@ import {
 } from "../people.js";
 import { workspace, githubRepo } from "../db/schema.js";
 import { env } from "../env.js";
-import { usageReport, readSkill, SkillError } from "../skills.js";
+import { usageReport, requireSkill, readSkill, SkillError } from "../skills.js";
 import * as api from "../../shared/skills.js";
 
 const uses = (n: number) => n + (n === 1 ? " use" : " uses");
@@ -158,9 +158,9 @@ export const workspaceOperations = [
         ...(r.byPerson ? block("By person", group(r.byPerson)) : []),
       ];
       if (skill) {
-        const r = api.skillDetail.parse(
-          await readSkill(db, access, skill, false, days),
-        ).usage!;
+        const detail = await readSkill(db, access, skill, false, days);
+        requireSkill(skill, detail.kind);
+        const r = api.skillDetail.parse(detail).usage!;
         return [
           skill +
             " · " +

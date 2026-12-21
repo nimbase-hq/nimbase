@@ -1,6 +1,6 @@
 import { zipModes } from "../shared/zip-modes.js";
 import { publicArchive, zipArchive } from "../server/public-import.js";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { unzipSync, zipSync, strFromU8, type ZippableFile } from "fflate";
 import { eq } from "drizzle-orm";
@@ -550,11 +550,21 @@ test("a local stack generates portable manifests and only remote MCP needs", asy
   });
   await owner.request("stacks", "POST", { name: "kit", description: "Leaves" });
   await owner.request("stacks/kit", "PUT", { skills: ["leaf"] });
-  const zip = unzipSync(
-    new Uint8Array(
+  const now = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(new Date(2025, 0, 1, 12).valueOf());
+  let bytes: Uint8Array;
+  try {
+    bytes = new Uint8Array(
       await (await owner.request("stacks/kit/download")).arrayBuffer(),
-    ),
-  );
+    );
+    expect(digest(Buffer.from(bytes))).toBe(
+      "cd2ee69ee9c499449543a12c9e60dd936283d8f780d003c1714aee37789ab4b4",
+    );
+  } finally {
+    now.mockRestore();
+  }
+  const zip = unzipSync(bytes);
   const json = (path: string) => JSON.parse(strFromU8(zip[path]));
   const validator = new Ajv2020();
   expect(validator.validate(manifestSchema, json("plugin.json"))).toBe(true);
@@ -917,6 +927,29 @@ test.each([
     form.set("allow_code", "true");
     form.set("fingerprint", zip.carried.running.fingerprint);
     expect((await submit()).status).toBe(200);
+    if (layout === "variant") {
+      await owner.request("skills/tracker/item", "POST", {
+        kind: "mcp",
+        name: "tracker",
+        server: {
+          description: "Track",
+          url: "https://issues.example/mcp",
+          secrets: [],
+        },
+      });
+      expect(
+        (
+          await owner.request("stacks/garden", "PUT", {
+            skills: ["tool", "tracker"],
+          })
+        ).status,
+      ).toBe(200);
+      const unchanged = await (
+        await post("stacks/garden/update-from-origin/preview", {})
+      ).json();
+      expect(unchanged.codeChanges).toEqual([]);
+      expect((await download())[".mcp.json"]).toBeDefined();
+    }
     if (layout === "variant")
       await owner.request("skills/tool/state", "PUT", { state: "archived" });
     const beforeUpdate = await download();

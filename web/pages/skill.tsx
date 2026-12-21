@@ -1,3 +1,9 @@
+import {
+  agentMetadata,
+  serverDocument,
+  serverConfig,
+} from "../../shared/item-document";
+import { CommandBlock } from "../components/ui/command-block";
 import { PullRequest } from "./stack-repos";
 import { Needs } from "../components/needs";
 import { Tag } from "../components/ui/tag";
@@ -63,6 +69,11 @@ function Detail({ name }: { name: string }) {
   const [deprecating, setDeprecating] = useState(false);
   const choices = useResource(deprecating ? "skills" : null, skillList);
   const editable = (access.data?.level ?? data?.access) === "edit";
+  const regular = !data?.kind || data.kind === "skill";
+  const meta =
+    data?.kind === "agent" ? agentMetadata(data.files[0].content) : null;
+  const server =
+    data?.kind === "mcp" ? serverDocument(data.files[0].content) : null;
   const archived = data?.state === "archived";
   function changeState(
     input:
@@ -99,6 +110,12 @@ function Detail({ name }: { name: string }) {
                   <h1 className="text-title font-mono font-semibold break-all">
                     {name}
                   </h1>
+                  {!regular && (
+                    <span className="text-ink-faint">
+                      {meta ? "Subagent" : "MCP server"}
+                    </span>
+                  )}
+                  {server && "command" in server && <Tag>Runs code</Tag>}
                   {data.state === "deprecated" && <Tag>Deprecated</Tag>}
                   {archived && <Tag>Archived</Tag>}
                   {data.source?.needsReview && <Tag>Needs review</Tag>}
@@ -122,7 +139,7 @@ function Detail({ name }: { name: string }) {
                     ? `${data.authorName.trim().split(/\s+/)[0]}'s agent`
                     : data.authorName}{" "}
                   · {ago(data.createdAt)}
-                  {data.usage && (
+                  {regular && data.usage && (
                     <>
                       {" "}
                       ·{" "}
@@ -151,7 +168,9 @@ function Detail({ name }: { name: string }) {
                 </Button>
               )}
               <SkillMenu
-                download={"/api/skills/" + name + "/download"}
+                download={
+                  regular ? "/api/skills/" + name + "/download" : undefined
+                }
                 deprecate={
                   editable && !archived && data.state !== "deprecated"
                     ? () => setDeprecating(true)
@@ -185,7 +204,12 @@ function Detail({ name }: { name: string }) {
               <DeprecateDialog
                 name={name}
                 choices={(choices.data ?? [])
-                  .filter((s) => s.name !== name && s.state !== "archived")
+                  .filter(
+                    (s) =>
+                      (s.kind ?? "skill") === (data.kind ?? "skill") &&
+                      s.name !== name &&
+                      s.state !== "archived",
+                  )
                   .map((s) => s.name)}
                 close={() => setDeprecating(false)}
                 submit={(reason, replacement) =>
@@ -208,7 +232,9 @@ function Detail({ name }: { name: string }) {
               }
             >
               <TabsList>
-                <TabsTrigger value="Files">Files</TabsTrigger>
+                <TabsTrigger value="Files">
+                  {meta ? "Instructions" : server ? "Setup" : "Files"}
+                </TabsTrigger>
                 <TabsTrigger value="History">History</TabsTrigger>
               </TabsList>
               <TabsPanel value="History" className="py-5">
@@ -225,9 +251,45 @@ function Detail({ name }: { name: string }) {
               </TabsPanel>
               <TabsPanel value="Files" className="py-5">
                 <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
-                  <Files data={data} source={"skills/" + data.name} />
+                  {meta ? (
+                    <article className="min-w-0 flex-1">
+                      <Markdown skipHtml>{data.instructions}</Markdown>
+                    </article>
+                  ) : server ? (
+                    <ServerSetup name={name} server={server} />
+                  ) : (
+                    <Files data={data} source={"skills/" + data.name} />
+                  )}
                   <aside className="min-w-0 lg:w-72 [&>section]:mb-6">
-                    <Needs needs={data.needs} />
+                    {regular && <Needs needs={data.needs} />}
+                    {meta && (
+                      <>
+                        <section>
+                          <h2 className="text-caption text-ink-faint font-medium">
+                            Tools
+                          </h2>
+                          <code>{meta.tools || "All tools"}</code>
+                        </section>
+                        <section>
+                          <h2 className="text-caption text-ink-faint font-medium">
+                            Model
+                          </h2>
+                          <code>{meta.model || "Agent's default"}</code>
+                        </section>
+                      </>
+                    )}
+                    {server && (
+                      <section>
+                        <h2 className="text-caption text-ink-faint font-medium">
+                          Secrets it needs
+                        </h2>
+                        {server.secrets.map((s) => (
+                          <p key={s.name}>
+                            <code>{s.name}</code> {s.hint}
+                          </p>
+                        ))}
+                      </section>
+                    )}
                     <section>
                       <h2 className="text-caption text-ink-faint font-medium">
                         Shared with
@@ -267,6 +329,19 @@ function Detail({ name }: { name: string }) {
                         />
                       )}
                     </section>
+                    {!regular && (
+                      <section>
+                        <h2 className="text-caption text-ink-faint font-medium">
+                          In stacks
+                        </h2>
+                        {data.stacks?.map((stack) => (
+                          <ListRow
+                            key={stack}
+                            title={<Link to={"/stacks/" + stack}>{stack}</Link>}
+                          />
+                        ))}
+                      </section>
+                    )}
                     {(data.source || data.origin) && (
                       <section>
                         <h2 className="text-caption text-ink-faint font-medium">
@@ -406,7 +481,7 @@ export function SkillMenu({
   deprecate,
   remove,
 }: {
-  download: string;
+  download?: string;
   archive?: () => void;
   deprecate?: () => void;
   remove?: () => void;
@@ -419,11 +494,13 @@ export function SkillMenu({
         </IconButton>
       </MenuTrigger>
       <MenuContent align="end">
-        <MenuItem asChild>
-          <a download href={download}>
-            Download
-          </a>
-        </MenuItem>
+        {download && (
+          <MenuItem asChild>
+            <a download href={download}>
+              Download
+            </a>
+          </MenuItem>
+        )}
         {(deprecate || archive) && (
           <>
             <MenuSeparator />
@@ -567,6 +644,7 @@ export function DeprecateDialog({
   );
 }
 export const publicSkill = skillDetail.pick({
+  kind: true,
   name: true,
   description: true,
   version: true,
@@ -747,5 +825,84 @@ function PublicDetail({ token }: { token: string }) {
         </div>
       </main>
     </>
+  );
+}
+
+export function ServerSetup({
+  name,
+  server,
+}: {
+  name: string;
+  server: ReturnType<typeof serverDocument>;
+}) {
+  const [agent, setAgent] = useState("Claude Code");
+  const remote = server.url !== undefined;
+  const address = remote ? server.url : server.command;
+  const quote = (s: string) =>
+    /^[a-z0-9:/._-]+$/i.test(s) ? s : "'" + s.replaceAll("'", "'\\''") + "'";
+  const claude = agent === "Claude Code";
+  const json = agent === "Cursor" || agent === "VS Code";
+  const env = server.secrets
+    .map((s) => (claude ? " -e " : " --env ") + s.name + "=your-token")
+    .join("");
+  const snippet = json
+    ? JSON.stringify(
+        {
+          [agent === "Cursor" ? "mcpServers" : "servers"]: {
+            [name]: serverConfig(server, false, "your-token"),
+          },
+        },
+        null,
+        2,
+      )
+    : remote
+      ? claude
+        ? "claude mcp add --transport http " + name + " " + quote(address)
+        : "codex mcp add " + name + " --url " + quote(address)
+      : (claude
+          ? "claude mcp add " + name + " --scope user"
+          : "codex mcp add " + name) +
+        env +
+        " -- " +
+        address;
+  return (
+    <section className="grid min-w-0 flex-1 gap-3">
+      <h2 className="text-caption text-ink-faint font-medium">
+        {remote ? "Web address" : "Command"}
+      </h2>
+      <CommandBlock command={address} prompt={false} />
+      <div className="text-caption text-ink-faint mt-3 flex justify-between">
+        <h2>Add it to your agent</h2>
+        <span>A stack that has it adds it for you</span>
+      </div>
+      <Tabs value={agent} onValueChange={setAgent}>
+        <TabsList>
+          {["Claude Code", "Codex", "Cursor", "VS Code"].map((a) => (
+            <TabsTrigger key={a} value={a}>
+              {a}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        {json && (
+          <p>
+            {agent === "Cursor" ? "~/.cursor/mcp.json" : ".vscode/mcp.json"}
+          </p>
+        )}
+        <CommandBlock
+          className="mt-3 whitespace-pre-wrap"
+          command={snippet}
+          prompt={!json}
+          wrap
+        />
+      </Tabs>
+      {server.secrets.length > 0 &&
+        (remote ? (
+          server.secrets.map((s) => (
+            <p key={s.name}>Set {s.name} where the server expects it.</p>
+          ))
+        ) : (
+          <p>Put your own token in place of your-token.</p>
+        ))}
+    </section>
   );
 }

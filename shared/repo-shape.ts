@@ -14,7 +14,7 @@ export const skillDocument = (path: string) =>
   path.split("/").at(-1) === "SKILL.md" &&
   !path.split("/").some((s) => s === "node_modules" || s === ".git");
 const sensitive = /key|token|secret|auth|password/i;
-export function safeMcpUrl(value: string) {
+export function safeMcpUrl(value: string, refuseCredentials = false) {
   try {
     const url = new URL(value);
     let changed = !!(url.username || url.password);
@@ -24,7 +24,7 @@ export function safeMcpUrl(value: string) {
         url.searchParams.set(name, "");
         changed = true;
       }
-    return changed ? url.href : value;
+    return changed ? (refuseCredentials ? "" : url.href) : value;
   } catch {
     return "";
   }

@@ -99,7 +99,10 @@ async function refreshPass(
         .where(claim);
       return;
     }
-    const rows = await db.select().from(skill).where(eq(skill.repoId, repoId));
+    const rows = await db
+      .select()
+      .from(skill)
+      .where(and(eq(skill.repoId, repoId), eq(skill.kind, "skill")));
     const grouped = groupSkills(
       scan.tree.tree,
       repo.selection ? new Set(rows.map((r) => r.folder ?? "")) : undefined,

@@ -109,7 +109,7 @@ Skills start at v0.1.0. Saves bump the patch by default. Pass bump as minor or m
 
 ## Delete
 
-delete removes a skill and its history for everyone and cannot be undone. Use it only when the person asks and names the skill.`,
+With kind "skill", delete removes a skill, subagent or MCP server and its history for everyone. It cannot be undone. Use it only when the person asks and names the item.`,
   "building-a-stack": `# Building a stack
 
 A stack is the set of skills one team, or one kind of work, runs on: a support stack, a release stack, a software factory. Build one when a person asks for a stack, for a setup for their team, or for something like a stack they have seen.

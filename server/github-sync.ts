@@ -183,7 +183,7 @@ export async function disconnectRepo(tx: Db, id: string) {
       repoPending: null,
       repoConflict: false,
     })
-    .where(eq(skill.repoId, id));
+    .where(and(eq(skill.repoId, id), eq(skill.kind, "skill")));
   await tx
     .update(stack)
     .set({
@@ -343,7 +343,7 @@ export async function syncRepo(
           repoPending: skill.repoPending,
         })
         .from(skill)
-        .where(eq(skill.repoId, id));
+        .where(and(eq(skill.repoId, id), eq(skill.kind, "skill")));
       const full = repo.fullName;
       const token = await client.token(repo.installationId);
       const originalPr = repo.prNumber;
@@ -1145,7 +1145,7 @@ export async function syncRepo(
           await scan
             .update(skill)
             .set({ repoPending: null })
-            .where(eq(skill.repoId, id));
+            .where(and(eq(skill.repoId, id), eq(skill.kind, "skill")));
         if (enabling) {
           const [collision] = await scan
             .select({ id: stackRepo.id })
@@ -1168,7 +1168,7 @@ export async function syncRepo(
             .set({
               repoBase: sql`(select max(${skillVersion.number}) from ${skillVersion} where ${skillVersion.skillId} = ${skill.id})`,
             })
-            .where(eq(skill.repoId, id));
+            .where(and(eq(skill.repoId, id), eq(skill.kind, "skill")));
         }
         if (enabling && problems.length)
           throw new SkillError(
@@ -1179,13 +1179,13 @@ export async function syncRepo(
           for (const s of await scan
             .select()
             .from(skill)
-            .where(eq(skill.repoId, id)))
+            .where(and(eq(skill.repoId, id), eq(skill.kind, "skill"))))
             if (!folders.includes(s.folder!)) await remove(scan, s.id);
         if (config) {
           const members = await scan
             .select()
             .from(skill)
-            .where(eq(skill.repoId, id));
+            .where(and(eq(skill.repoId, id), eq(skill.kind, "skill")));
           const failedFolders = new Set(
             problems.map((p) => (p.folder === "." ? "" : p.folder)),
           );

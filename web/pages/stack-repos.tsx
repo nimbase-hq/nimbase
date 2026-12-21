@@ -188,7 +188,10 @@ export function RepoTabs({
                                 {r.fullName}
                               </Link>
                             </TableCell>
-                            <TableCell>{r.skills}</TableCell>
+                            <TableCell>
+                              {r.skills}
+                              {r.leftOut ? " · " + r.leftOut + " left out" : ""}
+                            </TableCell>
                             <TableCell
                               className={
                                 r.status === "current"

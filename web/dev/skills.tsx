@@ -96,7 +96,7 @@ export default function Skills() {
           variant="primary"
           onClick={() => navigate("/preview/new-skill")}
         >
-          New skill
+          New
         </Button>
       }
     >

@@ -161,6 +161,7 @@ export function automationReads(db: Db): MiddlewareHandler {
         );
     const scope = and(
       eq(skill.workspaceId, t.workspaceId),
+      eq(skill.kind, "skill"),
       t.stackName === null
         ? sql`exists(select 1 from ${skillGrant} where ${skillGrant.skillId}=${skill.id} and ${skillGrant.kind}='workspace')`
         : sql`exists(select 1 from ${stackSkill} join ${stack} on ${stack.id}=${stackSkill.stackId} where ${stackSkill.skillId}=${skill.id} and ${stackSkill.stackId}=${t.stackId} and ${stackCreatorCanEdit})`,

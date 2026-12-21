@@ -51,7 +51,7 @@ export default function StackReposPreview() {
                 <h1 className="text-title font-mono font-semibold">{name}</h1>
                 <p>The seven skills every Brackenmoor engineer starts with.</p>
               </div>
-              <Button>Add skills</Button>
+              <Button>Add</Button>
               <Button onClick={() => setDialog(true)}>Add to repos</Button>
               <Button variant="primary">Share</Button>
             </header>

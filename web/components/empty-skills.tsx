@@ -6,7 +6,7 @@ export function EmptySkills({
   github,
 }: {
   bring?: () => void;
-  create: () => void;
+  create: React.ReactNode;
   github: () => void;
 }) {
   return (
@@ -16,7 +16,7 @@ export function EmptySkills({
         <Button variant="primary" disabled={!bring} onClick={bring}>
           Bring my skills
         </Button>
-        <Button onClick={create}>New skill</Button>
+        {create}
       </div>
       <a
         className="text-label text-ink-faint underline underline-offset-2"

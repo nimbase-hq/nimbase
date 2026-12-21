@@ -30,7 +30,7 @@ export async function handleMcp(
     access &&
     z.object({ method: z.literal("initialize") }).safeParse(message).success
   ) {
-    const all = await listSkills(db, access, false);
+    const all = await listSkills(db, access, false, false, "catalog");
     const skills = all.filter((s) => s.reachesAgents);
     for (const line of await syncNudge(db, access, agent, skills))
       listing += "\n\n" + line;

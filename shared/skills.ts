@@ -117,7 +117,28 @@ export function retirementNote(s: Retirement, full = false) {
     (full ? [s.reason, use].filter(Boolean).join(" ") : use || s.reason)
   );
 }
+export const itemKind = z.enum(["skill", "agent", "mcp"]);
+export const kindNames = {
+  skill: "skill",
+  agent: "subagent",
+  mcp: "MCP server",
+} as const;
+export function kindCount(kind: keyof typeof kindNames, count: number) {
+  return count + " " + kindNames[kind] + (count === 1 ? "" : "s");
+}
+export function itemGroups<T extends { kind?: keyof typeof kindNames }>(
+  rows: T[],
+) {
+  return itemKind.options
+    .map((kind) => ({
+      kind,
+      label: { skill: "Skills", agent: "Subagents", mcp: "MCP servers" }[kind],
+      items: rows.filter((s) => (s.kind ?? "skill") === kind),
+    }))
+    .filter((g) => g.items.length);
+}
 export const summary = z.object({
+  kind: itemKind.optional(),
   state: retirementState.optional(),
   reason: z.string().nullable().optional(),
   replacement: z.string().nullable().optional(),
@@ -331,6 +352,7 @@ export const connectionPreview = z.object({
 });
 const deliveryStatus = z.enum(["conflict", "open", "behind", "current"]);
 const deliveryRepo = z.object({
+  leftOut: z.number().optional(),
   id: z.string(),
   fullName: z.string(),
   folder: z.string(),

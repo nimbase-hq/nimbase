@@ -699,6 +699,21 @@ test.each(scenarios)(
         }
         if (scenario === "mode-only edits sync in both directions") {
           await toggle(true);
+          const item = await request("skills/tracker/item", "POST", {
+            kind: "mcp",
+            name: "tracker",
+            server: {
+              description: "Track",
+              url: "https://tracker.example/mcp",
+              secrets: [],
+            },
+          });
+          expect(item.status).toBe(201);
+          await drain();
+          expect(opens).toBe(0);
+          expect(delta.some((change) => change.path.includes("tracker"))).toBe(
+            false,
+          );
           mode = "100755";
           await push();
           const current = await live();

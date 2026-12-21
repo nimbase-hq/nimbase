@@ -43,7 +43,7 @@ function visibleBlob(caller: Access) {
   return sql`(
     exists(select 1 from skill_version_file f
       join skill_version v on v.id=f.version_id
-      join skill s on s.id=v.skill_id
+      join skill s on s.id=v.skill_id and s.kind='skill'
       where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})
     or exists(select 1 from stack_plugin_file f join stack s on s.id=f.stack_id
       where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})

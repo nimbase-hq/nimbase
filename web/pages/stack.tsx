@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Tag } from "../components/ui/tag";
 import { Checkbox } from "../components/ui/checkbox";
 import {
@@ -9,6 +10,8 @@ import {
 import { RepoTabs, AddRepos } from "./stack-repos";
 import { Needs } from "../components/needs";
 import {
+  itemGroups,
+  kindCount,
   runningGroups,
   retirementNote,
   stackNeed,
@@ -611,7 +614,9 @@ function AddSkills({
   const [selected, select] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const action = useAction();
-  const editable = list.data?.filter((skill) => skill.access === "edit");
+  const editable = list.data?.filter(
+    (skill) => skill.access === "edit" || current.includes(skill.name),
+  );
   const search = query.toLowerCase();
   const matches = editable?.filter(
     ({ name, description }) =>
@@ -625,45 +630,46 @@ function AddSkills({
   const empty = editable?.length === 0;
   return (
     <Dialog open onOpenChange={close}>
-      <DialogContent title="Add skills" className="max-h-dvh overflow-y-auto">
+      <DialogContent title="Add to stack" className="max-h-dvh overflow-y-auto">
         {empty ? (
           <p className="text-ink-faint grid h-30 place-items-center">
             No skills you can edit yet.
           </p>
         ) : (
           <>
-            <SearchField
-              placeholder="Search skills"
-              value={query}
-              change={setQuery}
-            />
+            <SearchField placeholder="Search" value={query} change={setQuery} />
             <div className="border-line-soft relative border-t">
               <div className="h-[min(372px,50dvh)] overflow-auto pr-4 [&>label:first-child]:border-t-0 [&>label:last-child]:mb-10">
                 {matches ? (
                   matches.length ? (
-                    matches.map((skill) => {
-                      const inStack = current.includes(skill.name);
-                      return (
-                        <SkillChecklistRow
-                          key={skill.name}
-                          skill={{
-                            name: skill.name,
-                            description: skill.description,
-                          }}
-                          available={!inStack}
-                          busy={action.busy}
-                          checked={selected.includes(skill.name)}
-                          label={inStack && "In stack"}
-                          onToggle={(checked) =>
-                            select((names) =>
-                              checked
-                                ? [...names, skill.name]
-                                : names.filter((n) => n !== skill.name),
-                            )
-                          }
-                        />
-                      );
-                    })
+                    itemGroups(matches).map(({ label, items }) => (
+                      <Fragment key={label}>
+                        <h3>{label}</h3>
+                        {items.map((skill) => {
+                          const inStack = current.includes(skill.name);
+                          return (
+                            <SkillChecklistRow
+                              key={skill.name}
+                              skill={{
+                                name: skill.name,
+                                description: skill.description,
+                              }}
+                              available={!inStack}
+                              busy={action.busy}
+                              checked={selected.includes(skill.name)}
+                              label={inStack && "In stack"}
+                              onToggle={(checked) =>
+                                select((names) =>
+                                  checked
+                                    ? [...names, skill.name]
+                                    : names.filter((n) => n !== skill.name),
+                                )
+                              }
+                            />
+                          );
+                        })}
+                      </Fragment>
+                    ))
                   ) : (
                     <p className="text-ink-faint grid h-full place-items-center text-center">
                       No skills match “{query}”.
@@ -710,9 +716,7 @@ function AddSkills({
               disabled={!picks.length || action.busy}
               onClick={() => action.run(() => save([...current, ...picks]))}
             >
-              {picks.length
-                ? `Add ${picks.length} ${picks.length === 1 ? "skill" : "skills"}`
-                : "Add skills"}
+              {picks.length ? `Add ${picks.length}` : "Add"}
             </Button>
           )}
         </DialogFooter>
@@ -872,6 +876,7 @@ function Detail({ name }: { name: string }) {
   const admin = session?.workspace?.role === "admin";
   const enabled = admin && session.githubEnabled;
   const repos = useResource(enabled ? path + "/repos" : null, stackRepos);
+  const groups = itemGroups(data?.skills ?? []);
   const uses = data?.skills.reduce((sum, row) => sum + (row.uses ?? 0), 0) ?? 0;
   const loaded = !!data;
   useEffect(() => {
@@ -956,93 +961,111 @@ function Detail({ name }: { name: string }) {
             ))}
           </HeldNotice>
         )}
-        <Card className="overflow-x-auto">
-          {data.skills.length ? (
-            <Table
-              className={
-                data.on
-                  ? "min-w-150 table-fixed"
-                  : "min-w-150 table-fixed opacity-60"
-              }
-            >
-              <colgroup>
-                <col className="w-56 max-lg:w-44" />
-                <col />
-                <col className="w-20" />
-                <col className="w-24" />
-                <col className="w-24" />
-                {editable && !data.connection && <col className="w-14" />}
-              </colgroup>
-              <thead>
-                <TableHeaderRow>
-                  {["Name", "Description", "Version"].map((label) => (
-                    <TableHead key={label}>{label}</TableHead>
-                  ))}
-                  <UsesHeader direction={direction} change={sort} />
-                  <TableHead>Last used</TableHead>
-                  {editable && !data.connection && (
-                    <TableHead aria-label="Skill actions" />
-                  )}
-                </TableHeaderRow>
-              </thead>
-              <tbody>
-                {sortedUses(data.skills, direction).map((s) => (
-                  <TableRow
-                    className="hover:bg-sub cursor-pointer"
-                    key={s.name}
-                    onClick={() => navigate("/skills/" + s.name)}
+        {(groups.length ? groups : [{ label: "Skills", items: [] }]).map(
+          ({ label, items }, index) => (
+            <Fragment key={label}>
+              {groups.length > 1 && (
+                <h2 className="text-caption mt-4">{label}</h2>
+              )}
+              <Card className="overflow-x-auto">
+                {data.skills.length ? (
+                  <Table
+                    className={
+                      data.on
+                        ? "min-w-150 table-fixed"
+                        : "min-w-150 table-fixed opacity-60"
+                    }
                   >
-                    <TableCell className="truncate">
-                      <Link className="font-mono" to={"/skills/" + s.name}>
-                        {s.name}{" "}
-                        {data.connection && (
-                          <GitHubMark className="text-ink-faint size-3" />
-                        )}
-                      </Link>
-                    </TableCell>
-                    <TableCell className="truncate">{s.description}</TableCell>
-                    <TableCell>
-                      {retirementNote(s, true) || "v" + s.semver}
-                    </TableCell>
-                    <UsageCells row={s} />
-                    {editable && !data.connection && (
-                      <TableCell onClick={(e) => e.stopPropagation()}>
-                        <Menu>
-                          <MenuTrigger asChild>
-                            <IconButton
-                              disabled={action.busy}
-                              aria-label={"Actions for " + s.name}
-                            >
-                              <Ellipsis />
-                            </IconButton>
-                          </MenuTrigger>
-                          <MenuContent>
-                            <MenuItem
-                              danger
-                              onSelect={() =>
-                                void action.run(() =>
-                                  saveSkills(
-                                    data.skills
-                                      .filter((skill) => skill.name !== s.name)
-                                      .map((skill) => skill.name),
-                                  ),
-                                )
-                              }
-                            >
-                              Remove from stack
-                            </MenuItem>
-                          </MenuContent>
-                        </Menu>
-                      </TableCell>
+                    <colgroup>
+                      <col className="w-56 max-lg:w-44" />
+                      <col />
+                      <col className="w-20" />
+                      <col className="w-24" />
+                      <col className="w-24" />
+                      {editable && !data.connection && <col className="w-14" />}
+                    </colgroup>
+                    {index === 0 && (
+                      <thead>
+                        <TableHeaderRow>
+                          {["Name", "Description", "Version"].map((label) => (
+                            <TableHead key={label}>{label}</TableHead>
+                          ))}
+                          <UsesHeader direction={direction} change={sort} />
+                          <TableHead>Last used</TableHead>
+                          {editable && !data.connection && (
+                            <TableHead aria-label="Skill actions" />
+                          )}
+                        </TableHeaderRow>
+                      </thead>
                     )}
-                  </TableRow>
-                ))}
-              </tbody>
-            </Table>
-          ) : (
-            <p className="p-4">No skills in this stack yet.</p>
-          )}
-        </Card>
+                    <tbody>
+                      {sortedUses(items, direction).map((s) => (
+                        <TableRow
+                          className="hover:bg-sub cursor-pointer"
+                          key={s.name}
+                          onClick={() => navigate("/skills/" + s.name)}
+                        >
+                          <TableCell className="truncate">
+                            <Link
+                              className="font-mono"
+                              to={"/skills/" + s.name}
+                            >
+                              {s.name}{" "}
+                              {data.connection && (
+                                <GitHubMark className="text-ink-faint size-3" />
+                              )}
+                            </Link>
+                          </TableCell>
+                          <TableCell className="truncate">
+                            {s.description}
+                          </TableCell>
+                          <TableCell>
+                            {retirementNote(s, true) || "v" + s.semver}
+                          </TableCell>
+                          <UsageCells row={s} />
+                          {editable && !data.connection && (
+                            <TableCell onClick={(e) => e.stopPropagation()}>
+                              <Menu>
+                                <MenuTrigger asChild>
+                                  <IconButton
+                                    disabled={action.busy}
+                                    aria-label={"Actions for " + s.name}
+                                  >
+                                    <Ellipsis />
+                                  </IconButton>
+                                </MenuTrigger>
+                                <MenuContent>
+                                  <MenuItem
+                                    danger
+                                    onSelect={() =>
+                                      void action.run(() =>
+                                        saveSkills(
+                                          data.skills
+                                            .filter(
+                                              (skill) => skill.name !== s.name,
+                                            )
+                                            .map((skill) => skill.name),
+                                        ),
+                                      )
+                                    }
+                                  >
+                                    Remove from stack
+                                  </MenuItem>
+                                </MenuContent>
+                              </Menu>
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      ))}
+                    </tbody>
+                  </Table>
+                ) : (
+                  <p className="p-4">No skills in this stack yet.</p>
+                )}
+              </Card>
+            </Fragment>
+          ),
+        )}
         <PluginFiles
           summary={data.pluginFiles}
           source={path}
@@ -1120,13 +1143,19 @@ function Detail({ name }: { name: string }) {
                     refresh();
                   }}
                 />
-                {data.pluginFiles?.running?.fingerprint && <Tag>Runs code</Tag>}
+                {(data.pluginFiles?.running?.description ||
+                  data.skills.some(
+                    (s) => s.kind === "mcp" && s.state !== "archived",
+                  )) && <Tag>Runs code</Tag>}
               </div>
               <p>{data.description}</p>
               <p className="text-label text-ink-faint">
-                {data.skills.length}{" "}
-                {data.skills.length === 1 ? "skill" : "skills"} · {uses}{" "}
-                {uses === 1 ? "use" : "uses"} in 30 days
+                {groups.length
+                  ? groups
+                      .map(({ kind, items }) => kindCount(kind, items.length))
+                      .join(" · ")
+                  : "0 skills"}{" "}
+                · {uses} {uses === 1 ? "use" : "uses"} in 30 days
                 {!data.on &&
                   " · Off for my agents" +
                     (data.sharedBy
@@ -1166,7 +1195,7 @@ function Detail({ name }: { name: string }) {
                     disabled={action.busy}
                     onClick={() => setDialog("add")}
                   >
-                    Add skills
+                    Add
                   </Button>
                 )}
                 {data.connection && admin && (

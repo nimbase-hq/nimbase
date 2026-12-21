@@ -1,3 +1,9 @@
+import {
+  itemInput,
+  itemFile,
+  agentMetadata,
+  serverDocument,
+} from "../shared/item-document.js";
 import { blobStore, storageLimits } from "./blob-store.js";
 import { environmentFile, limitMessage } from "../shared/file-limits.js";
 import { codexNeeds, needsPath, renderNeeds } from "../shared/import-needs.js";
@@ -149,6 +155,7 @@ export async function skillPermission(
     .select({
       id: resource.id,
       name: resource.name,
+      kind: resource === skill ? skill.kind : sql<null>`null`,
       state: resource === skill ? skill.state : sql<null>`null`,
       level: p.fields.access,
       canDelete: p.canDelete,
@@ -169,6 +176,7 @@ export async function skillPermission(
       404,
       resource === stack ? "Stack not found." : "Skill not found.",
     );
+  if (agent && row.kind) requireSkill(name, row.kind);
   return { ...row, canChangeAccess: row.level === "edit" };
 }
 export async function requireLocal(db: Db, skillId: string, strict = false) {
@@ -247,6 +255,35 @@ export function readNeeds(files: File[]) {
   } catch {
     return [];
   }
+}
+function writeItem(input: z.infer<typeof itemInput>, previous?: string) {
+  try {
+    return itemFile(input, previous);
+  } catch (error) {
+    throw new SkillError(400, (error as Error).message);
+  }
+}
+function validateItem(kind: "agent" | "mcp", name: string, files: File[]) {
+  const file = files[0];
+  if (
+    files.length !== 1 ||
+    file.path !== (kind === "agent" ? "AGENT.md" : "server.json")
+  )
+    throw new SkillError(400, "Unexpected item files.");
+  if (
+    file.content.includes("\0") ||
+    Buffer.from(file.content).toString() !== file.content
+  )
+    throw new SkillError(400, "Use UTF-8 text without null characters.");
+  if (Buffer.byteLength(file.content) > storageLimits.text)
+    throw new SkillError(400, limitMessage("text", storageLimits));
+  const fields =
+    kind === "agent"
+      ? agentMetadata(file.content)
+      : serverDocument(file.content);
+  if ("name" in fields && fields.name !== name)
+    throw new SkillError(400, "Item name does not match.");
+  return { name, description: fields.description };
 }
 export function validate(
   name: string,
@@ -361,6 +398,7 @@ function sourceFields<
     : fields;
 }
 const columns = {
+  kind: skill.kind,
   state: skill.state,
   reason: skill.reason,
 
@@ -389,16 +427,22 @@ const columns = {
   authorAgent: version.authorAgent,
   id: version.id,
 };
-function latest(db: Db, p: Policy, start?: string, list = false) {
+function latest(
+  db: Db,
+  p: Policy,
+  start?: string,
+  list = false,
+  skillsOnly = false,
+) {
   return db
     .selectDistinctOn([skill.name], {
       ...columns,
       replacement: sql<
         string | null
-      >`(select r.name from skill r where r.id=${skill.replacementId} and r.state <> 'archived' and r.id in (select ${skill.id} from ${skill} where ${p.scope}))`,
+      >`(select r.name from skill r where r.id=${skill.replacementId} and r.state <> 'archived' ${skillsOnly ? sql`and r.kind='skill'` : sql``} and r.id in (select ${skill.id} from ${skill} where ${p.scope}))`,
+      stacks: p.stackNames,
       ...(list
         ? {
-            stacks: p.stackNames,
             sharedWithMe: p.sharedWithMe,
           }
         : {}),
@@ -422,15 +466,28 @@ function latest(db: Db, p: Policy, start?: string, list = false) {
     .innerJoin(version, eq(skill.id, version.skillId))
     .leftJoin(user, eq(user.id, version.authorUserId));
 }
-export async function detail(db: Db, p: Policy, name: string, start?: string) {
-  const live = await versionDetail(db, p, name, start);
+export async function detail(
+  db: Db,
+  p: Policy,
+  name: string,
+  start?: string,
+  skillsOnly = false,
+) {
+  const live = await versionDetail(db, p, name, start, skillsOnly);
   return { ...live, needs: readNeeds(live.files) };
 }
-async function versionDetail(db: Db, p: Policy, name: string, start?: string) {
-  const [row] = await latest(db, p, start)
+async function versionDetail(
+  db: Db,
+  p: Policy,
+  name: string,
+  start?: string,
+  skillsOnly = false,
+) {
+  const [row] = await latest(db, p, start, false, skillsOnly)
     .where(and(p.scope, eq(skill.name, name)))
     .orderBy(skill.name, desc(version.number));
   if (!row) throw new SkillError(404, "Skill not found.");
+  if (skillsOnly) requireSkill(name, row.kind);
   const { id, createdAt, originUrl, originSha, ...rest } = sourceFields(row);
   const origin =
     originUrl && originSha
@@ -441,9 +498,10 @@ async function versionDetail(db: Db, p: Policy, name: string, start?: string) {
         }
       : undefined;
   const files = await versionFiles(db, id);
-  const instructions = files
-    .find((f) => f.path === "SKILL.md")!
-    .content.replace(header, "");
+  const instructions =
+    files
+      .find((f) => f.path === (row.kind === "agent" ? "AGENT.md" : "SKILL.md"))
+      ?.content.replace(header, "") ?? "";
   return {
     ...rest,
     origin,
@@ -490,21 +548,31 @@ export async function versionFiles(db: Db, id: string) {
     ...(modeKnown ? { executable } : {}),
   }));
 }
+export function requireSkill(name: string, kind: "skill" | "agent" | "mcp") {
+  if (kind !== "skill")
+    throw new SkillError(
+      404,
+      name +
+        " is " +
+        (kind === "agent" ? "a subagent" : "an MCP server") +
+        ". Open it in the web app.",
+    );
+}
 export async function readSkill(
   db: Db,
   a: Access,
   name: string,
-  agent: boolean | "connector" = false,
+  agent: boolean | "connector" | "inspect" = false,
   days?: number,
 ) {
   return db.transaction(
     async (tx) => {
       const policy = await access(tx, a);
       const start = days ? windowStart(days) : undefined;
-      const result = await detail(tx, policy, name, start);
-      if (agent && result.state === "archived")
+      const result = await detail(tx, policy, name, start, !!agent);
+      if (agent && agent !== "inspect" && result.state === "archived")
         throw new SkillError(409, name + " is archived.");
-      if (agent && !result.reachesAgents)
+      if (agent && agent !== "inspect" && !result.reachesAgents)
         throw new SkillError(
           result.offStack ? 403 : 404,
           result.offStack
@@ -516,7 +584,7 @@ export async function readSkill(
               : "Turn on " + result.offStack + " to use this skill."
             : "Skill not found.",
         );
-      if (!start) return result;
+      if (!start || result.kind !== "skill") return result;
       const groups = await breakdown(
         tx,
         a,
@@ -548,7 +616,7 @@ export async function listSkills(
   a: Access,
   mine: boolean,
   shared = false,
-  agent = false,
+  agent: boolean | "catalog" = false,
   archivedOnly = false,
   showArchived = false,
 ) {
@@ -576,12 +644,12 @@ export async function skillSummaries(
   mine: boolean,
   shared: boolean,
   names?: string[],
-  agent = false,
+  agent: boolean | "catalog" = false,
   start = windowStart(30),
   archived: "show" | "only" | "hide" = "hide",
 ) {
   const p = await access(db, a);
-  const rows = await latest(db, p, start, !agent)
+  const rows = await latest(db, p, start, agent !== true, !!agent)
     .where(
       and(
         p.scope,
@@ -590,7 +658,8 @@ export async function skillSummaries(
           : archived === "show"
             ? undefined
             : sql`${skill.state} <> 'archived'`,
-        agent ? p.reachesAgents : undefined,
+        agent === true ? p.reachesAgents : undefined,
+        agent ? eq(skill.kind, "skill") : undefined,
         names ? inArray(skill.name, names) : undefined,
         shared ? p.sharedWithMe : undefined,
         mine ? eq(skill.createdBy, a.userId) : undefined,
@@ -605,6 +674,7 @@ export async function skillSummaries(
   );
 }
 type Save =
+  | { kind: "item"; input: z.infer<typeof itemInput>; create: boolean }
   | { kind: "restore"; version: number | string }
   | { kind: "agent"; input: z.infer<typeof api.agentSave> }
   | { kind: "create"; input: z.infer<typeof api.createSkill> }
@@ -744,13 +814,47 @@ export async function saveSkill(
           );
       }
     }
+    if (change.kind === "item" && change.create) {
+      files = [writeItem(change.input)];
+      const fields = validateItem(change.input.kind, name, files);
+      const [created] = await tx
+        .insert(skill)
+        .values({
+          workspaceId: a.workspaceId,
+          createdBy: a.userId,
+          ...fields,
+          kind: change.input.kind,
+        })
+        .onConflictDoNothing()
+        .returning();
+      if (!created) throw new SkillError(409, "Choose another name.");
+      skillId = created.id;
+      message =
+        change.input.kind === "agent" ? "Create subagent" : "Create MCP server";
+    }
     if (!skillId) {
       const [existing] = await tx
         .select()
         .from(skill)
         .where(and(policy.scope, eq(skill.name, name)))
         .for("update");
+
+      if (
+        existing &&
+        change.kind !== "item" &&
+        change.kind !== "create" &&
+        (change.kind !== "restore" || authorAgent)
+      )
+        requireSkill(name, existing.kind);
+      if (
+        existing &&
+        change.kind === "item" &&
+        existing.kind !== change.input.kind
+      )
+        throw new SkillError(409, "Item kind does not match.");
       if (existing) requireWritable(existing);
+      if (existing && change.kind === "create")
+        throw new SkillError(409, "Choose another skill name.");
       if (change.kind === "files" && change.createOnly)
         throw new SkillError(409, "A skill with this name already exists.");
       if (!existing && change.kind === "files" && change.base !== undefined)
@@ -776,8 +880,6 @@ export async function saveSkill(
               (f) =>
                 !deleted.has(f.path) && !added.some((t) => t.path === f.path),
             );
-      if (change.kind === "create")
-        throw new SkillError(409, "Choose another skill name.");
       requireEdit(live.access);
       if (
         change.kind === "files" &&
@@ -804,6 +906,9 @@ export async function saveSkill(
         ];
         preserveEmptyNeeds(files);
         message = input.message?.trim() || "Update SKILL.md";
+      } else if (change.kind === "item") {
+        files = [writeItem(change.input, live.files[0].content)];
+        message = change.input.message?.trim() || "Update " + files[0].path;
       } else if (change.kind === "restore") {
         const restored = await historyVersion(tx, skillId, change.version);
         ({ files, attachments } = restored);
@@ -880,13 +985,16 @@ export async function saveSkill(
         importedMetadata(files, name).name !== name
       )
         await requireLocal(tx, existing.id, true);
-      const fields = validate(
-        name,
-        files,
-        change.kind === "files" || change.kind === "restore",
-        attachments,
-        store.limits,
-      );
+      const fields =
+        existing.kind !== "skill"
+          ? validateItem(existing.kind, name, files)
+          : validate(
+              name,
+              files,
+              change.kind === "files" || change.kind === "restore",
+              attachments,
+              store.limits,
+            );
       await tx.update(skill).set(fields).where(eq(skill.id, skillId));
       number = live.version + 1;
       latest = live.semver;
@@ -1069,6 +1177,7 @@ export async function publicSkill(db: Db, token: string) {
         .where(
           and(
             sql`${skill.state} <> 'archived'`,
+            eq(skill.kind, "skill"),
             eq(skill.link, token),
             eq(workspace.publicLinks, true),
           ),
@@ -1103,6 +1212,7 @@ export async function linkedStack(tx: Db, token: string) {
   const members = await tx
     .selectDistinctOn([stackSkill.position], {
       position: stackSkill.position,
+      kind: skill.kind,
       reason: skill.reason,
       replacement: sql<
         string | null
@@ -1125,14 +1235,19 @@ export async function linkedStack(tx: Db, token: string) {
     .orderBy(stackSkill.position, desc(version.number));
   return { ...row, members };
 }
-export async function linkedFiles(tx: Db, id: string) {
+export async function linkedFiles(
+  tx: Db,
+  id: string,
+  kind: "skill" | "agent" | "mcp" = "skill",
+) {
   const files = await versionFiles(tx, id);
   return {
     files,
     attachments: await versionAttachments(tx, id),
-    instructions: files
-      .find((f) => f.path === "SKILL.md")!
-      .content.replace(header, ""),
+    instructions:
+      files
+        .find((f) => f.path === (kind === "agent" ? "AGENT.md" : "SKILL.md"))
+        ?.content.replace(header, "") ?? "",
   };
 }
 export async function setPublicLink(
@@ -1145,6 +1260,7 @@ export async function setPublicLink(
   return db.transaction(async (tx) => {
     await lockWorkspace(tx, a.workspaceId);
     const p = await skillPermission(tx, a, name, resource);
+    if (p.kind) requireSkill(name, p.kind);
     requireEdit(p.level, p);
     const [ws] = await tx
       .select()
@@ -1263,6 +1379,7 @@ export async function shareResource(
           set: { level },
         });
     }
+    return permission.kind;
   });
 }
 function windowStart(days: number) {
@@ -1310,15 +1427,9 @@ async function breakdown(
 export async function usageReport(db: Db, a: Access, days: number) {
   const p = await access(db, a),
     start = windowStart(days);
-  const rows = await skillSummaries(
-    db,
-    a,
-    false,
-    false,
-    undefined,
-    false,
-    start,
-  );
+  const rows = (
+    await skillSummaries(db, a, false, false, undefined, false, start)
+  ).filter((row) => row.kind === "skill");
   const topSkills = rows
     .filter((row) => row.uses)
     .sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0));

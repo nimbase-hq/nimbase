@@ -99,6 +99,7 @@ function summary(rows: Summary[]) {
           r.folder,
           r.skills + " skills",
           r.edits + " edits kept",
+          r.leftOut && r.leftOut + " left out",
           statuses[r.status],
           r.pr?.url,
           r.problem && r.problem + " Check GitHub access and retry.",

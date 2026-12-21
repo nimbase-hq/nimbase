@@ -1,3 +1,4 @@
+import { serverConfig, serverDocument } from "../shared/item-document.js";
 import { environmentFile, fileText } from "../shared/file-limits.js";
 import {
   hostPath,
@@ -587,7 +588,13 @@ export async function storedMemberFiles(db: Db, id: string, bodies = true) {
       ),
     )
     .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))
-    .where(and(eq(stackSkill.stackId, id), ne(skill.state, "archived")));
+    .where(
+      and(
+        eq(stackSkill.stackId, id),
+        eq(skill.kind, "skill"),
+        ne(skill.state, "archived"),
+      ),
+    );
   const files = rows.flatMap((f) =>
     memberFiles(exportFolder(f), [
       {
@@ -619,11 +626,27 @@ export async function storedMemberFiles(db: Db, id: string, bodies = true) {
   }
   return files;
 }
-export async function storedPluginSummary(db: Db, id: string) {
-  return pluginSummary([
-    ...(await storedSummaryFiles(db, id)),
-    ...(await storedMemberFiles(db, id, false)),
-  ]);
+export async function storedPluginSummary(
+  db: Db,
+  id: string,
+  hasServer = false,
+  agents: string[] = [],
+) {
+  const roots = await storedSummaryFiles(db, id);
+  const members = await storedMemberFiles(db, id, false);
+  if (!hasServer && !agents.length)
+    return pluginSummary([...roots, ...members]);
+  const files = new Map(
+    roots
+      .filter((f) => !marketplaceFile(f.path))
+      .map((f) => [hostPath(f.path), f as PluginFile]),
+  );
+  for (const manifest of manifests({ name: "", description: "" }))
+    if (!files.has(manifest.path)) files.set(manifest.path, manifest);
+  const paths = agents.map((name) => "agents/" + name + ".md");
+  if (hasServer) paths.push(".mcp.json", "mcp.json");
+  for (const path of paths) files.set(path, { path });
+  return pluginSummary([...files.values(), ...members]);
 }
 
 export async function storedRunningCode(
@@ -884,11 +907,33 @@ export function pluginSummary(files: PluginFile[]) {
 }
 
 type BundleMember = {
+  kind?: "skill" | "agent" | "mcp";
   name: string;
   folder?: string | null;
   files: { path: string; executable?: boolean; content: string }[];
   attachments?: Attachment[];
 };
+export function carriedMcpConfig(
+  content: string | undefined,
+  replaced: string[],
+) {
+  try {
+    const value = JSON.parse(content ?? "{}");
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      if (
+        value.mcpServers &&
+        typeof value.mcpServers === "object" &&
+        !Array.isArray(value.mcpServers)
+      ) {
+        for (const name of replaced) delete value.mcpServers[name];
+      } else delete value.mcpServers;
+      return value as { mcpServers?: Record<string, unknown> };
+    }
+  } catch {
+    return {};
+  }
+  return {};
+}
 export async function pluginBundle(
   db: Db,
   stack: { id: string; name: string; description: string; createdAt: Date },
@@ -921,38 +966,76 @@ export async function pluginBundle(
   }
   const attachments = stored.filter((f) => f.binary);
   const paths = new Set(stored.map((f) => hostPath(f.path)));
-  function add(path: string, value: unknown) {
-    if (!paths.has(path))
-      files.push({ path, content: JSON.stringify(value, null, 2) + "\n" });
-  }
   for (const { path, content } of manifests(stack))
     if (!paths.has(path)) files.push({ path, content });
-  if (!stored.length && !members.some((m) => m.folder != null)) {
-    const servers = new Map<string, string>();
-    for (const member of members)
+  const skills = members.filter((m) => !m.kind || m.kind === "skill");
+  const servers = members
+    .filter((m) => m.kind === "mcp")
+    .map((m) => ({
+      name: m.name,
+      server: serverDocument(
+        m.files.find((f) => f.path === "server.json")!.content,
+      ),
+    }));
+  const needs = new Map<string, string>();
+  if (
+    servers.length ||
+    (!stored.length && !skills.some((m) => m.folder != null))
+  ) {
+    for (const member of skills)
       for (const { name, mcp } of readNeeds(member.files))
         if (
           mcp?.startsWith("https://") &&
           !/\s/.test(mcp) &&
           URL.canParse(mcp) &&
-          !servers.has(name)
+          !needs.has(name)
         )
-          servers.set(name, safeMcpUrl(mcp));
-    if (servers.size) {
-      const config = (type: string) =>
-        Object.fromEntries(
-          [...servers].map(([name, url]) => [name, { type, url }]),
-        );
-      add("mcp.json", {
-        $schema: schema + "mcp.schema.json",
-        mcpServers: config("streamable-http"),
-      });
-      add(".mcp.json", { mcpServers: config("http") });
-    }
+          needs.set(name, safeMcpUrl(mcp));
   }
+  function replaceFile(path: string, content: string) {
+    const index = files.findIndex((f) => hostPath(f.path) === path);
+    if (index >= 0) files[index] = { path, content };
+    else files.push({ path, content });
+    const binary = attachments.findIndex((f) => hostPath(f.path) === path);
+    if (binary >= 0) attachments.splice(binary, 1);
+  }
+  for (const m of members.filter((m) => m.kind === "agent"))
+    replaceFile(
+      "agents/" + m.name + ".md",
+      m.files.find((f) => f.path === "AGENT.md")!.content,
+    );
+  if (servers.length || needs.size)
+    for (const path of ["mcp.json", ".mcp.json"]) {
+      const existing = files.find((f) => hostPath(f.path) === path);
+      const standard = path === "mcp.json";
+      const config = carriedMcpConfig(
+        existing?.content,
+        servers.map((s) => s.name),
+      );
+      const merged = {
+        ...(standard && { $schema: schema + "mcp.schema.json" }),
+        ...config,
+        mcpServers: {
+          ...Object.fromEntries(
+            [...needs].map(([name, url]) => [
+              name,
+              { type: standard ? "streamable-http" : "http", url },
+            ]),
+          ),
+          ...config?.mcpServers,
+          ...Object.fromEntries(
+            servers.map(({ name, server }) => [
+              name,
+              serverConfig(server, standard),
+            ]),
+          ),
+        },
+      };
+      replaceFile(path, JSON.stringify(merged, null, 2) + "\n");
+    }
   return [
     { name: prefix, files, attachments },
-    ...members.map((m) => ({
+    ...skills.map((m) => ({
       ...m,
       name: [prefix, exportFolder(m)].filter(Boolean).join("/"),
     })),

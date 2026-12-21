@@ -68,7 +68,12 @@ export function PluginFiles({
   fixture?: Record<string, string>;
   source: string;
 }) {
-  if (!summary?.paths.length) return null;
+  if (!summary?.paths.length)
+    return summary?.running?.description ? (
+      <p className="text-label text-ink-faint">
+        Runs code on your computer: {summary.running.description}.
+      </p>
+    ) : null;
   const runs = summary.running?.description;
   const extras = [
     summary.agents &&

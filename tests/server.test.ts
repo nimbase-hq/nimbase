@@ -2151,13 +2151,21 @@ test("migration keeps existing stacks on and changes the default for new stacks"
     expect(
       (
         await pg.query(
-          "select state,reason,replacement_id from skill where id='legacy'",
+          "select kind,state,reason,replacement_id from skill where id='legacy'",
         )
       ).rows,
-    ).toEqual([{ state: "active", reason: null, replacement_id: null }]);
+    ).toEqual([
+      { kind: "skill", state: "active", reason: null, replacement_id: null },
+    ]);
     expect((await pg.query("select id from automation_token")).rows).toEqual(
       [],
     );
+    await pg.exec(
+      "insert into skill(id,workspace_id,name,description) values ('old-client','w','old-client','Notes')",
+    );
+    expect(
+      (await pg.query("select kind from skill where id='old-client'")).rows,
+    ).toEqual([{ kind: "skill" }]);
     await insert("fresh");
     expect(
       (await pg.query("select name,default_on from stack order by name")).rows,

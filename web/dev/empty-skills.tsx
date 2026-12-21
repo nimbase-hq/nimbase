@@ -1,3 +1,4 @@
+import { Button } from "../components/ui/button";
 import { useNavigate, useParams } from "react-router";
 import { useState } from "react";
 import { EmptySkills } from "../components/empty-skills";
@@ -35,7 +36,9 @@ export default function EmptyPreview() {
     <PreviewShell title="Skills">
       <EmptySkills
         bring={() => navigate("/preview/skills/upload")}
-        create={() => navigate("/preview/new-skill")}
+        create={
+          <Button onClick={() => navigate("/preview/new-skill")}>New</Button>
+        }
         github={() => setGithub(true)}
       />
       {state === "upload" && (

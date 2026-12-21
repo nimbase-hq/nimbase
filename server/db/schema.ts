@@ -179,6 +179,9 @@ export const skill = pgTable(
   "skill",
   {
     id: id(),
+    kind: text({ enum: ["skill", "agent", "mcp"] })
+      .notNull()
+      .default("skill"),
     workspaceId: workspaceRef(),
     name: text().notNull(),
     description: text().notNull(),

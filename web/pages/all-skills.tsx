@@ -140,7 +140,9 @@ export function AllSkills() {
     refresh((v) => v + 1);
   }
   const navigate = useNavigate();
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState<"skill" | "agent" | "mcp" | null>(
+    null,
+  );
   const { data, error } = useResource("skills", skillList, revision);
   const [showArchived, setShowArchived] = useState(false);
   const archiveList = useResource("skills?archived=only", skillList, revision);
@@ -148,9 +150,19 @@ export function AllSkills() {
     (row) => row.state === "archived",
   );
   const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const kinds = ["skill", "agent", "mcp"];
+  const counts = kinds.map(
+    (k) => (data ?? []).filter((s) => (s.kind ?? "skill") === k).length,
+  );
+  const mixed = counts.filter(Boolean).length > 1;
+  const kind =
+    mixed && kinds.includes(params.get("kind") ?? "")
+      ? params.get("kind")!
+      : "";
   const matches = (row: z.infer<typeof skillList>[number]) => {
     const text = (row.name + " " + row.description).toLowerCase();
     return (
+      (!kind || (row.kind ?? "skill") === kind) &&
       (!stack || row.stacks?.includes(stack)) &&
       words.every((word) => text.includes(word)) &&
       (owner === "me"
@@ -175,45 +187,47 @@ export function AllSkills() {
     ? [...rows, ...archived.filter(matches)]
     : rows;
   const hasSkills = !!(data?.length || archived.length);
+  const newMenu = (
+    <Menu>
+      <MenuTrigger asChild>
+        <Button variant="primary">New</Button>
+      </MenuTrigger>
+      <MenuContent>
+        <MenuItem onSelect={() => setEditing("skill")}>Skill</MenuItem>
+        <MenuItem onSelect={() => setEditing("agent")}>Subagent</MenuItem>
+        <MenuItem onSelect={() => setEditing("mcp")}>MCP server</MenuItem>
+        <MenuSeparator />
+        <MenuItem onSelect={() => setImporting("zip")}>Upload a file</MenuItem>
+        <MenuItem onSelect={() => setImporting("github")}>
+          Import from a GitHub link
+        </MenuItem>
+        {session?.githubEnabled && session.workspace?.role === "admin" && (
+          <>
+            <MenuSeparator />
+            <MenuItem asChild>
+              <Link to="/integrations">Connect a GitHub repo</Link>
+            </MenuItem>
+          </>
+        )}
+      </MenuContent>
+    </Menu>
+  );
   return (
     <>
-      <PageHeader
-        actions={
-          hasSkills && (
-            <Menu>
-              <MenuTrigger asChild>
-                <Button variant="primary">New skill</Button>
-              </MenuTrigger>
-              <MenuContent>
-                <MenuItem onSelect={() => setEditing(true)}>
-                  Write a skill
-                </MenuItem>
-                <MenuItem onSelect={() => setImporting("zip")}>
-                  Upload a file
-                </MenuItem>
-                <MenuItem onSelect={() => setImporting("github")}>
-                  Import from a GitHub link
-                </MenuItem>
-                {session?.githubEnabled &&
-                  session.workspace?.role === "admin" && (
-                    <>
-                      <MenuSeparator />
-                      <MenuItem asChild>
-                        <Link to="/integrations">Connect a GitHub repo</Link>
-                      </MenuItem>
-                    </>
-                  )}
-              </MenuContent>
-            </Menu>
-          )
-        }
-      >
+      <PageHeader actions={hasSkills && newMenu}>
         <h1 className="text-lead font-medium">Skills</h1>
         {data && hasSkills && (
           <span className="text-label text-ink-faint">
-            {words.length || owner || stack
+            {words.length || owner || stack || kind
               ? rows.length + " of " + data.length
-              : data.length + (data.length === 1 ? " skill" : " skills")}
+              : data.length +
+                (counts[1] || counts[2]
+                  ? data.length === 1
+                    ? " item"
+                    : " items"
+                  : data.length === 1
+                    ? " skill"
+                    : " skills")}
           </span>
         )}
       </PageHeader>
@@ -245,6 +259,34 @@ export function AllSkills() {
                       })
                     }
                   />
+                  {mixed && (
+                    <Menu>
+                      <MenuTrigger aria-label="Kind">
+                        <span className="text-ink-faint">Kind</span>
+                        {{
+                          skill: "Skills",
+                          agent: "Subagents",
+                          mcp: "MCP servers",
+                        }[kind] ?? "All"}
+                      </MenuTrigger>
+                      <MenuContent>
+                        {["", ...kinds].map((k, i) => (
+                          <Fragment key={k}>
+                            {i === 1 && <MenuSeparator />}
+                            <MenuCheckboxItem
+                              checked={kind === k}
+                              onSelect={() => update({ kind: k })}
+                            >
+                              {["All", "Skills", "Subagents", "MCP servers"][i]}{" "}
+                              <span className="text-ink-faint">
+                                {i ? counts[i - 1] : data.length}
+                              </span>
+                            </MenuCheckboxItem>
+                          </Fragment>
+                        ))}
+                      </MenuContent>
+                    </Menu>
+                  )}
                   <Menu>
                     <MenuTrigger className="h-8" aria-label="Stack">
                       <span className="text-ink-faint">Stack</span>
@@ -329,7 +371,14 @@ export function AllSkills() {
                               className="after:absolute after:inset-0"
                               to={"/skills/" + row.name}
                             >
-                              {row.name}
+                              {row.name}{" "}
+                              {row.kind && row.kind !== "skill" && (
+                                <span className="text-ink-faint font-sans">
+                                  {row.kind === "agent"
+                                    ? "Subagent"
+                                    : "MCP server"}
+                                </span>
+                              )}
                               {row.source && (
                                 <GitHubMark
                                   className="text-ink-faint ml-2"
@@ -392,14 +441,20 @@ export function AllSkills() {
               ) : (
                 <EmptySkills
                   bring={connected ? bring : undefined}
-                  create={() => setEditing(true)}
+                  create={newMenu}
                   github={() => setImporting("github")}
                 />
               )}
               {archived.length > 0 && (
                 <div className="text-ink-faint mt-3">
                   {archived.length} archived{" "}
-                  {archived.length === 1 ? "skill" : "skills"}{" "}
+                  {archived.some((s) => s.kind && s.kind !== "skill")
+                    ? archived.length === 1
+                      ? "item"
+                      : "items"
+                    : archived.length === 1
+                      ? "skill"
+                      : "skills"}{" "}
                   <Button
                     variant="bare"
                     onClick={() => setShowArchived(!showArchived)}
@@ -424,7 +479,8 @@ export function AllSkills() {
       {message && <p role="status">{message}</p>}
       {editing && (
         <SkillEditor
-          close={() => setEditing(false)}
+          kind={editing}
+          close={() => setEditing(null)}
           saved={(s) => navigate("/skills/" + s.name)}
         />
       )}

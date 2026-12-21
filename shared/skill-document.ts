@@ -21,11 +21,16 @@ export function editDocument(
   name: string,
   description: string,
   body: string,
+  optional?: { tools?: string; model?: string },
 ) {
   const match = header.exec(content);
   const doc = match?.index === 0 ? frontMatter(match[1]) : new Document({});
   doc.set("name", name);
   doc.set("description", description);
+  for (const [key, value] of Object.entries(optional ?? {})) {
+    if (value) doc.set(key, value);
+    else doc.delete(key);
+  }
   return render(doc, (match?.index === 0 ? (match[2] ?? "") : "\n") + body);
 }
 function shorten(value: string) {

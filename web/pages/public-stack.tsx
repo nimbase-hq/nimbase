@@ -1,3 +1,4 @@
+import { serverDocument } from "../../shared/item-document";
 import { Checkbox } from "../components/ui/checkbox";
 import {
   PluginFiles,
@@ -15,8 +16,9 @@ import { Card } from "../components/ui/card";
 import { Dialog, DialogContent, DialogFooter } from "../components/ui/dialog";
 import { Input } from "../components/ui/input";
 import { SkillChecklistRow } from "../components/import-skill";
-import { Files, publicSkill } from "./skill";
+import { Files, publicSkill, ServerSetup } from "./skill";
 const memberSchema = publicSkill.pick({
+  kind: true,
   name: true,
   description: true,
   version: true,
@@ -38,6 +40,10 @@ const preview = z.object({
   admin: z.boolean().optional(),
   local: z.boolean(),
   taken: z.array(z.string()),
+});
+const selectionReview = z.object({
+  selection: z.string(),
+  running: pluginSummary.shape.running.unwrap(),
 });
 const unavailable = (
   <main className="grid min-h-[80dvh] place-content-center gap-2 text-center">
@@ -107,8 +113,11 @@ function Page({ token, member }: { token: string; member?: string }) {
                     <p>{data.description}</p>
                     <div className="flex flex-wrap items-center gap-3">
                       <div className="text-ink-faint mr-auto">
-                        {data.skills.length} skills · Updated{" "}
-                        {ago(data.updatedAt)}
+                        {data.skills.length}{" "}
+                        {data.skills.some((s) => s.kind && s.kind !== "skill")
+                          ? "items"
+                          : "skills"}{" "}
+                        · Updated {ago(data.updatedAt)}
                         <PluginFiles summary={data.pluginFiles} source={path} />
                       </div>
                       <Download path={path} />
@@ -147,7 +156,14 @@ function Page({ token, member }: { token: string; member?: string }) {
                                 className="after:absolute after:inset-0"
                                 to={base + "/" + s.name}
                               >
-                                {s.name}
+                                {s.name}{" "}
+                                {s.kind && s.kind !== "skill" && (
+                                  <span className="text-ink-faint">
+                                    {s.kind === "agent"
+                                      ? "Subagent"
+                                      : "MCP server"}
+                                  </span>
+                                )}
                               </Link>
                             </td>
                             <td>{s.description}</td>
@@ -185,10 +201,19 @@ function Member({ path, position }: { path: string; position: string }) {
             <span>
               {retirementNote(data, true) || "v" + data.semver} · {position}
             </span>
-            <Download path={path} />
+            {(!data.kind || data.kind === "skill") && <Download path={path} />}
           </div>
           <div className="grid gap-3">
-            <Files data={data} source={path} />
+            {data.kind === "mcp" ? (
+              <ServerSetup
+                name={data.name}
+                server={serverDocument(data.files[0].content)}
+              />
+            ) : data.kind === "agent" ? (
+              <p className="whitespace-pre-wrap">{data.instructions}</p>
+            ) : (
+              <Files data={data} source={path} />
+            )}
           </div>
         </>
       );
@@ -208,7 +233,19 @@ function Add({
     [name, rename] = useState(data.name),
     [open, show] = useState(false);
   const [allow, setAllow] = useState(false);
-  const running = data.pluginFiles?.running;
+  const partial = names.length > 0 && names.length !== data.skills.length;
+  const selection = new URLSearchParams(
+    names.map((name) => ["member", name]),
+  ).toString();
+  const review = useResource(
+    open && partial ? path + "?" + selection : null,
+    selectionReview,
+  );
+  const running = partial
+    ? review.data?.selection === selection
+      ? review.data.running
+      : undefined
+    : data.pluginFiles?.running;
   const action = useAction();
   if (error) return <span role="alert">{error}</span>;
   if (info?.local)
@@ -249,11 +286,12 @@ function Add({
                 busy={action.busy}
                 checked={names.includes(s.name)}
                 label={info?.taken.includes(s.name) ? "Name taken" : undefined}
-                onToggle={(on) =>
+                onToggle={(on) => {
+                  setAllow(false);
                   select(
                     on ? [...names, s.name] : names.filter((n) => n !== s.name),
-                  )
-                }
+                  );
+                }}
               />
             ))}
           </div>
@@ -274,13 +312,16 @@ function Add({
               )}
             </>
           )}
-          {action.error && <p role="alert">{action.error}</p>}
+          {(action.error || (partial && review.error)) && (
+            <p role="alert">{action.error || review.error}</p>
+          )}
           <DialogFooter className="justify-end gap-2">
             <Button onClick={() => show(false)}>Cancel</Button>
             <Button
               variant="primary"
               disabled={
                 action.busy ||
+                (partial && !running) ||
                 !names.length ||
                 !name ||
                 (!!running?.fingerprint && !allow)

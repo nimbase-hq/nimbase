@@ -234,7 +234,8 @@ test("creates the first skill, reads markdown and switches files", async () => {
   const fetch = serve(session);
   const user = await open();
   expect(await screen.findByText("No skills yet")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "New skill" }));
+  await user.click(screen.getByRole("button", { name: "New" }));
+  await user.click(screen.getByRole("menuitem", { name: "Skill" }));
   const name = screen.getByPlaceholderText("code-review");
   await user.type(name, "-Code _Review! ");
   expect((name as HTMLInputElement).value).toBe("-code-review-");
@@ -652,7 +653,7 @@ test("agent sign-in resumes before workspace creation", async () => {
 test("imports selected skills through the New skill menu", async () => {
   const fetch = serve(session, [detail]);
   const user = await open();
-  await user.click(await screen.findByRole("button", { name: "New skill" }));
+  await user.click(await screen.findByRole("button", { name: "New" }));
   await user.click(
     screen.getByRole("menuitem", { name: "Import from a GitHub link" }),
   );
@@ -697,7 +698,7 @@ test("uploads one zipped skill folder and reports binary files", async () => {
   const { zipSync, strToU8 } = await import("fflate");
   const fetch = serve(session, [detail]);
   const user = await open();
-  await user.click(await screen.findByRole("button", { name: "New skill" }));
+  await user.click(await screen.findByRole("button", { name: "New" }));
   await user.click(screen.getByRole("menuitem", { name: "Upload a file" }));
   const bytes = zipSync({
     "notes/SKILL.md": strToU8(
@@ -1194,7 +1195,7 @@ test.each([409, 500, 200])(
     const { zipSync, strToU8 } = await import("fflate");
     const fetch = serve(session, [detail]);
     const user = await open();
-    await user.click(await screen.findByRole("button", { name: "New skill" }));
+    await user.click(await screen.findByRole("button", { name: "New" }));
     await user.click(screen.getByRole("menuitem", { name: "Upload a file" }));
     const files = Object.fromEntries(
       ["notes", "draft", "review"].map((name) => [

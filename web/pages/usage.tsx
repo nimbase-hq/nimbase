@@ -59,7 +59,18 @@ export function UsesHeader({
     </TableHead>
   );
 }
-export function UsageCells({ row }: { row: Pick<Row, "uses" | "lastUsed"> }) {
+export function UsageCells({
+  row,
+}: {
+  row: Pick<Row, "uses" | "lastUsed"> & { kind?: string };
+}) {
+  if (row.kind && row.kind !== "skill")
+    return (
+      <>
+        <TableCell className="text-ink-faint text-right">–</TableCell>
+        <TableCell className="text-ink-faint">–</TableCell>
+      </>
+    );
   return (
     <>
       <TableCell

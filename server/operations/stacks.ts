@@ -4,6 +4,8 @@ import { eq } from "drizzle-orm";
 import { operation } from "./define.js";
 import { stack, skill, githubRepo } from "../db/schema.js";
 import {
+  kindNames,
+  kindCount,
   heldNotice,
   skillName,
   description,
@@ -44,7 +46,18 @@ export const stackOperations = [
           [
             s.name,
             s.on ? "on" : "off",
-            s.skillCount + (s.skillCount === 1 ? " skill" : " skills"),
+            s.agentCount || s.mcpCount
+              ? [
+                  kindCount(
+                    "skill",
+                    s.skillCount - (s.agentCount ?? 0) - (s.mcpCount ?? 0),
+                  ),
+                  kindCount("agent", s.agentCount ?? 0),
+                  kindCount("mcp", s.mcpCount ?? 0),
+                ]
+                  .filter((c) => !c.startsWith("0 "))
+                  .join(" · ")
+              : kindCount("skill", s.skillCount),
             "you can " + s.level,
             s.description,
             ...(s.isNew ? ["new"] : []),
@@ -96,11 +109,25 @@ export const stackOperations = [
               " at " +
               s.origin.sha?.slice(0, 7),
           );
+        const mixed = s.skills.some((v) => v.kind && v.kind !== "skill");
         lines.push(
           ...(s.skills.length
             ? [
-                "Skills, in order:",
-                ...s.skills.map((v, i) => i + 1 + ". " + skillLine(v)),
+                mixed ? "Items, in order:" : "Skills, in order:",
+                ...s.skills.map(
+                  (v, i) =>
+                    i +
+                    1 +
+                    ". " +
+                    skillLine(v) +
+                    (v.kind === "agent"
+                      ? " · Subagent"
+                      : v.kind === "mcp"
+                        ? " · MCP server"
+                        : mixed
+                          ? " · skill"
+                          : ""),
+                ),
               ]
             : ["No skills yet."]),
         );
@@ -219,7 +246,7 @@ export const stackOperations = [
     title: "Delete a skill, stack or team",
     effect: "replace",
     description:
-      "Delete a skill, stack or team when the person asks. This cannot be undone.",
+      "Delete a skill, stack or team when the person asks. Use kind skill for a named skill, subagent or MCP server. This cannot be undone.",
     input: z.object({
       kind: z
         .enum(["skill", "stack", "team"])
@@ -253,7 +280,7 @@ export const stackOperations = [
         await deleteResource(tx, resource, p);
         return (
           "Deleted the " +
-          kind +
+          (p.kind ? kindNames[p.kind] : kind) +
           " " +
           name +
           "." +

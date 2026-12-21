@@ -1,8 +1,15 @@
 import { heldNotice, runningGroups } from "../shared/skills.js";
-import { replacePluginFiles, storedPluginSummary } from "./plugin-files.js";
+import {
+  pluginBundle,
+  runningCode,
+  storedMemberFiles,
+  replacePluginFiles,
+  storedPluginSummary,
+} from "./plugin-files.js";
 import { z } from "zod";
 import { eq, and, or, inArray, count, sql } from "drizzle-orm";
 import {
+  detail,
   access,
   skillPermission,
   skillSummaries,
@@ -125,6 +132,29 @@ export async function stackDetail(
     ).map((s) => [s.name, s]),
   );
   const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
+  const pluginFiles = await storedPluginSummary(tx, p.id);
+  if (skills.some((s) => s.kind && s.kind !== "skill")) {
+    const policy = await access(tx, a);
+    const visible = new Set(skills.map((s) => s.name));
+    const [root] = await pluginBundle(
+      tx,
+      row,
+      await Promise.all(
+        names
+          .filter((m) => visible.has(m.name))
+          .map(async (m) => ({
+            ...(await detail(tx, policy, m.name)),
+            folder: m.folder,
+          })),
+      ),
+    );
+    const { summary, description, fingerprint } = runningCode([
+      ...root.files,
+      ...(root.attachments ?? []),
+      ...(await storedMemberFiles(tx, p.id, false)),
+    ]);
+    pluginFiles.running = { summary, description, fingerprint };
+  }
   const held =
     row.heldFingerprint &&
     z
@@ -157,7 +187,7 @@ export async function stackDetail(
             ...held,
           }
         : undefined,
-    pluginFiles: await storedPluginSummary(tx, p.id),
+    pluginFiles,
     name: row.name,
     description: row.description,
     connection: row.repoId
@@ -215,17 +245,24 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
     async (tx) => {
       const p = await access(tx, a, stack);
       const visible = await access(tx, a);
-      const visibleCount = tx
-        .select({ total: count() })
-        .from(stackSkill)
-        .innerJoin(skill, eq(skill.id, stackSkill.skillId))
-        .where(
-          and(
-            eq(stackSkill.stackId, stack.id),
-            sql`${skill.state} <> 'archived'`,
-            visible.scope,
-          ),
-        );
+      const visibleCount = (
+        kind?: z.infer<typeof api.itemKind>,
+        names = false,
+      ) =>
+        tx
+          .select({
+            total: names ? sql<string[]>`array_agg(${skill.name})` : count(),
+          })
+          .from(stackSkill)
+          .innerJoin(skill, eq(skill.id, stackSkill.skillId))
+          .where(
+            and(
+              eq(stackSkill.stackId, stack.id),
+              sql`${skill.state} <> 'archived'`,
+              visible.scope,
+              kind ? eq(skill.kind, kind) : undefined,
+            ),
+          );
       const rows = await tx
         .select({
           id: stack.id,
@@ -238,20 +275,29 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
           creator: user.name,
           originUrl: stack.originUrl,
           ...(includeConnection
-            ? { connected: sql<boolean>`${stack.repoId} is not null` }
+            ? {
+                connected: sql<boolean>`${stack.repoId} is not null`,
+                agentNames: sql<
+                  string[]
+                >`coalesce((${visibleCount("agent", true)}),array[]::text[])`,
+                mcpCount: sql<number>`(${visibleCount("mcp")})`.mapWith(Number),
+              }
             : {}),
-          skillCount: sql<number>`(${visibleCount})`.mapWith(Number),
+          skillCount: sql<number>`(${visibleCount()})`.mapWith(Number),
         })
         .from(stack)
         .leftJoin(user, eq(user.id, stack.createdBy))
         .where(p.scope)
         .orderBy(stack.name);
       return Promise.all(
-        rows.map(async ({ id, held, ...row }) => ({
+        rows.map(async ({ id, held, agentNames, ...row }) => ({
           ...row,
           ...(includeConnection
             ? {
-                runs: (await storedPluginSummary(tx, id)).running.description,
+                agentCount: agentNames?.length ?? 0,
+                runs: (
+                  await storedPluginSummary(tx, id, !!row.mcpCount, agentNames)
+                ).running.description,
                 held: held ? heldNotice(JSON.parse(held).groups) : undefined,
               }
             : {}),
@@ -342,6 +388,7 @@ export async function stackMembers(db: Db, id: string, publish = false) {
   return db
     .select({
       name: skill.name,
+      kind: skill.kind,
       skillId: skill.id,
       folder: stackSkill.folder,
       state: skill.state,

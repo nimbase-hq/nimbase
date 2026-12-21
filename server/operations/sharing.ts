@@ -4,7 +4,7 @@ import {
   updateStackFromSource,
 } from "../imports.js";
 import { z } from "zod";
-import { heldNotice, skillName } from "../../shared/skills.js";
+import { kindNames, heldNotice, skillName } from "../../shared/skills.js";
 import { skill, stack } from "../db/schema.js";
 import { setPublicLink, shareResource, SkillError } from "../skills.js";
 import { operation } from "./define.js";
@@ -43,7 +43,7 @@ export const sharingOperations = [
         .describe("Use or edit access, or none to remove the grant."),
     }),
     run: async ({ db, access }, { kind, name, with: target, level }) => {
-      await shareResource(
+      const itemKind = await shareResource(
         db,
         access,
         name,
@@ -51,6 +51,8 @@ export const sharingOperations = [
         level,
         kind === "skill" ? skill : stack,
       );
+      if (itemKind && itemKind !== "skill")
+        name = "the " + kindNames[itemKind] + " " + name;
       return level === "none"
         ? target + " no longer has access to " + name + "."
         : target + " can now " + level + " " + name + ".";

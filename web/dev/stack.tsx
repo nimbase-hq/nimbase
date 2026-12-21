@@ -41,7 +41,7 @@ export default function Stack() {
             </div>
             <p>The six skills every Brackenmoor engineer starts with.</p>
           </div>
-          <Button>Add skill</Button>
+          <Button>Add</Button>
           <Button variant="primary">Share</Button>
         </header>
         <div className="flex flex-col items-start gap-8 lg:flex-row">

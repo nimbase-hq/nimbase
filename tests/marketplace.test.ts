@@ -261,6 +261,24 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
       await request("stacks/" + name, "PUT", { skills: [skill] });
       if (name !== "private") await share(name);
     }
+    await request("skills/reviewer/item", "POST", {
+      kind: "agent",
+      name: "reviewer",
+      description: "Review",
+      instructions: "Read carefully.",
+    });
+    await request("skills/tracker/item", "POST", {
+      kind: "mcp",
+      name: "tracker",
+      server: {
+        description: "Track",
+        secrets: [],
+        url: "https://tracker.example/mcp",
+      },
+    });
+    await request("stacks/kit", "PUT", {
+      skills: ["guide", "reviewer", "tracker"],
+    });
     const [imported] = await db.client
       .select()
       .from(stack)
@@ -350,6 +368,16 @@ test("publishes workspace stacks together and reconciles marketplace edits", asy
         content: "run",
       }),
     );
+    expect(proposal["plugins/kit/agents/reviewer.md"]).toContain(
+      "Read carefully.",
+    );
+    for (const [path, type] of [
+      ["mcp.json", "streamable-http"],
+      [".mcp.json", "http"],
+    ])
+      expect(
+        JSON.parse(proposal["plugins/kit/" + path]).mcpServers.tracker,
+      ).toEqual({ type, url: "https://tracker.example/mcp" });
     expect(proposal["plugins/imported/hooks/start"]).toBe("run");
     expect(
       proposal["plugins/kit/.claude-plugin/marketplace.json"],

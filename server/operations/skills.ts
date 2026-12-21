@@ -67,7 +67,7 @@ export const skillOperations = [
           .where(eq(stackTable.id, p.id));
         off = !state.on;
       }
-      const skills = await listSkills(db, a, false);
+      const skills = await listSkills(db, a, false, false, "catalog");
       const all = skills.filter((s) =>
         stack ? s.stacks?.includes(stack) : s.reachesAgents || s.offStack,
       );
@@ -238,7 +238,7 @@ export const skillOperations = [
     run: ({ db, access: a, origin, secret }, { name, version, file }) =>
       db.transaction(
         async (tx) => {
-          const current = await readSkill(tx, a, name);
+          const current = await readSkill(tx, a, name, "inspect");
           const note = retirementNote(current, true);
           const selected = version
             ? await historyVersion(tx, current.skillId, version)
@@ -377,7 +377,7 @@ export const skillOperations = [
       );
       const notes = saveNotes(
         saved,
-        await listSkills(db, a, false).catch(() => []),
+        await listSkills(db, a, false, false, "catalog").catch(() => []),
       );
       return (
         "Saved v" +

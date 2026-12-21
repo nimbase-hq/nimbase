@@ -1,3 +1,10 @@
+import { hostPath } from "../shared/repo-shape.js";
+import { header } from "../shared/skill-document.js";
+import {
+  agentMetadata,
+  itemInput,
+  serverDocument,
+} from "../shared/item-document.js";
 import {
   automationReads,
   listTokens,
@@ -13,6 +20,7 @@ import {
 } from "./marketplace.js";
 import { zipArchive } from "./public-import.js";
 import {
+  carriedMcpConfig,
   pluginBundle,
   storedPluginFiles,
   publicPluginFiles,
@@ -25,6 +33,7 @@ import { stackPluginFile } from "./db/schema.js";
 import { downloadCredential } from "./uploads.js";
 import {
   blobStore,
+  digest,
   resolveText,
   prepareUploads,
   sweepUploads,
@@ -532,7 +541,7 @@ export function createApp(
     const workspace = await currentWorkspace(claims.userId);
     if (workspace?.id !== claims.workspaceId)
       throw new SkillError(404, "Skill not found.");
-    const live = await readSkill(db, claims, claims.name);
+    const live = await readSkill(db, claims, claims.name, "inspect");
     if (live.skillId !== claims.skillId)
       throw new SkillError(404, "Skill not found.");
     const version = await historyVersion(db, live.skillId, claims.version);
@@ -715,15 +724,79 @@ export function createApp(
     return Response.json({ content: text.content });
   }
   app.get("/api/public/stacks/:token/plugin-file", (c) =>
-    db.transaction(async (tx) =>
-      pluginFile(
-        tx,
-        (await linkedStack(tx, c.req.param("token"))).id,
-        c.req.query("path"),
-        c.req.query("download") === "1",
-      ),
-    ),
+    db.transaction(async (tx) => {
+      const source = await linkedStack(tx, c.req.param("token"));
+      const path = c.req.query("path");
+      const download = c.req.query("download") === "1";
+      if (source.members.some((m) => m.kind !== "skill")) {
+        const [root] = await publicBundle(tx, source);
+        const file = root.files.find((f) => f.path === path);
+        if (file)
+          return download
+            ? new Response(file.content, {
+                headers: {
+                  "Content-Type": "application/octet-stream",
+                  "Content-Disposition": "attachment",
+                },
+              })
+            : Response.json({ content: file.content });
+        if (!root.attachments?.some((f) => f.path === path))
+          throw new SkillError(404, "File not found.");
+      }
+      return pluginFile(tx, source.id, path, download);
+    }),
   );
+  async function publicBundle(
+    tx: Db,
+    source: Awaited<ReturnType<typeof linkedStack>>,
+  ) {
+    const { members } = source;
+    return await pluginBundle(
+      tx,
+      source,
+      await Promise.all(
+        members.map(async (m) => ({
+          name: m.name,
+          kind: m.kind,
+          folder: m.folder,
+          files: await versionFiles(tx, m.id),
+          attachments: await versionAttachments(tx, m.id),
+        })),
+      ),
+    );
+  }
+  async function publicRoots(
+    tx: Db,
+    source: Awaited<ReturnType<typeof linkedStack>>,
+    generated = source.members.some((m) => m.kind !== "skill"),
+  ) {
+    if (!generated) return publicPluginFiles(tx, source.id);
+    const [root] = await publicBundle(tx, source);
+    return [
+      ...root.files.map((f) => ({
+        ...f,
+        hash: digest(Buffer.from(f.content)),
+      })),
+      ...(root.attachments ?? []),
+    ];
+  }
+  async function copyReview(
+    tx: Db,
+    source: Awaited<ReturnType<typeof linkedStack>>,
+    members: typeof source.members,
+  ) {
+    const folders = new Set(members.map((m) => m.folder ?? "skills/" + m.name));
+    return runningCode([
+      ...(await publicRoots(
+        tx,
+        { ...source, members },
+        source.members.some((m) => m.kind !== "skill"),
+      )),
+      ...(await storedMemberFiles(tx, source.id)).filter((f) =>
+        folders.has(f.folder!),
+      ),
+    ]);
+  }
   for (const suffix of [
     "",
     "/download",
@@ -740,6 +813,7 @@ export function createApp(
             const row = members.find((m) => m.name === member);
             if (!row) throw new SkillError(404, "This link is not available.");
             const value = {
+              ...(row.kind !== "skill" && { kind: row.kind }),
               name: row.name,
               description: row.description,
               version: row.version,
@@ -750,34 +824,19 @@ export function createApp(
                 replacement: row.replacement,
               }),
               createdAt: row.createdAt,
-              ...(await linkedFiles(tx, row.id)),
+              ...(await linkedFiles(tx, row.id, row.kind)),
             };
             return suffix.endsWith("/download")
               ? download(value)
               : streamedJson(value);
           }
-          if (suffix)
-            return archive(
-              name,
-              await pluginBundle(
-                tx,
-                source,
-                await Promise.all(
-                  members.map(async (m) => ({
-                    name: m.name,
-                    folder: m.folder,
-                    files: await versionFiles(tx, m.id),
-                    attachments: await versionAttachments(tx, m.id),
-                  })),
-                ),
-              ),
-            );
+          if (suffix) return archive(name, await publicBundle(tx, source));
           return c.json({
             name,
             description,
             workspace,
             pluginFiles: pluginSummary([
-              ...(await publicPluginFiles(tx, source.id)),
+              ...(await publicRoots(tx, source)),
               ...(await storedMemberFiles(tx, source.id)),
             ]),
             updatedAt: members.reduce(
@@ -785,6 +844,7 @@ export function createApp(
               source.createdAt,
             ),
             skills: members.map((m) => ({
+              ...(m.kind !== "skill" && { kind: m.kind }),
               name: m.name,
               description: m.description,
               version: m.version,
@@ -2023,6 +2083,23 @@ export function createApp(
                 .from(stack)
                 .where(and(eq(stack.id, source.id), policy.scope))
             ).length > 0;
+          const selection = c.req.queries("member");
+          if (selection) {
+            const members = source.members.filter(
+              (m) => selection.includes(m.name) && !taken.includes(m.name),
+            );
+            const { fingerprint, description, summary } = await copyReview(
+              tx,
+              source,
+              members,
+            );
+            return c.json({
+              selection: new URLSearchParams(
+                selection.map((name) => ["member", name]),
+              ).toString(),
+              running: { fingerprint, description, summary },
+            });
+          }
           return c.json({ taken, open, local, admin: policy.admin });
         }
         if (local) throw new SkillError(403, "Choose a different workspace.");
@@ -2048,21 +2125,13 @@ export function createApp(
           description: source.description,
         });
         const carried = await publicPluginFiles(tx, source.id);
-        const members = await storedMemberFiles(tx, source.id);
-        const running = runningCode([...carried, ...members]);
-        if (running.fingerprint) {
+        const acceptedSource = await copyReview(tx, source, selected);
+        if (acceptedSource.fingerprint) {
           if (!policy.admin || !input.allow_code)
             throw new SkillError(403, "An admin needs to allow this code.");
-          if (input.fingerprint !== running.fingerprint)
+          if (input.fingerprint !== acceptedSource.fingerprint)
             throw new SkillError(409, "The stack changed. Open it again.");
         }
-        const folders = new Set(
-          selected.map((m) => m.folder ?? "skills/" + m.name),
-        );
-        const acceptedSource = runningCode([
-          ...carried,
-          ...members.filter((f) => folders.has(f.folder)),
-        ]);
         await tx
           .update(stack)
           .set({
@@ -2072,25 +2141,62 @@ export function createApp(
               : {}),
           })
           .where(eq(stack.id, created.id));
-        if (carried.length)
-          await tx.insert(stackPluginFile).values(
-            carried.map((f) => ({
-              stackId: created.id,
-              modeKnown: f.executable !== undefined,
-              executable: f.executable,
-              path: f.path,
-              blobHash: f.hash,
-            })),
-          );
+        const agents = new Set(
+          selected
+            .filter((m) => m.kind === "agent")
+            .map((m) => "agents/" + m.name + ".md"),
+        );
+        const servers = selected
+          .filter((m) => m.kind === "mcp")
+          .map((m) => m.name);
+        for (const f of carried) {
+          const path = hostPath(f.path);
+          if (agents.has(path)) continue;
+          let hash = f.hash;
+          if (servers.length && (path === ".mcp.json" || path === "mcp.json")) {
+            const original = await blobStore(tx).get(hash);
+            const config = carriedMcpConfig(original.toString(), servers);
+            const bytes = Buffer.from(JSON.stringify(config, null, 2) + "\n");
+            hash = digest(bytes);
+            await blobStore(tx).put(hash, bytes);
+          }
+          await tx.insert(stackPluginFile).values({
+            stackId: created.id,
+            path: f.path,
+            modeKnown: f.executable !== undefined,
+            executable: f.executable,
+            blobHash: hash,
+          });
+        }
         for (const [position, m] of selected.entries()) {
           const files = await versionFiles(tx, m.id);
-          await saveSkill(tx, a, m.name, {
-            kind: "files",
-            files,
-            attachments: await versionAttachments(tx, m.id),
-            createOnly: true,
-            message: "Copied from " + source.workspace + " / " + source.name,
-          });
+          if (m.kind !== "skill") {
+            const content = files[0].content;
+            const input =
+              m.kind === "agent"
+                ? {
+                    kind: m.kind,
+                    ...agentMetadata(content),
+                    instructions: content.replace(header, ""),
+                  }
+                : {
+                    kind: m.kind,
+                    name: m.name,
+                    server: serverDocument(content),
+                  };
+            await saveSkill(tx, a, m.name, {
+              kind: "item",
+              create: true,
+              input,
+            });
+          } else
+            await saveSkill(tx, a, m.name, {
+              kind: "files",
+              files,
+              attachments: await versionAttachments(tx, m.id),
+              createOnly: true,
+              message: "Copied from " + source.workspace + " / " + source.name,
+            });
           const [added] = await tx
             .select({ id: skill.id })
             .from(skill)
@@ -2248,6 +2354,20 @@ export function createApp(
       ),
     );
   });
+  for (const method of ["post", "put"] as const)
+    app[method]("/api/skills/:name/item", async (c) => {
+      const input = await body(c, itemInput);
+      if (input.name !== c.req.param("name"))
+        throw new SkillError(400, "Item name does not match.");
+      return c.json(
+        await saveSkill(db, c.get("access"), input.name, {
+          kind: "item",
+          input,
+          create: method === "post",
+        }),
+        method === "post" ? 201 : 200,
+      );
+    });
   app.post("/api/skills", async (c) => {
     const input = await body(c, api.createSkill);
     return c.json(
@@ -2597,7 +2717,9 @@ export function createApp(
             return updatedPermission
               ? api.skillAccess.parse({
                   ...updatedPermission,
-                  publicLinks: ws.publicLinks,
+                  publicLinks:
+                    ws.publicLinks &&
+                    (!permission.kind || permission.kind === "skill"),
                   grants: [
                     ...grants,
                     ...pending.map((p) => ({
@@ -2664,6 +2786,8 @@ export function createApp(
           .select()
           .from(skill)
           .where(eq(skill.id, replacement.id));
+        if (row.kind !== p.kind)
+          throw new SkillError(400, "Choose a replacement of the same kind.");
         if (row.id === p.id || row.state === "archived")
           throw new SkillError(
             400,
@@ -2868,7 +2992,7 @@ export function createApp(
           false,
           false,
           names,
-          !!c.get("connector"),
+          c.get("connector") ? true : "catalog",
           undefined,
           "show",
         );

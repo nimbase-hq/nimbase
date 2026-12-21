@@ -117,7 +117,15 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       ).status,
     ).toBe(200);
     await owner.request("stacks", "POST", { name: "kit", description: "Kit" });
-    await owner.request("stacks/kit", "PUT", { skills: ["guide", "notes"] });
+    await owner.request("skills/reviewer/item", "POST", {
+      kind: "agent",
+      name: "reviewer",
+      description: "Review",
+      instructions: "Inspect.",
+    });
+    await owner.request("stacks/kit", "PUT", {
+      skills: ["guide", "notes", "reviewer"],
+    });
     const repos = ["ledger-api", "archive", "broken"].map((name, i) => ({
       id: i + 1,
       full_name: "brackenmoor/" + name,
@@ -276,6 +284,10 @@ test("delivers and reconciles stack copies through pull requests", async () => {
       stack: "kit",
       repos: ["brackenmoor/missing", repos[2].full_name, repos[0].full_name],
     });
+    expect(Object.keys(files).some((path) => path.includes("reviewer"))).toBe(
+      false,
+    );
+    expect(added).toContain("1 left out");
     expect(added).toContain("brackenmoor/missing · Repo unavailable");
     expect(added).toContain("https://example.org/pulls/1");
     expect(added).toContain("merge them in GitHub");
@@ -381,11 +393,14 @@ test("delivers and reconciles stack copies through pull requests", async () => {
         headers: { cookie: owner.cookie, "content-type": "application/json" },
         body: JSON.stringify({ state }),
       });
+    await owner.request("stacks/kit", "PUT", { skills: ["guide", "notes"] });
     const content = files[path];
     for (const state of ["archived", "active"]) {
       expect((await setState(state)).status).toBe(200);
       await Promise.all(tasks.splice(0));
       expect((await status()).status).toBe("open");
+      if (state === "archived")
+        expect(patches.get(ledgerPull)?.body).not.toContain("left out");
       await accept();
       expect(files[path]).toBe(state === "archived" ? undefined : content);
     }

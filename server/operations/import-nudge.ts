@@ -12,6 +12,7 @@ export async function importNudge(db: Db, a: Access, hasOwnSkills?: boolean) {
         .from(skill)
         .where(
           and(
+            eq(skill.kind, "skill"),
             eq(skill.workspaceId, a.workspaceId),
             eq(skill.createdBy, a.userId),
           ),
