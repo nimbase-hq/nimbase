@@ -24,6 +24,7 @@ const options = {
   only: { ...string, placeholder: "<name,name>" },
   frozen: boolean,
   target: { ...string, placeholder: "<dir>", multiple: true as const },
+  agent: { ...string, multiple: true as const, placeholder: "<id>" },
   stack: { ...string, placeholder: "<stack>" },
 };
 export const compatibilityFlags = {
@@ -83,6 +84,7 @@ function command(
 export const commands = [
   command("login", "Report or establish a sign-in.", "", ["url"]),
   command("logout", "Sign out on this laptop."),
+  command("agents", "List detected coding agents."),
   command("status", "Compare local and team skills."),
   command("sync", "Bring local skills up to date.", "", ["yes", "quiet"]),
   command("auto-sync", "Configure automatic sync.", "", ["off"]),
@@ -101,7 +103,7 @@ export const commands = [
     "add",
     "Add project skills.",
     "<name>[@<version>]...",
-    ["stack", "target"],
+    ["stack", "target", "agent"],
     true,
   ),
   command(

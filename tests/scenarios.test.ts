@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { test, expect } from "vitest";
+import { test, expect, vi } from "vitest";
 import { Ajv } from "ajv";
 import schema from "./schemas/cli.schema.json" with { type: "json" };
 import { run } from "../cli/run.js";
@@ -10,6 +10,10 @@ import { commands, rootOptions, usage, codes } from "../cli/commands.js";
 import { guides } from "../server/mcp/guide.js";
 import { app, connection, person } from "./app.js";
 
+vi.mock("node:fs/promises", async (load) => {
+  const original = await load<typeof fs>();
+  return { ...original, symlink: vi.fn(original.symlink) };
+});
 async function session(oauth = false) {
   const owner = await person("Fern", randomUUID() + "@ridge.example");
   await owner.request("workspaces", "POST", { name: "Ridge" });
@@ -39,7 +43,8 @@ async function session(oauth = false) {
   );
   async function setup(line: string) {
     const [action, name] = line.split(" ");
-    if (action === "checkout") {
+    if (action === "agent") await fs.mkdir(join(home, name));
+    else if (action === "checkout") {
       const fresh = join(home, "fresh");
       await fs.mkdir(fresh);
       for (const f of ["nimbase.json", "nimbase.lock"])
@@ -72,13 +77,17 @@ async function session(oauth = false) {
       expect(response.ok, await response.text()).toBe(true);
     }
   }
-  async function invoke(args: string[], transport: typeof fetch = send) {
+  async function invoke(
+    args: string[],
+    transport: typeof fetch = send,
+    env: NodeJS.ProcessEnv = {},
+  ) {
     const output: string[] = [];
     const errors: string[] = [];
     const status = await run(args, {
       home,
       cwd: () => root,
-      env: { NIMBASE_URL: address },
+      env: { NIMBASE_URL: address, ...env },
       terminal: true,
       enter: async () => {
         throw new Error("Unexpected interactive prompt");
@@ -98,6 +107,7 @@ async function session(oauth = false) {
   }
   return {
     setup,
+    home,
     send,
     invoke,
     file: (path: string) => fs.readFile(join(root, path), "utf8"),
@@ -188,6 +198,7 @@ async function check(
 test.each([
   "login",
   "logout",
+  "agents",
   "status",
   "sync --yes",
   "publish fern",
@@ -500,6 +511,149 @@ test("JSON input and local validation", async () => {
       );
       expect(JSON.parse(result.text).error.code).toBe(code);
     }
+  } finally {
+    await s.close();
+  }
+});
+test("home sync reconciles existing records when agents appear", async () => {
+  const s = await session();
+  try {
+    await s.setup("agent .claude");
+    await s.setup("create fern");
+    expect((await s.invoke(["sync", "--yes"])).status).toBe(0);
+    const canonical = join(s.home, ".agents/skills/fern");
+    expect(await fs.readlink(join(s.home, ".claude/skills/fern"))).toBe(
+      canonical,
+    );
+    const index = join(s.home, ".nimbase/skills.json");
+    const before = await fs.readFile(index, "utf8");
+    for (const agent of [".cline", ".hermes", ".cursor"])
+      await s.setup("agent " + agent);
+    await fs.mkdir(join(s.home, ".cline/skills/fern"), { recursive: true });
+    const hermes = join(s.home, ".hermes/skills");
+    await fs.symlink(join(s.home, ".cursor"), hermes);
+    const skipped = await s.invoke(["sync", "--yes"]);
+    expect(skipped.status).toBe(0);
+    expect(skipped.text).toContain(
+      "Skipped 1 occupied path in ~/.cline/skills.",
+    );
+    expect(skipped.text).toContain(
+      "Skipped Hermes: ~/.hermes/skills is a link.",
+    );
+    expect((await s.invoke(["agents"])).text).toContain(
+      "Hermes: not linked: ~/.hermes/skills is a link",
+    );
+    expect(await fs.readdir(join(s.home, ".cursor"))).toEqual([]);
+    await fs.unlink(hermes);
+    expect((await s.invoke(["sync", "--yes"])).text).toContain(
+      "Linked 1 skill into ~/.hermes/skills.",
+    );
+    expect(await fs.readFile(index, "utf8")).toBe(before);
+    expect(await fs.readlink(join(hermes, "fern"))).toBe(canonical);
+    expect(
+      (await fs.lstat(join(s.home, ".cline/skills/fern"))).isDirectory(),
+    ).toBe(true);
+    await fs.rmdir(join(s.home, ".cline/skills/fern"));
+    expect((await s.invoke(["sync", "--yes"])).status).toBe(0);
+    expect(await fs.readlink(join(s.home, ".cline/skills/fern"))).toBe(
+      canonical,
+    );
+    await fs.unlink(join(hermes, "fern"));
+    await fs.symlink(join(s.home, "project"), join(hermes, "fern"));
+    await s.setup("archived fern");
+    expect((await s.invoke(["sync", "--yes"])).status).toBe(0);
+    expect(await fs.readdir(join(s.home, ".cline/skills"))).toEqual([]);
+    expect(await fs.readlink(join(hermes, "fern"))).toBe(
+      join(s.home, "project"),
+    );
+    expect(await fs.readdir(join(s.home, ".cursor"))).toEqual([]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("agent link failures leave team updates and other agents independent", async () => {
+  const s = await session();
+  const cline = join(s.home, ".cline/skills");
+  try {
+    for (const a of [".cline", ".hermes", ".kiro"]) await s.setup("agent " + a);
+    await fs.mkdir(cline);
+    const original = await vi.importActual<typeof fs>("node:fs/promises");
+    vi.mocked(fs.symlink).mockImplementation(async (target, path, type) => {
+      if (String(path).startsWith(cline + "/"))
+        throw new Error("Permission denied");
+      return original.symlink(target, path, type);
+    });
+    await s.setup("create fern");
+    const first = await s.invoke(["sync", "--yes"]);
+    expect(first.status).toBe(0);
+    expect(first.text).toContain("Could not link into ~/.cline/skills:");
+    for (const a of [".kiro", ".hermes"])
+      expect(await fs.readlink(join(s.home, a, "skills/fern"))).toBe(
+        join(s.home, ".agents/skills/fern"),
+      );
+    await s.setup("revise fern");
+    expect(await s.invoke(["sync", "--quiet"])).toEqual({
+      status: 0,
+      text: "",
+      stderr: "",
+    });
+    expect(
+      await fs.readFile(join(s.home, ".agents/skills/fern/SKILL.md"), "utf8"),
+    ).toContain("Revised");
+    vi.mocked(fs.symlink).mockReset();
+    await fs.symlink(join(s.home, ".agents/skills/orphan"), join(cline, "old"));
+    await fs.mkdir(join(s.home, ".agents/skills/unrecorded"));
+    await fs.symlink(
+      "../../.agents/skills/unrecorded",
+      join(cline, "unrecorded"),
+    );
+    const sync = await s.invoke(["sync", "--yes"]);
+    expect(sync.text).toContain(
+      "Linked 1 skill into ~/.cline/skills. Removed 2 links from ~/.cline/skills.",
+    );
+    expect(await fs.readdir(cline)).toEqual(["fern"]);
+    await s.setup("edit fern");
+    await s.setup("archived fern");
+    expect((await s.invoke(["sync", "--yes"])).text).toContain(
+      "Kept local folder fern.",
+    );
+    expect(await fs.readdir(cline)).toEqual(["fern"]);
+    expect((await s.invoke(["sync", "--yes"])).status).toBe(0);
+    expect(await fs.readdir(cline)).toEqual(["fern"]);
+  } finally {
+    vi.mocked(fs.symlink).mockReset();
+    await s.close();
+  }
+});
+test("agent configuration problems are informational", async () => {
+  const s = await session();
+  try {
+    await s.setup("agent .claude");
+    await s.setup("create fern");
+    await fs.symlink(s.home, join(s.home, ".cline"));
+    for (const value of ["\0", "x".repeat(5000), s.home]) {
+      const env = {
+        CLAUDE_CONFIG_DIR: value,
+        CODEX_HOME: value,
+        PI_CODING_AGENT_DIR: value,
+      };
+      const sync = await s.invoke(["sync", "--yes", "--json"], s.send, env);
+      expect(sync.status).toBe(0);
+      expect(JSON.parse(sync.text).data).toContainEqual({
+        note: "Skipped Cline: ~/.cline is a link.",
+      });
+      const agents = await s.invoke(["agents"], s.send, env);
+      expect(agents.text).toContain(
+        "Claude Code: linked into ~/.claude/skills. CLAUDE_CONFIG_DIR is set; Claude Code may read another folder.",
+      );
+      expect(agents.text).toContain("Cline: not linked: ~/.cline is a link");
+    }
+    await fs.unlink(join(s.home, ".cline"));
+    await fs.writeFile(join(s.home, ".cline"), "");
+    expect((await s.invoke(["sync", "--yes"])).text).toContain(
+      "Skipped Cline: ~/.cline is not a directory.",
+    );
   } finally {
     await s.close();
   }

@@ -30,8 +30,7 @@ writeFileSync(
     {
       name: "nimbase",
       version: root.version,
-      description:
-        "Keep your team's agent skills in step on your laptop, for Claude Code, Codex and Cursor.",
+      description: "Keep your team's agent skills in step on your laptop.",
       license: root.license,
       homepage: "https://skills.nimbase.ai",
       repository: {

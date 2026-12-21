@@ -312,47 +312,61 @@
         "data": {
           "type": "array",
           "items": {
-            "type": "object",
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string"
-              },
-              "local": {
-                "type": "string"
-              },
-              "team": {
-                "type": "string"
-              },
-              "note": {
-                "type": "string"
-              },
-              "action": {
-                "enum": [
-                  "installed",
-                  "updated",
-                  "removed",
-                  "merged",
-                  "skipped",
-                  "unchanged"
-                ]
-              }
-            },
-            "required": ["name", "state", "action"],
-            "allOf": [
+            "anyOf": [
               {
-                "if": {
-                  "properties": {
-                    "action": {
-                      "const": "skipped"
-                    }
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "local": {
+                    "type": "string"
+                  },
+                  "team": {
+                    "type": "string"
+                  },
+                  "note": {
+                    "type": "string"
+                  },
+                  "action": {
+                    "enum": [
+                      "installed",
+                      "updated",
+                      "removed",
+                      "merged",
+                      "skipped",
+                      "unchanged"
+                    ]
                   }
                 },
-                "then": {
-                  "required": ["note"]
-                }
+                "required": ["name", "state", "action"],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "action": {
+                          "const": "skipped"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": ["note"]
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "note": {
+                    "type": "string"
+                  }
+                },
+                "required": ["note"],
+                "additionalProperties": false
               }
             ]
           }
@@ -369,6 +383,38 @@
     },
     "remove": {
       "$ref": "#/$defs/add"
+    },
+    "agents": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "const": true
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "access": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "required": ["id", "name", "access"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["ok", "data"],
+      "additionalProperties": false
     }
   },
   "anyOf": [

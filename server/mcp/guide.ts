@@ -234,12 +234,18 @@ For project pins, run nimbase add name@0.3.1 or nimbase add --stack stack-name. 
 
 Coding agents that read skills from disk can keep the team's skills as files with the nimbase CLI.
 
+Reads the shared folder: Codex, Cursor, GitHub Copilot, Gemini CLI, OpenCode, Antigravity, Devin Desktop, Roo Code, Amp, goose, Zed, Qwen Code, Pi, Grok, Droid, Warp.
+
+Linked: Claude Code, Cline, Kiro, Hermes.
+
+Run nimbase agents to list detected agents and requirements.
+
 - npx -y nimbase@latest auto-sync adds a session-start sync hook if they asked to keep their skill files up to date.
 - npx -y nimbase@latest auto-sync --off removes that hook.
 - If the sandbox blocks a home-folder write during import, sync or auto-sync, ask the person to approve running that command outside the sandbox, then retry with approval. Do not work around the sandbox.
 - nimbase import --dry-run: preview personal skill folders. After agreement, use nimbase import --yes to import privately, with --only for selected names.
 - When find_skills reports that the laptop is behind, tell the person in one line and offer to update their skill files. Run npx -y nimbase@latest sync --yes when they agree. Sync never overwrites a local edit.
-- nimbase login, then nimbase sync: writes the team's skills to ~/.agents/skills and links them into ~/.claude/skills. It never overwrites a local edit.
+- nimbase login, then nimbase sync: writes the team's skills to ~/.agents/skills and links them into installed agents’ folders where needed. It never overwrites a local edit.
 - nimbase logout signs out on this laptop. Use nimbase --map to discover commands and --json for machine output.
 - nimbase status: shows what differs between the laptop and the team.
 - nimbase publish <name>: publishes a patch by default. Use --bump minor or --bump major for a larger change.

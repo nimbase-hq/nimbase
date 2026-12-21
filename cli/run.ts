@@ -1,3 +1,4 @@
+import { targets } from "./targets.js";
 import {
   commands,
   rootOptions,
@@ -18,7 +19,7 @@ import { autoSync } from "./auto-sync.js";
 import { connector, type ConnectorCommand } from "./connector.js";
 import manifest from "../package.json" with { type: "json" };
 import * as fs from "node:fs/promises";
-import { basename, dirname, join, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify, parseArgs } from "node:util";
@@ -236,6 +237,80 @@ export async function run(
     const config = io.env.NIMBASE_HOME || join(io.home, ".nimbase"),
       authPath = join(config, "auth.json"),
       index = join(config, "skills.json");
+    async function agentFolder(display: string) {
+      const info = await stat(join(io.home, display.slice(2)));
+      return {
+        exists: !!info,
+        problem:
+          info && !info.isDirectory()
+            ? display +
+              (info.isSymbolicLink() ? " is a link" : " is not a directory")
+            : undefined,
+      };
+    }
+    if (command === "agents") {
+      const detected = [];
+      for (const target of targets) {
+        if (!target.config) continue;
+        const relocated = target.variable && io.env[target.variable];
+        let note = target.note;
+        if (relocated && relocated !== join(io.home, target.config.slice(2))) {
+          note =
+            target.variable +
+            " is set; " +
+            target.name +
+            " may read another folder.";
+          if (!(await fs.stat(relocated).catch(() => null))?.isDirectory())
+            note += " The configured directory is unavailable.";
+        }
+        try {
+          const config = await agentFolder(target.config);
+          if (!config.exists && !relocated) continue;
+          let access = "reads ~/.agents/skills";
+          if (target.sharedHome !== true) {
+            const display = target.home[0];
+            const folder = config.problem ? config : await agentFolder(display);
+            access = folder.problem
+              ? "not linked: " + folder.problem
+              : !config.exists || (relocated && !folder.exists)
+                ? "not linked into " + display
+                : "linked into " +
+                  display +
+                  (target.symlinks === "assumed"
+                    ? " (" +
+                      target.name +
+                      " does not say whether it follows links)"
+                    : "");
+          }
+          detected.push({ id: target.id, name: target.name, access, note });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOTDIR") continue;
+          detected.push({
+            id: target.id,
+            name: target.name,
+            access: "unavailable",
+            note: String(error),
+          });
+        }
+      }
+      for (const agent of detected)
+        io.write(
+          agent.name +
+            ": " +
+            agent.access +
+            (agent.note ? ". " + agent.note : ""),
+        );
+      if (!detected.length) io.write("No coding agents detected.");
+      io.write(
+        "Also work through ~/.agents/skills, not detected: " +
+          targets
+            .filter((t) => !t.config)
+            .map((t) => t.name)
+            .join(", ") +
+          ".",
+      );
+      return success(detected);
+    }
     if (command === "logout") {
       await fs.rm(authPath, { force: true });
       io.write("Signed out.");
@@ -367,12 +442,22 @@ export async function run(
     const api = (path: string, init?: RequestInit) =>
       request("/api/" + path, init);
     if (isProject) {
+      let projectTargets = values.target;
+      if (values.agent !== undefined) {
+        if (projectTargets)
+          throw new ProjectError("usage", "Choose either --target or --agent.");
+        projectTargets = values.agent.map((id) => {
+          const target = targets.find((t) => t.id === id);
+          if (!target) throw new ProjectError("usage", "Unknown agent: " + id);
+          return target.sharedProject ? ".agents/skills" : target.project[0];
+        });
+      }
       const result = await project(
         command,
         arg ? [arg, ...extra] : [],
         {
           stack: typeof values.stack === "string" ? values.stack : undefined,
-          target: Array.isArray(values.target) ? values.target : undefined,
+          target: projectTargets,
           force: values.force,
           frozen: !!values.frozen,
         },
@@ -1225,17 +1310,149 @@ export async function run(
       note: team ? retirementNote(team) || undefined : undefined,
     }));
     const outcomes = new Map<string, { action: string; note?: string }>();
+    const agentNotes: { note: string }[] = [];
+    async function reconcileAgents() {
+      const managed = new Map(
+        records.map((r) => [r.name, r.path ?? join(root, r.name)]),
+      );
+      for (const target of targets) {
+        if (
+          !target.config ||
+          target.sharedHome === true ||
+          target.id === "claude-code"
+        )
+          continue;
+        const display = target.home[0],
+          dir = join(io.home, display.slice(2));
+        let linked = 0,
+          removed = 0,
+          occupied = 0,
+          failure: string | undefined;
+        const report = (note: string) => {
+          io.write(note);
+          agentNotes.push({ note });
+        };
+        try {
+          const parent = await agentFolder(target.config);
+          if (!parent.exists) continue;
+          const problem =
+            parent.problem ?? (await agentFolder(display)).problem;
+          if (problem) {
+            report("Skipped " + target.name + ": " + problem + ".");
+            continue;
+          }
+          if (!managed.size && !(await stat(dir))) continue;
+          await directory(dir);
+          const keptPath = join(config, "kept-links-" + target.id + ".json");
+          const previous: Record<string, string> = (await stat(keptPath))
+            ? JSON.parse(await fs.readFile(keptPath, "utf8"))
+            : {};
+          const kept: Record<string, string> = Object.create(null);
+          for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+            if (!entry.isSymbolicLink()) continue;
+            try {
+              const path = join(dir, entry.name),
+                dest = resolve(dir, await fs.readlink(path));
+              if (dirname(dest) !== root) continue;
+              const n = basename(dest);
+              const exists = await fs.stat(dest).catch((error) => {
+                if (error.code === "ENOENT") return null;
+                throw error;
+              });
+              if (exists && managed.has(n)) continue;
+              if (
+                exists &&
+                (outcomes.get(n)?.note === "Kept local folder." ||
+                  Object.hasOwn(previous, entry.name))
+              ) {
+                const info = await fs.lstat(path, { bigint: true });
+                const identity = [info.dev, info.ino, info.ctimeNs].join("/");
+                if (
+                  outcomes.get(n)?.note === "Kept local folder." ||
+                  previous[entry.name] === identity
+                ) {
+                  kept[entry.name] = identity;
+                  continue;
+                }
+              }
+              await fs.unlink(path);
+              removed++;
+            } catch (error) {
+              failure ??= String(error);
+            }
+          }
+          if (JSON.stringify(kept) !== JSON.stringify(previous)) {
+            if (Object.keys(kept).length) await save(keptPath, kept);
+            else await fs.rm(keptPath, { force: true });
+          }
+          for (const [n, folder] of managed) {
+            try {
+              if (!(await stat(folder))) continue;
+              const path = join(dir, n),
+                info = await stat(path);
+              if (!info) {
+                await fs.symlink(folder, path, "dir");
+                linked++;
+              } else if (
+                !info.isSymbolicLink() ||
+                resolve(dir, await fs.readlink(path)) !== folder
+              )
+                occupied++;
+            } catch (error) {
+              failure ??= String(error);
+            }
+          }
+        } catch (error) {
+          failure ??= String(error);
+        }
+        const changes = [];
+        if (linked)
+          changes.push(
+            "Linked " +
+              linked +
+              (linked === 1 ? " skill" : " skills") +
+              " into " +
+              display +
+              ".",
+          );
+        if (removed)
+          changes.push(
+            "Removed " +
+              removed +
+              (removed === 1 ? " link" : " links") +
+              " from " +
+              display +
+              ".",
+          );
+        if (occupied)
+          changes.push(
+            "Skipped " +
+              occupied +
+              " occupied " +
+              (occupied === 1 ? "path" : "paths") +
+              " in " +
+              display +
+              ".",
+          );
+        if (failure)
+          changes.push("Could not link into " + display + ": " + failure);
+        if (changes.length) report(changes.join(" "));
+      }
+    }
     const syncResult = () =>
       success(
         command === "status"
           ? syncData
-          : syncData.map((row) => ({
-              ...row,
-              ...(outcomes.get(row.name) ??
-                (row.state === "up to date"
-                  ? { action: "unchanged" }
-                  : { action: "skipped", note: row.state })),
-            })),
+          : [
+              ...syncData.map((row) => ({
+                ...row,
+                ...(outcomes.get(row.name) ??
+                  (row.state === "up to date"
+                    ? { action: "unchanged" }
+                    : { action: "skipped", note: row.state })),
+              })),
+              ...agentNotes,
+            ],
       );
     for (const { n, r, team, state, prepared } of rows.filter(
       (x) => x.state !== "up to date",
@@ -1283,20 +1500,21 @@ export async function run(
     const plan = rows.filter((x) =>
       ["new", "removed", "update", "can be merged"].includes(x.state),
     );
+    if (plan.length && !values.yes) {
+      if (!io.terminal)
+        throw new ProjectError("usage", "Rerun with --yes to sync.");
+      io.write("Press Enter to sync, or Ctrl+C to cancel.");
+      await io.enter();
+    }
     if (!plan.length) {
       io.write(
         rows.every((x) => x.state === "up to date")
           ? "Everything is up to date."
           : "Nothing to sync.",
       );
+      await reconcileAgents();
       await reportSync();
       return syncResult();
-    }
-    if (!values.yes) {
-      if (!io.terminal)
-        throw new ProjectError("usage", "Rerun with --yes to sync.");
-      io.write("Press Enter to sync, or Ctrl+C to cancel.");
-      await io.enter();
     }
     let count = 0;
     for (const { n, r, team, folder, state, prepared } of plan) {
@@ -1355,6 +1573,7 @@ export async function run(
         team!.semver,
       );
       await link(n, folder);
+
       outcomes.set(n, {
         action:
           state === "new"
@@ -1365,6 +1584,7 @@ export async function run(
       });
       count++;
     }
+    await reconcileAgents();
     if (count === plan.length) await reportSync();
     io.write(count + (count === 1 ? " skill synced." : " skills synced."));
     return syncResult();

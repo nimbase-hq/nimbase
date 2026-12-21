@@ -1,0 +1,11 @@
+| Claim | Exact quote | Source | Date read | Status |
+| --- | --- | --- | --- | --- |
+| home ~/.agents/skills | 1. `~/.agents/skills/` — Global skills, available in all sessions | block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | confirmed |
+| home ~/.claude/skills | goose also discovers skills from `.goose/skills/`, `.claude/skills/`, `~/.claude/skills/`, and platform-specific config directories | block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | confirmed |
+| project .agents/skills | project .agents/skills (also .goose/skills, .claude/skills) | Research summary for block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | inferred |
+| project .goose/skills | goose also discovers skills from `.goose/skills/`, `.claude/skills/`, `~/.claude/skills/`, and platform-specific config directories | block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | confirmed |
+| project .claude/skills | goose also discovers skills from `.goose/skills/`, `.claude/skills/`, `~/.claude/skills/`, and platform-specific config directories | block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | confirmed |
+| sharedHome true | 1. `~/.agents/skills/` — Global skills, available in all sessions | block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | confirmed |
+| sharedProject true | project .agents/skills (also .goose/skills, .claude/skills) | Research summary for block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | inferred |
+| config | detect not verified | Research summary for block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | not found |
+| symlinks | symlinks not documented | Research summary for block/goose documentation/docs/guides/context-engineering/using-skills.md (main, commit not pinned) | 2026-12-21 | not found |

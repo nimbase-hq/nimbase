@@ -402,3 +402,39 @@ test("restores the manifest when removal cannot publish the lock", async () => {
     await fs.readFile(join(root, ".claude/skills/fern/script"), "utf8"),
   ).toBe("run");
 });
+test.each([
+  ["cline", ".cline/skills"],
+  ["kiro", ".kiro/skills"],
+  ["grok", ".grok/skills"],
+  ["hermes", ".agents/skills"],
+])(
+  "add --agent %s preserves the default and installs the project target",
+  async (id, target) => {
+    expect((await invoke("add", "fern", "--agent", id)).status).toBe(0);
+    expect(
+      JSON.parse(await fs.readFile(join(root, "nimbase.json"), "utf8")).targets,
+    ).toEqual([".claude/skills", target].sort());
+    expect(await fs.readFile(join(root, target, "fern", "guide"), "utf8")).toBe(
+      "guide",
+    );
+  },
+);
+test("rejects unknown and conflicting agent targets", async () => {
+  expect((await invoke("add", "fern", "--agent", "missing")).error.code).toBe(
+    "usage",
+  );
+  expect(
+    (await invoke("add", "fern", "--agent", "cline", "--target", "tools")).error
+      .code,
+  ).toBe("usage");
+});
+
+test("adds several agent targets together", async () => {
+  expect(
+    (await invoke("add", "fern", "--agent", "kiro", "--agent", "cline")).status,
+  ).toBe(0);
+  for (const dir of [".kiro", ".cline"])
+    expect(
+      await fs.readFile(join(root, dir, "skills/fern/guide"), "utf8"),
+    ).toBe("guide");
+});
