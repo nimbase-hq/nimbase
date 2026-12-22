@@ -498,7 +498,7 @@ function ConnectRepo({
                   .replace(/[^a-z0-9]+/g, "-")
                   .slice(0, 64)
                   .replace(/^-|-$/g, "") || "skills",
-              checked: !!g.folders.length,
+              checked: g.folders.length > 0 || !!g.runsCode,
               audience: target.legacy ? "workspace" : "me",
               people: [],
             })),
@@ -515,7 +515,8 @@ function ConnectRepo({
   }, [target]);
   const market = preview?.kind === "Marketplace";
   const picked = rows.filter((r) => r.checked);
-  const empty = preview && !preview.groups.some((g) => g.folders.length);
+  const empty =
+    preview && !preview.groups.some((g) => g.folders.length || g.runsCode);
   function change(i: number, values: Partial<Choice>) {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...values } : r)));
   }
@@ -539,11 +540,18 @@ function ConnectRepo({
             ) : (
               <>
                 <span className="font-mono">{preview.groups[0].name}</span>
+                {preview.groups[0].runsCode && <Tag>Runs code</Tag>}
                 <span className="text-ink-faint">
                   {preview.groups[0].version &&
-                    preview.groups[0].version.replace(/^v?/, "v") + " · "}
-                  {preview.groups[0].folders.length}{" "}
-                  {preview.groups[0].folders.length === 1 ? "skill" : "skills"}
+                    preview.groups[0].version.replace(/^v?/, "v")}
+                  {preview.groups[0].version &&
+                    preview.groups[0].folders.length > 0 &&
+                    " · "}
+                  {preview.groups[0].folders.length > 0 &&
+                    preview.groups[0].folders.length +
+                      (preview.groups[0].folders.length === 1
+                        ? " skill"
+                        : " skills")}
                 </span>
               </>
             )}
@@ -558,7 +566,7 @@ function ConnectRepo({
               <div
                 className={
                   market
-                    ? "grid grid-cols-[1rem_minmax(0,1fr)_4rem_10rem] items-center gap-3"
+                    ? "grid grid-cols-[1rem_minmax(0,1fr)_5rem_4rem_10rem] items-center gap-3"
                     : "grid gap-3"
                 }
                 key={g.folder}
@@ -595,10 +603,16 @@ function ConnectRepo({
                   </label>
                 )}
                 {market && (
-                  <span className="text-ink-faint text-right">
-                    {g.folders.length}{" "}
-                    {g.folders.length === 1 ? "skill" : "skills"}
-                  </span>
+                  <>
+                    <span className="justify-self-end">
+                      {g.runsCode && <Tag>Runs code</Tag>}
+                    </span>
+                    <span className="text-ink-faint text-right">
+                      {g.folders.length > 0 &&
+                        g.folders.length +
+                          (g.folders.length === 1 ? " skill" : " skills")}
+                    </span>
+                  </>
                 )}
                 <label className="grid gap-1">
                   {!market && "Who gets it"}

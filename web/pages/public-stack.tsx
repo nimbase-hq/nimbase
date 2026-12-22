@@ -113,11 +113,18 @@ function Page({ token, member }: { token: string; member?: string }) {
                     <p>{data.description}</p>
                     <div className="flex flex-wrap items-center gap-3">
                       <div className="text-ink-faint mr-auto">
-                        {data.skills.length}{" "}
-                        {data.skills.some((s) => s.kind && s.kind !== "skill")
-                          ? "items"
-                          : "skills"}{" "}
-                        · Updated {ago(data.updatedAt)}
+                        {data.skills.length > 0 && (
+                          <>
+                            {data.skills.length}{" "}
+                            {data.skills.some(
+                              (s) => s.kind && s.kind !== "skill",
+                            )
+                              ? "items"
+                              : "skills"}{" "}
+                            ·{" "}
+                          </>
+                        )}
+                        Updated {ago(data.updatedAt)}
                         <PluginFiles summary={data.pluginFiles} source={path} />
                       </div>
                       <Download path={path} />
@@ -136,43 +143,47 @@ function Page({ token, member }: { token: string; member?: string }) {
                       )}
                     </div>
                   </section>
-                  <Card className="overflow-hidden">
-                    <table className="w-full text-left [&_td]:px-4 [&_th]:px-4 [&_tr]:h-10">
-                      <thead className="text-ink-faint">
-                        <tr>
-                          <th>Skill</th>
-                          <th>What it does</th>
-                          <th>Version</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.skills.map((s) => (
-                          <tr
-                            key={s.name}
-                            className="border-line-soft hover:bg-sub relative border-t"
-                          >
-                            <td className="font-mono">
-                              <Link
-                                className="after:absolute after:inset-0"
-                                to={base + "/" + s.name}
-                              >
-                                {s.name}{" "}
-                                {s.kind && s.kind !== "skill" && (
-                                  <span className="text-ink-faint">
-                                    {s.kind === "agent"
-                                      ? "Subagent"
-                                      : "MCP server"}
-                                  </span>
-                                )}
-                              </Link>
-                            </td>
-                            <td>{s.description}</td>
-                            <td>{retirementNote(s, true) || "v" + s.semver}</td>
+                  {data.skills.length > 0 && (
+                    <Card className="overflow-hidden">
+                      <table className="w-full text-left [&_td]:px-4 [&_th]:px-4 [&_tr]:h-10">
+                        <thead className="text-ink-faint">
+                          <tr>
+                            <th>Skill</th>
+                            <th>What it does</th>
+                            <th>Version</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </Card>
+                        </thead>
+                        <tbody>
+                          {data.skills.map((s) => (
+                            <tr
+                              key={s.name}
+                              className="border-line-soft hover:bg-sub relative border-t"
+                            >
+                              <td className="font-mono">
+                                <Link
+                                  className="after:absolute after:inset-0"
+                                  to={base + "/" + s.name}
+                                >
+                                  {s.name}{" "}
+                                  {s.kind && s.kind !== "skill" && (
+                                    <span className="text-ink-faint">
+                                      {s.kind === "agent"
+                                        ? "Subagent"
+                                        : "MCP server"}
+                                    </span>
+                                  )}
+                                </Link>
+                              </td>
+                              <td>{s.description}</td>
+                              <td>
+                                {retirementNote(s, true) || "v" + s.semver}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </Card>
+                  )}
                 </>
               )}
             </main>
@@ -277,24 +288,30 @@ function Add({
             Stack name
             <Input value={name} onChange={(e) => rename(e.target.value)} />
           </label>
-          <div className="max-h-[50dvh] overflow-auto">
-            {data.skills.map((s) => (
-              <SkillChecklistRow
-                key={s.name}
-                skill={{ name: s.name, description: s.description }}
-                available={!info?.taken.includes(s.name)}
-                busy={action.busy}
-                checked={names.includes(s.name)}
-                label={info?.taken.includes(s.name) ? "Name taken" : undefined}
-                onToggle={(on) => {
-                  setAllow(false);
-                  select(
-                    on ? [...names, s.name] : names.filter((n) => n !== s.name),
-                  );
-                }}
-              />
-            ))}
-          </div>
+          {data.skills.length > 0 && (
+            <div className="max-h-[50dvh] overflow-auto">
+              {data.skills.map((s) => (
+                <SkillChecklistRow
+                  key={s.name}
+                  skill={{ name: s.name, description: s.description }}
+                  available={!info?.taken.includes(s.name)}
+                  busy={action.busy}
+                  checked={names.includes(s.name)}
+                  label={
+                    info?.taken.includes(s.name) ? "Name taken" : undefined
+                  }
+                  onToggle={(on) => {
+                    setAllow(false);
+                    select(
+                      on
+                        ? [...names, s.name]
+                        : names.filter((n) => n !== s.name),
+                    );
+                  }}
+                />
+              ))}
+            </div>
+          )}
           {running?.fingerprint && (
             <>
               <p>Runs code on your computer: {running.description}.</p>
@@ -322,7 +339,7 @@ function Add({
               disabled={
                 action.busy ||
                 (partial && !running) ||
-                !names.length ||
+                (data.skills.length > 0 && !names.length) ||
                 !name ||
                 (!!running?.fingerprint && !allow)
               }
@@ -349,9 +366,11 @@ function Add({
             >
               {action.busy
                 ? "Adding…"
-                : "Add " +
-                  names.length +
-                  (names.length === 1 ? " skill" : " skills")}
+                : data.skills.length === 0
+                  ? "Add stack"
+                  : "Add " +
+                    names.length +
+                    (names.length === 1 ? " skill" : " skills")}
             </Button>
           </DialogFooter>
         </DialogContent>

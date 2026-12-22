@@ -33,6 +33,10 @@ export const need = z.strictObject({
     .regex(singleLine, "Use one line for each command.")
     .optional(),
 });
+export const requiredPlugin = z.object({
+  name: z.string(),
+  stack: z.string().optional(),
+});
 export const stackNeed = need
   .omit({ description: true })
   .extend({ usedBy: z.array(skillName) });
@@ -347,6 +351,7 @@ export const connectionPreview = z.object({
       description: z.string(),
       version: z.string().optional(),
       folders: z.array(z.string()),
+      runsCode: z.boolean().optional(),
     }),
   ),
 });

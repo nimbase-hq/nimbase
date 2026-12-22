@@ -95,6 +95,9 @@ async function detect(
             "version",
             "skills",
             "$schema",
+            "hooks",
+            "mcpServers",
+            "lspServers",
           ]),
         );
       } catch {
@@ -115,10 +118,11 @@ async function detect(
   const groups = await Promise.all(
     (
       shape.plugins?.filter(
-        (p) => p.skillCount || selectedFolders?.has(p.folder),
+        (p) => p.skillCount || p.runsCode || selectedFolders?.has(p.folder),
       ) ?? [
         {
           folder: "",
+          runsCode: shape.runsCode ?? false,
           name: shape.plugin?.name ?? full.split("/")[1],
           description: shape.plugin?.description ?? "",
         },

@@ -463,6 +463,7 @@ test("reviews a public mixed bundle before copying it across workspaces", async 
       ...approval,
     });
 
+  expect((await copy({ names: [] })).status).toBe(400);
   expect((await copy()).status).toBe(403);
   expect(
     (
@@ -537,6 +538,49 @@ test("reviews a public mixed bundle before copying it across workspaces", async 
     kind: "mcp",
     files: [{ path: "server.json" }],
   });
+});
+
+test("copies a public hook-only stack after approval", async () => {
+  const owner = await person("Relay", "relay@kind.example");
+  await owner.request("workspaces", "POST", { name: "Relay" });
+  await owner.request("stacks", "POST", {
+    name: "ledger-guard",
+    description: "Hooks",
+  });
+  const { token } = await (
+    await owner.request("stacks/ledger-guard/link", "PUT", { enabled: true })
+  ).json();
+  const [source] = await db.client
+    .select()
+    .from(stack)
+    .where(eq(stack.link, token));
+  await replacePluginFiles(db.client, source.id, [
+    { path: "hooks/start", bytes: Buffer.from("run") },
+  ]);
+  const visitor = await person("Tally", "tally@kind.example");
+  await visitor.request("workspaces", "POST", { name: "Tally" });
+  const path = "imports/stack/" + token;
+  const summary = await (
+    await app.request("/api/public/stacks/" + token)
+  ).json();
+  const copy = (approval = {}) =>
+    visitor.request(path, "POST", {
+      name: "ledger-guard",
+      names: [],
+      ...approval,
+    });
+  expect((await copy()).status).toBe(403);
+  expect(
+    (
+      await copy({
+        allow_code: true,
+        fingerprint: summary.pluginFiles.running.fingerprint,
+      })
+    ).status,
+  ).toBe(201);
+  const copied = await (await visitor.request("stacks/ledger-guard")).json();
+  expect(copied.skills).toEqual([]);
+  expect(copied.pluginFiles.paths).toContain("hooks/start");
 });
 
 test("classifies command, web address and subagent bundles on each stack surface", async () => {

@@ -1412,7 +1412,10 @@ export function createApp(
           .where(eq(skill.repoId, id));
         for (const choice of input.choices) {
           const group = preview.groups.find((g) => g.folder === choice.folder);
-          if (!group?.folders.length || picked.has(choice.folder))
+          if (
+            (!group?.folders.length && !group?.runsCode) ||
+            picked.has(choice.folder)
+          )
             throw new SkillError(400, "Choose each plugin once.");
           picked.add(choice.folder);
           if (
@@ -2098,13 +2101,15 @@ export function createApp(
           return c.json({ taken, open, local, admin: policy.admin });
         }
         if (local) throw new SkillError(403, "Choose a different workspace.");
+        const carried = await publicPluginFiles(tx, source.id);
+        const filesOnly = !source.members.length && carried.length > 0;
         const input = await body(
           c,
           z.object({
             name: api.skillName,
             allow_code: z.boolean().optional(),
             fingerprint: z.string().optional(),
-            names: z.array(api.skillName).min(1),
+            names: z.array(api.skillName).min(filesOnly ? 0 : 1),
           }),
         );
         for (const collision of collisions)
@@ -2113,13 +2118,12 @@ export function createApp(
         const selected = source.members.filter(
           (m) => input.names.includes(m.name) && !taken.includes(m.name),
         );
-        if (!selected.length)
+        if (!selected.length && !(filesOnly && !input.names.length))
           throw new SkillError(409, "No skills available to add.");
         const created = await createStack(tx, a, {
           name: input.name,
           description: source.description,
         });
-        const carried = await publicPluginFiles(tx, source.id);
         const acceptedSource = await copyReview(tx, source, selected);
         if (acceptedSource.fingerprint) {
           if (!policy.admin || !input.allow_code)

@@ -25,6 +25,8 @@ Where the product and the infrastructure stand.
 - Members can import private, editable skills from public GitHub folders or zip files. A zip can hold many skills, with each chosen before import.
 - Public GitHub imports record the source folder and commit and update only when an editor asks.
 - A plugin link imports its declared skills, or every skill in the plugin when its declared folders hold none. A marketplace link lets you pick one plugin, including one that has hooks or servers and no skills.
+- A connected repo and a public stack link also take a plugin that has hooks or servers and no skills.
+- A plugin can name other plugins it depends on. The import preview and the stack page list them and say which the workspace lacks. Nothing is imported for them.
 - A repo with a skill at its root and more in nested folders imports all of them. When a repo ships the same skill in several folders, one copy is imported.
 - File imports repair a missing or invalid name, description or front matter and say what changed. Agent and web edits keep every front matter key.
 - An imported plugin's MCP servers become the needs of its skills that list none. Carried MCP config blanks environment and header values, URL credentials and sensitive arguments. Plugin imports omit credential files. Connected repos are left as they are.

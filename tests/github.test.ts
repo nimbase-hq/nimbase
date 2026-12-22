@@ -977,6 +977,57 @@ test("verifies installations, imports and reconciles skills through signed pushe
     await request("repos/" + plugin, "DELETE");
     expect((await stackDetail("chosen")).pluginFiles).toEqual(beforeDisconnect);
     extra = [];
+    folders = ["a/one"];
+    names["a/one"] = "one";
+    manifest("marketplace.json", {
+      plugins: [
+        { name: "relay", source: "a" },
+        { name: "ledger-guard", source: "guard" },
+        { name: "tally", source: "tally" },
+      ],
+    });
+    manifest("guard/hooks/start", "run");
+    manifest("tally/plugin.json", { name: "tally" });
+    const hookPreview = await (
+      await request("repos/preview", "POST", target)
+    ).json();
+    expect(hookPreview.groups).toMatchObject([
+      { folder: "a", folders: ["a/one"] },
+      { folder: "guard", runsCode: true, folders: [] },
+    ]);
+    expect(
+      (
+        await request("repos", "POST", {
+          ...target,
+          sha: hookPreview.sha,
+          choices: [{ folder: "tally", name: "tally", grants: [] }],
+        })
+      ).status,
+    ).toBe(400);
+    const guard = await choose("guard", "ledger-guard");
+    const guardStack = () => stackDetail("ledger-guard");
+    const heldGuard = await guardStack();
+    expect(heldGuard.skills).toEqual([]);
+    expect(heldGuard.held.fingerprint).toBeTruthy();
+    expect(
+      (
+        await server.request("/api/stacks/ledger-guard/code-update", {
+          method: "POST",
+          headers: { cookie: owner.cookie, "content-type": "application/json" },
+          body: JSON.stringify({
+            accept: true,
+            fingerprint: heldGuard.held.fingerprint,
+          }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await guardStack()).pluginFiles.paths).toContain("hooks/start");
+    manifests.start = "changed";
+    revision++;
+    await webhook("push");
+    expect((await guardStack()).held.changes).toContain("Changed hooks/start");
+    await request("repos/" + guard, "DELETE");
+    extra = [];
     folders = ["a/one", "b/two"];
     names["a/one"] = "one";
     manifests.one = "---\nname: one\ndescription: Notes\n---\nOne.";

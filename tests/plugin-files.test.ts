@@ -793,6 +793,19 @@ test("repository plugins carry script dependencies and root runtime assets", asy
     return selection.files.map((file) => file.path).sort();
   };
   expect(await select()).toEqual(["plugin.json"]);
+  fixture["plugin.json"] = JSON.stringify({ agents: "./agents" });
+  fixture["agents/relay.md"] = "Relay";
+  fixture["notes.txt"] = "Notes";
+  expect(await select()).not.toContain("notes.txt");
+  delete fixture["agents/relay.md"];
+  delete fixture["notes.txt"];
+  fixture["plugin.json"] = JSON.stringify({
+    mcpServers: { relay: { command: "python3", args: ["server"] } },
+  });
+  fixture.server = "run";
+  expect(await select()).toEqual(["plugin.json", "prompt.md", "server"]);
+  delete fixture.server;
+  fixture["plugin.json"] = "{}";
   Object.assign(fixture, {
     ".mcp.json": JSON.stringify({
       mcpServers: {
@@ -2321,3 +2334,41 @@ test.each([false, true])(
     }
   },
 );
+
+test("resolves carried plugin dependencies against workspace stacks", async () => {
+  const f = await agentSource(
+    [
+      [
+        "root/skills/tally/SKILL.md",
+        "---\nname: tally\ndescription: Count entries\n---\nCount entries.",
+      ],
+    ],
+    { name: "ledger-guard", dependencies: ["form-kit", { name: "relay" }, 5] },
+  );
+  const input = {
+    ...f.input,
+    names: ["tally"],
+    stack: { name: "ledger-guard", description: "Count entries" },
+  };
+  const missing = [{ name: "form-kit" }, { name: "relay" }];
+  const preview = async () =>
+    (await f.post("imports/github/preview", input)).json();
+  const detail = async () =>
+    (await f.owner.request("stacks/ledger-guard")).json();
+  const review = await preview();
+  expect(review.requires).toEqual(missing);
+  const imported = await f.post("imports/github", {
+    ...input,
+    allow_code: true,
+    fingerprint: review.carried.running.fingerprint,
+  });
+  expect(imported.ok, await imported.text()).toBe(true);
+  expect((await detail()).requires).toEqual(missing);
+  await f.owner.request("stacks", "POST", {
+    name: "form-kit",
+    description: "Forms",
+  });
+  const resolved = [{ name: "form-kit", stack: "form-kit" }, { name: "relay" }];
+  expect((await preview()).requires).toEqual(resolved);
+  expect((await detail()).requires).toEqual(resolved);
+});

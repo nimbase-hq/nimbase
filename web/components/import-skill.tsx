@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { z } from "zod";
-import { itemGroups, kindCount } from "../../shared/skills";
+import { itemGroups, kindCount, requiredPlugin } from "../../shared/skills";
 
 import { includesLine, pluginSummary } from "./plugin-files";
 import { request } from "../lib/api";
@@ -25,6 +25,7 @@ export function noteLines(rows: z.infer<typeof importNotes>) {
   return (rows ?? []).map((s) => [s.name, ...s.notes].join(" · "));
 }
 const preview = z.object({
+  requires: z.array(requiredPlugin).optional(),
   repo: z.string(),
   ref: z.string(),
   folder: z.string(),
@@ -192,6 +193,8 @@ export function GitHubPicker({
   const grouped =
     result?.skills.some((s) => s.kind === "agent") || !!result?.servers?.length;
   const groups = itemGroups(result?.skills ?? []);
+  const missing =
+    result?.requires?.filter((r) => !r.stack).map((r) => r.name) ?? [];
   const counts = groups.map((g) => kindCount(g.kind, g.items.length));
   if (result?.servers?.length)
     counts.push(kindCount("mcp", result.servers.length));
@@ -304,6 +307,26 @@ export function GitHubPicker({
               )}
               {!grouped && extraLine && (
                 <p className="text-caption text-ink-faint">{extraLine}</p>
+              )}
+              {missing.length > 0 && (
+                <p className="text-caption text-ink-faint">
+                  Needs{" "}
+                  {new Intl.ListFormat("en-GB")
+                    .formatToParts(missing)
+                    .map((part) =>
+                      part.type === "element" ? (
+                        <span
+                          key={part.value}
+                          className="text-ink-soft font-mono"
+                        >
+                          {part.value}
+                        </span>
+                      ) : (
+                        part.value
+                      ),
+                    )}
+                  , not in this workspace yet.
+                </p>
               )}
               {leftOutLine(result.leftOut) && (
                 <p className="text-caption text-ink-faint">

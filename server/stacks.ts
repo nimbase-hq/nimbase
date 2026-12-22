@@ -1,5 +1,8 @@
 import { heldNotice, runningGroups } from "../shared/skills.js";
 import {
+  storedSummaryFiles,
+  pluginSummary,
+  dependencyNames,
   pluginBundle,
   runningCode,
   storedMemberFiles,
@@ -46,6 +49,32 @@ export function readSyncReport(value: string | null | undefined) {
   } catch {
     return { problems: [], warnings: [] };
   }
+}
+export async function resolvePlugins(
+  tx: Db,
+  a: Access,
+  names: string[],
+): Promise<z.infer<typeof api.requiredPlugin>[]> {
+  if (!names.length) return [];
+  const policy = await access(tx, a, stack);
+  const rows = await tx
+    .select({ name: stack.name })
+    .from(stack)
+    .where(
+      and(
+        policy.scope,
+        inArray(
+          sql`lower(${stack.name})`,
+          names.map((name) => name.toLowerCase()),
+        ),
+      ),
+    );
+  return names.map((name) => {
+    const match = rows.find(
+      (row) => row.name.toLowerCase() === name.toLowerCase(),
+    );
+    return match ? { name, stack: match.name } : { name };
+  });
 }
 export async function stackNeeds(
   tx: Db,
@@ -132,7 +161,9 @@ export async function stackDetail(
     ).map((s) => [s.name, s]),
   );
   const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
-  const pluginFiles = await storedPluginSummary(tx, p.id);
+  const roots = await storedSummaryFiles(tx, p.id);
+  const members = await storedMemberFiles(tx, p.id, false);
+  const pluginFiles = pluginSummary([...roots, ...members]);
   if (skills.some((s) => s.kind && s.kind !== "skill")) {
     const policy = await access(tx, a);
     const visible = new Set(skills.map((s) => s.name));
@@ -151,7 +182,7 @@ export async function stackDetail(
     const { summary, description, fingerprint } = runningCode([
       ...root.files,
       ...(root.attachments ?? []),
-      ...(await storedMemberFiles(tx, p.id, false)),
+      ...members,
     ]);
     pluginFiles.running = { summary, description, fingerprint };
   }
@@ -209,6 +240,7 @@ export async function stackDetail(
     level: p.level,
     canDelete: p.canDelete,
     skills,
+    requires: await resolvePlugins(tx, a, dependencyNames(roots)),
     needs: await stackNeeds(tx, a, skills),
   };
 }

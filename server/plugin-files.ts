@@ -4,6 +4,7 @@ import { environmentFile, fileText } from "../shared/file-limits.js";
 import {
   hostPath,
   runtimePluginPath,
+  runtimeManifest,
   paths,
   safeMcpArgs,
   safeMcpUrl,
@@ -89,6 +90,7 @@ function referenceScanner(reference: (value: string) => void) {
 }
 export type SelectionScan = {
   hash: string;
+  runtimeManifest?: boolean;
   references: string[];
   roots: string[];
   configs: string[];
@@ -202,6 +204,7 @@ export async function selectPluginFiles<
     else if (folders.has(path)) referenced.add(path);
   }
   const { references, rootReferences } = referenceScanner(reference);
+  let manifestRunsCode = false;
   async function scan(
     predicate: (path: string) => boolean,
     inspect: (path: string, source: string) => void,
@@ -221,9 +224,10 @@ export async function selectPluginFiles<
       if (batch.length === storageLimits.files) break;
     }
     const entries = batch.map((f) => f.entry);
-    const hash = cache && "2:" + cache.hash(entries);
+    const hash = cache && "3:" + cache.hash(entries);
     const previous = cache?.previous?.[cache.scans.length];
     if (cache && previous && previous.hash === hash) {
+      manifestRunsCode ||= !!previous.runtimeManifest;
       for (const path of previous.references) recordReference(path);
       for (const path of previous.roots) roots.add(path);
       for (const path of previous.configs) configs.add(path);
@@ -241,6 +245,8 @@ export async function selectPluginFiles<
     if (cache && hash)
       cache.scans.push({
         hash,
+        ...(predicate === manifest &&
+          manifestRunsCode && { runtimeManifest: true }),
         references: [...scannedReferences],
         roots: [...roots].filter((p) => !oldRoots!.has(p)),
         configs: [...configs].filter((p) => !oldConfigs!.has(p)),
@@ -250,6 +256,7 @@ export async function selectPluginFiles<
     references(source);
     try {
       const value = JSON.parse(source);
+      manifestRunsCode ||= runtimeManifest(value);
       for (const key of [
         ...components,
         "outputStyles",
@@ -304,7 +311,7 @@ export async function selectPluginFiles<
     },
   );
   const runsCode =
-    referenced.size > 0 || candidates.some((f) => runtimePluginPath(f.path));
+    manifestRunsCode || candidates.some((f) => runtimePluginPath(f.path));
   const included = (path: string) =>
     (runsCode &&
       !path.includes("/") &&
@@ -569,7 +576,7 @@ export function isManifest(path: string) {
   );
 }
 
-async function storedSummaryFiles(db: Db, id: string) {
+export async function storedSummaryFiles(db: Db, id: string) {
   const refs = await storedPluginFiles(db, id);
   const manifests = refs.filter(
     (f) => isManifest(f.path) || /^\.?mcp\.json$/.test(hostPath(f.path)),
@@ -728,6 +735,30 @@ type PluginFile = {
   hash?: string;
   executable?: boolean;
 };
+export function dependencyNames(files: PluginFile[]) {
+  const names = new Map<string, string>();
+  for (const file of files) {
+    if (!isManifest(file.path)) continue;
+    let dependencies: unknown;
+    try {
+      dependencies = JSON.parse(
+        file.content ?? file.bytes?.toString() ?? "",
+      )?.dependencies;
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(dependencies)) continue;
+    for (const entry of dependencies) {
+      const value = typeof entry === "string" ? entry : entry?.name;
+      if (typeof value !== "string") continue;
+      const name = value.trim();
+      if (!name || name.length > 64 || names.has(name.toLowerCase())) continue;
+      names.set(name.toLowerCase(), name);
+      if (names.size === 20) return [...names.values()];
+    }
+  }
+  return [...names.values()];
+}
 export function configPaths(files: PluginFile[]) {
   const configs = new Set(["mcp.json", ".mcp.json"]);
   for (const f of files.filter((f) => isManifest(f.path))) {

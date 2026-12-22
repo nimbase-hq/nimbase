@@ -15,6 +15,7 @@ import {
   runningGroups,
   retirementNote,
   stackNeed,
+  requiredPlugin,
   stackRepos,
 } from "../../shared/skills";
 import { UsageCells, UsesHeader, sortedUses } from "./usage";
@@ -137,6 +138,7 @@ const changeGroups = z
 const stack = status.extend({
   published: z.boolean().optional(),
   needs: z.array(stackNeed),
+  requires: z.array(requiredPlugin).default([]),
   name: skillName,
   description,
   level,
@@ -972,7 +974,7 @@ function Detail({ name }: { name: string }) {
   const skills = data && (
     <div
       className={
-        data.needs.length
+        data.needs.length || data.requires.length
           ? "grid items-start gap-8 lg:grid-cols-[minmax(0,1fr)_18.75rem]"
           : showSharing
             ? "grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_16rem]"
@@ -1150,9 +1152,9 @@ function Detail({ name }: { name: string }) {
           </p>
         )}
       </div>
-      {(data.needs.length > 0 || showSharing) && (
+      {(data.needs.length > 0 || data.requires.length > 0 || showSharing) && (
         <aside className="grid min-w-0 gap-6">
-          <Needs needs={data.needs} />
+          <Needs needs={data.needs} plugins={data.requires} />
           {sharing}
         </aside>
       )}

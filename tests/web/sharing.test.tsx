@@ -1575,12 +1575,13 @@ test.each(["Plugin", "Folder of skills", "Marketplace"])(
   "previews and confirms a %s connection",
   async (kind) => {
     const groups = (
-      kind === "Marketplace" ? ["first", "second", "third"] : ["bundle"]
+      kind === "Marketplace" ? ["relay", "tally", "ledger-guard"] : ["bundle"]
     ).map((name) => ({
       name,
       folder: kind === "Marketplace" ? name : "",
       description: "Review changes",
-      folders: ["notes"],
+      folders: name === "ledger-guard" ? [] : ["notes"],
+      runsCode: name === "ledger-guard",
       version: "2.1.0",
     }));
     const { user, fetch } = open("/integrations", {
@@ -1608,15 +1609,22 @@ test.each(["Plugin", "Folder of skills", "Marketplace"])(
     const dialog = within(await screen.findByRole("dialog"));
     expect(await dialog.findByText(kind)).toBeTruthy();
     if (kind === "Marketplace") {
+      expect(dialog.getByText("Runs code")).toBeTruthy();
+      expect(dialog.queryByText("0 skills")).toBeNull();
+      expect(
+        (
+          dialog.getByRole("checkbox", {
+            name: "Connect ledger-guard",
+          }) as HTMLInputElement
+        ).checked,
+      ).toBe(true);
       expect(
         dialog.getByRole("button", { name: "Connect 3 stacks" }),
       ).toBeTruthy();
-      await user.click(
-        dialog.getByRole("checkbox", { name: "Connect second" }),
-      );
+      await user.click(dialog.getByRole("checkbox", { name: "Connect tally" }));
       expect(
         dialog
-          .getByRole("button", { name: "Who gets it for second" })
+          .getByRole("button", { name: "Who gets it for tally" })
           .hasAttribute("disabled"),
       ).toBe(true);
       await user.click(
@@ -1644,7 +1652,11 @@ test.each(["Plugin", "Folder of skills", "Marketplace"])(
     );
     expect(JSON.parse(String(call?.[1].body)).choices).toEqual(
       kind === "Marketplace"
-        ? ["first", "third"].map((name) => ({ name, folder: name, grants: [] }))
+        ? ["relay", "ledger-guard"].map((name) => ({
+            name,
+            folder: name,
+            grants: [],
+          }))
         : [
             {
               name: "chosen",
@@ -2185,6 +2197,10 @@ test.each([true, false])(
         ref: "main",
         folder: "",
         plugin: { name: "kit" },
+        requires: [
+          { name: "relay", stack: "relay" },
+          ...(hasSkills ? [] : [{ name: "form-kit" }]),
+        ],
         skills: hasSkills
           ? [
               { name: "reader", folder: "skills/reader", description: "Read." },
@@ -2215,11 +2231,68 @@ test.each([true, false])(
     await user.click(await button("Find skills"));
     if (!hasSkills) {
       expect((await screen.findByText("Includes 1 hook")).tagName).toBe("P");
+      expect(screen.getByText("form-kit").parentElement?.textContent).toBe(
+        "Needs form-kit, not in this workspace yet.",
+      );
       expect(screen.queryByText(/0 skills found/)).toBeNull();
       return;
     }
     expect((await screen.findByText("2 skills found")).tagName).toBe("P");
+    expect(screen.queryByText(/not in this workspace yet/)).toBeNull();
     expect(screen.getByText("Also includes 1 hook").tagName).toBe("P");
     expect(screen.getByText("Name taken")).toBeTruthy();
   },
 );
+
+test("shows required plugin stacks in Needs", async () => {
+  open("/stacks/bundle", {
+    "stacks/bundle": {
+      ...bundle,
+      requires: [{ name: "relay", stack: "relay" }, { name: "form-kit" }],
+    },
+    "stacks/bundle/access": permission,
+  });
+  const rail = within(
+    (await screen.findByRole("heading", { name: "Needs" })).closest("aside")!,
+  );
+  expect(rail.getByRole("link", { name: "relay" }).getAttribute("href")).toBe(
+    "/stacks/relay",
+  );
+  expect(
+    within(rail.getByTitle("Not in this workspace yet")).getByText("missing"),
+  ).toBeTruthy();
+});
+test("copies a public hook-only stack after code confirmation", async () => {
+  const { user, fetch } = open("/k/sample", {
+    "public/stacks/sample": {
+      ...publishedStack,
+      name: "ledger-guard",
+      skills: [],
+      pluginFiles: runningFiles,
+    },
+    "imports/stack/sample": {
+      taken: [],
+      admin: true,
+      open: false,
+      local: false,
+    },
+    "POST imports/stack/sample": { stack: "ledger-guard" },
+  });
+  await user.click(await button("Add to Vale"));
+  expect(screen.queryByText(/0 skills/)).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
+  const add = (await button("Add stack")) as HTMLButtonElement;
+  expect(add.disabled).toBe(true);
+  await user.click(screen.getByRole("checkbox", { name: /Let this code run/ }));
+  expect(add.disabled).toBe(false);
+  await user.click(add);
+  const call = fetch.mock.calls.find(
+    ([url, opts]) =>
+      url === "/api/imports/stack/sample" && opts.method === "POST",
+  );
+  expect(JSON.parse(String(call?.[1].body))).toMatchObject({
+    names: [],
+    allow_code: true,
+    fingerprint: "current",
+  });
+});

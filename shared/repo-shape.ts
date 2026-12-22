@@ -10,6 +10,10 @@ export function hostPath(path: string) {
     )
     .join("/");
 }
+export const runtimeManifest = (value: unknown) =>
+  !!value &&
+  typeof value === "object" &&
+  ["hooks", "mcpServers", "lspServers"].some((key) => key in value);
 export const runtimePluginPath = (path: string) =>
   /^(?:(?:hooks|bin|monitors)\/|(?:hooks|\.?mcp|\.?lsp)\.json$)/.test(
     hostPath(path),
@@ -153,6 +157,16 @@ export async function repoShape<T extends { path: string }>(
     const declared = (e: T) => included.some((dir) => inside(e.path, dir));
     return repoDocs.some(declared) ? declared : (e: T) => inside(e.path, root);
   }
+  function runsCode(root: string, definition?: Record<string, unknown>) {
+    return (
+      runtimeManifest(definition) ||
+      allEntries.some(
+        (e) =>
+          inside(e.path, root) &&
+          runtimePluginPath(e.path.slice(root ? root.length + 1 : 0)),
+      )
+    );
+  }
   function pluginShape(manifest: Record<string, unknown>) {
     const selected = skillSelection(folder, manifest);
     const leftOut: Record<string, number> = {};
@@ -172,6 +186,7 @@ export async function repoShape<T extends { path: string }>(
     if (outside) leftOut.skills = outside;
     return {
       kind: "Plugin" as const,
+      runsCode: runsCode(folder, manifest),
       plugins: undefined,
       entries: entries.filter(selected),
       readPluginNeeds: async () => {
@@ -316,9 +331,9 @@ export async function repoShape<T extends { path: string }>(
         ),
     )
   ) {
-    const { kind, entries, plugin, readPluginNeeds, leftOut } =
+    const { kind, entries, plugin, readPluginNeeds, leftOut, runsCode } =
       pluginShape(manifest);
-    return { kind, entries, plugin, readPluginNeeds, leftOut };
+    return { kind, entries, plugin, readPluginNeeds, leftOut, runsCode };
   }
   if (markets.length) {
     const seen = new Set<string>();
@@ -361,23 +376,14 @@ export async function repoShape<T extends { path: string }>(
               directories.includes(e.path.split("/").slice(0, -1).join("/")),
           )
         );
-        const runsCode =
-          local &&
-          (["hooks", "mcpServers", "lspServers"].some(
-            (key) => key in (effective ?? item),
-          ) ||
-            allEntries.some(
-              (e) =>
-                inside(e.path, root) &&
-                runtimePluginPath(e.path.slice(root ? root.length + 1 : 0)),
-            ));
+        const running = local && runsCode(root, effective ?? item);
         plugins.push({
           name: item.name as string,
           description:
             string(item.description) ?? string(nested?.description) ?? "",
           folder: local ? key : "",
           skillCount,
-          runsCode,
+          runsCode: running,
           hasAgents,
           url: local
             ? link(root) +
@@ -386,7 +392,7 @@ export async function repoShape<T extends { path: string }>(
           rootPlugin: sameFolder ? () => pluginShape(effective!) : undefined,
           reason: !local
             ? "In another repo"
-            : !skillCount && !hasAgents && !runsCode && !selectedFolders
+            : !skillCount && !hasAgents && !running && !selectedFolders
               ? "Nothing to import"
               : undefined,
         });

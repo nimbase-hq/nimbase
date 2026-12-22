@@ -1,6 +1,7 @@
 import {
   configurationServers,
   configPaths,
+  dependencyNames,
   isManifest,
   storedPluginFiles,
   changeGroups,
@@ -41,7 +42,7 @@ import {
   type Access,
   type Db,
 } from "./skills.js";
-import { createStack, stackDetail } from "./stacks.js";
+import { createStack, resolvePlugins, stackDetail } from "./stacks.js";
 function nameClash(kind?: string) {
   return (
     (kind === "agent"
@@ -450,6 +451,13 @@ export async function importArchive(
             sha: archive.sha,
             servers: input.stack ? servers : undefined,
             extras,
+            requires: archive.plugin
+              ? await resolvePlugins(
+                  tx,
+                  a,
+                  dependencyNames(archive.pluginFiles),
+                )
+              : undefined,
             plugin: archive.plugin,
             leftOut,
             carried,
