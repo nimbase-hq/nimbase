@@ -36,6 +36,7 @@ const preview = z.object({
         folder: z.string(),
         url: z.string(),
         skillCount: z.number(),
+        runsCode: z.boolean().optional(),
         reason: z.string().optional(),
       }),
     )
@@ -190,12 +191,16 @@ export function GitHubPicker({
   }
   const grouped =
     result?.skills.some((s) => s.kind === "agent") || !!result?.servers?.length;
-  const extraLine =
-    result?.carried && includesLine(result.extras ?? result.carried);
   const groups = itemGroups(result?.skills ?? []);
   const counts = groups.map((g) => kindCount(g.kind, g.items.length));
   if (result?.servers?.length)
     counts.push(kindCount("mcp", result.servers.length));
+  const extraLine =
+    result?.carried &&
+    includesLine(
+      result.extras ?? result.carried,
+      counts.length ? "Also includes" : "Includes",
+    );
   return (
     <>
       {!result && (
@@ -256,7 +261,7 @@ export function GitHubPicker({
                 <Button
                   key={p.name}
                   variant="bare"
-                  className="border-line-soft flex h-auto w-full rounded-none border-t py-3 text-left"
+                  className="border-line-soft flex h-auto w-full gap-2 rounded-none border-t py-3 text-left"
                   disabled={!!p.reason || action.busy}
                   onClick={() => load(p.url)}
                 >
@@ -266,29 +271,37 @@ export function GitHubPicker({
                       {p.description}
                     </span>
                   </span>
-                  <span className="text-label">
-                    {p.reason ||
-                      p.skillCount +
-                        " " +
-                        (p.skillCount === 1 ? "skill" : "skills")}
-                  </span>
+                  {p.reason ? (
+                    <span className="text-label">{p.reason}</span>
+                  ) : (
+                    <>
+                      {p.runsCode && <Tag>Runs code</Tag>}
+                      {p.skillCount > 0 && (
+                        <span className="text-label">
+                          {kindCount("skill", p.skillCount)}
+                        </span>
+                      )}
+                    </>
+                  )}
                 </Button>
               ))}
             </div>
           ) : (
             <>
-              <p className="text-caption text-ink-faint">
-                {counts.length
-                  ? new Intl.ListFormat("en-GB").format(counts)
-                  : "0 skills"}{" "}
-                found{grouped ? "." : ""}
-                {grouped && extraLine && (
-                  <>
-                    {" "}
-                    <span>{extraLine}.</span>
-                  </>
-                )}
-              </p>
+              {(counts.length > 0 || !extraLine) && (
+                <p className="text-caption text-ink-faint">
+                  {counts.length
+                    ? new Intl.ListFormat("en-GB").format(counts)
+                    : "0 skills"}{" "}
+                  found{grouped ? "." : ""}
+                  {grouped && extraLine && (
+                    <>
+                      {" "}
+                      <span>{extraLine}.</span>
+                    </>
+                  )}
+                </p>
+              )}
               {!grouped && extraLine && (
                 <p className="text-caption text-ink-faint">{extraLine}</p>
               )}

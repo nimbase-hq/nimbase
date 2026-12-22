@@ -10,6 +10,10 @@ export function hostPath(path: string) {
     )
     .join("/");
 }
+export const runtimePluginPath = (path: string) =>
+  /^(?:(?:hooks|bin|monitors)\/|(?:hooks|\.?mcp|\.?lsp)\.json$)/.test(
+    hostPath(path),
+  );
 export const skillDocument = (path: string) =>
   path.split("/").at(-1) === "SKILL.md" &&
   !path.split("/").some((s) => s === "node_modules" || s === ".git");
@@ -344,30 +348,47 @@ export async function repoShape<T extends { path: string }>(
                 : (e) => inside(e.path, root),
             ).length
           : 0;
-        if (local && !skillCount && !selectedFolders?.has(key)) {
-          const directories = roots(root, effective ?? item, "agents");
-          if (
-            !includeAgents ||
-            !allEntries.some(
-              (e) =>
-                /\.md$/i.test(e.path) &&
-                directories.includes(e.path.split("/").slice(0, -1).join("/")),
-            )
+        const directories =
+          local &&
+          !skillCount &&
+          includeAgents &&
+          roots(root, effective ?? item, "agents");
+        const hasAgents = !!(
+          directories &&
+          allEntries.some(
+            (e) =>
+              /\.md$/i.test(e.path) &&
+              directories.includes(e.path.split("/").slice(0, -1).join("/")),
           )
-            continue;
-        }
+        );
+        const runsCode =
+          local &&
+          (["hooks", "mcpServers", "lspServers"].some(
+            (key) => key in (effective ?? item),
+          ) ||
+            allEntries.some(
+              (e) =>
+                inside(e.path, root) &&
+                runtimePluginPath(e.path.slice(root ? root.length + 1 : 0)),
+            ));
         plugins.push({
           name: item.name as string,
           description:
             string(item.description) ?? string(nested?.description) ?? "",
           folder: local ? key : "",
           skillCount,
+          runsCode,
+          hasAgents,
           url: local
             ? link(root) +
               (sameFolder ? "#plugin=" + encodeURIComponent(item.name) : "")
             : "",
           rootPlugin: sameFolder ? () => pluginShape(effective!) : undefined,
-          reason: local ? undefined : "In another repo",
+          reason: !local
+            ? "In another repo"
+            : !skillCount && !hasAgents && !runsCode && !selectedFolders
+              ? "Nothing to import"
+              : undefined,
         });
       }
     }

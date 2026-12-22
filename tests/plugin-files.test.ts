@@ -24,6 +24,7 @@ import {
   runningChanges,
   pluginBytes,
   selectPluginFiles,
+  type SelectionScan,
 } from "../server/plugin-files.js";
 import manifestSchema from "./schemas/plugin.schema.json";
 import mcpSchema from "./schemas/mcp.schema.json";
@@ -751,6 +752,7 @@ test("repository plugins carry declared runtime files and two levels of referenc
     "lib/sibling",
     "dev.sample/adapter",
     "LICENSE-MIT",
+    "Makefile",
     "NOTICE",
   ];
   expect(await select()).toEqual(expected.sort());
@@ -758,6 +760,80 @@ test("repository plugins carry declared runtime files and two levels of referenc
   expect(await select()).toEqual(
     [...expected, "scripts/worker.mjs", "package.json", "bun.lock"].sort(),
   );
+});
+
+test("repository plugins carry script dependencies and root runtime assets", async () => {
+  const fixture: Record<string, string> = {
+    "plugin.json": "{}",
+    "skills/tally/SKILL.md": "",
+    "prompt.md": "",
+  };
+  const select = async () => {
+    const entries = Object.keys(fixture).map((path) => ({ path }));
+    const scans: SelectionScan[] = [];
+    const hash = (batch: typeof entries) =>
+      JSON.stringify(batch.map(({ path }) => [path, fixture[path]]));
+    const selection = await selectPluginFiles(
+      entries,
+      "",
+      async (batch) => batch.map(({ path }) => Buffer.from(fixture[path])),
+      undefined,
+      { scans, hash },
+    );
+    const replay = await selectPluginFiles(
+      entries,
+      "",
+      async () => {
+        throw new Error("Unexpected read");
+      },
+      undefined,
+      { previous: scans, scans: [], hash },
+    );
+    expect(replay).toEqual(selection);
+    return selection.files.map((file) => file.path).sort();
+  };
+  expect(await select()).toEqual(["plugin.json"]);
+  Object.assign(fixture, {
+    ".mcp.json": JSON.stringify({
+      mcpServers: {
+        form: {
+          command: "sh",
+          args: [
+            "-c",
+            'cd "${CLAUDE_PLUGIN_ROOT}" 2>/dev/null; exec python3 server',
+          ],
+          cwd: ".",
+        },
+      },
+    }),
+    server: 'read(ROOT / "form.html"); read(ROOT / "forms/page.html")',
+    "form.html": "",
+    "forms/page.html": "",
+    "hooks/hooks.json": JSON.stringify({
+      command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/report.mjs"',
+    }),
+    "hooks/report.mjs":
+      "import '../helper.mjs'; new URL('../badge.svg', import.meta.url); import '../lib/helper.mjs'",
+    "helper.mjs": "",
+    "lib/helper.mjs": "",
+    "badge.svg": "",
+    "README.md": "",
+    ".hidden": "",
+    "docs/guide.md": "",
+  });
+  expect(await select()).toEqual([
+    ".mcp.json",
+    "badge.svg",
+    "form.html",
+    "forms/page.html",
+    "helper.mjs",
+    "hooks/hooks.json",
+    "hooks/report.mjs",
+    "lib/helper.mjs",
+    "plugin.json",
+    "prompt.md",
+    "server",
+  ]);
 });
 
 const skillCommands: Record<string, string> = {

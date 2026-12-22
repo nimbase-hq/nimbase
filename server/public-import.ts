@@ -228,7 +228,11 @@ async function parseEntries(
   );
   const selector = /#plugin=([^#]*)$/.exec(url.trim());
   const plugin =
-    (!scan ? catalog.plugins?.find((p) => p.rootPlugin) : undefined) ??
+    (!scan
+      ? catalog.plugins?.find(
+          (p) => p.rootPlugin && (p.skillCount || p.hasAgents),
+        )
+      : undefined) ??
     catalog.plugins?.find(
       (p) => selector && p.rootPlugin && p.url.endsWith(selector[0]),
     );
@@ -239,7 +243,7 @@ async function parseEntries(
     ...shape
   } = plugin?.rootPlugin?.() ?? catalog;
   if (shape.plugins && !shape.plugins.length)
-    throw new SkillError(400, "No plugins with skills found.");
+    throw new SkillError(400, "No plugins found.");
   await readPluginNeeds?.();
   const agentRoots = new Set(["agents", ...(shape.plugin?.agentFolders ?? [])]);
   const relative = (path: string) => path.slice(folder ? folder.length + 1 : 0);

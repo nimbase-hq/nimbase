@@ -1,7 +1,9 @@
+import { posix } from "node:path";
 import { serverConfig, serverDocument } from "../shared/item-document.js";
 import { environmentFile, fileText } from "../shared/file-limits.js";
 import {
   hostPath,
+  runtimePluginPath,
   paths,
   safeMcpArgs,
   safeMcpUrl,
@@ -63,11 +65,13 @@ function referenceScanner(reference: (value: string) => void) {
       if (typeof value === "string") {
         rootReferences(value);
         if (value.startsWith("./")) reference(value);
-        if (command)
+        if (command) {
+          for (const token of value.split(/[\s"';&|()]+/)) reference(token);
           for (const match of value.matchAll(
             /(?:^|\s)(?:"(\.\/[^"]+)"|'(\.\/[^']+)'|(\.\/[^\s"';&|)]+))/g,
           ))
             reference(match[1] ?? match[2] ?? match[3]);
+        }
       } else if (Array.isArray(value)) {
         for (const item of value) visit(item, command);
       } else if (value && typeof value === "object") {
@@ -217,7 +221,7 @@ export async function selectPluginFiles<
       if (batch.length === storageLimits.files) break;
     }
     const entries = batch.map((f) => f.entry);
-    const hash = cache?.hash(entries);
+    const hash = cache && "2:" + cache.hash(entries);
     const previous = cache?.previous?.[cache.scans.length];
     if (cache && previous && previous.hash === hash) {
       for (const path of previous.references) recordReference(path);
@@ -282,9 +286,32 @@ export async function selectPluginFiles<
   await scan(
     (path) =>
       matches(hostPath(path), first) && !/\.(?:json|md|ya?ml|txt)$/i.test(path),
-    (_, source) => rootReferences(source),
+    (path, source) => {
+      rootReferences(source);
+      for (const match of source.matchAll(
+        /"([^"\n]*)"|'([^'\n]*)'|`([^`\n]*)`/g,
+      )) {
+        const literal = match[1] ?? match[2] ?? match[3];
+        if (
+          !literal ||
+          posix.isAbsolute(literal) ||
+          /[a-z][a-z0-9+.-]*:/i.test(literal)
+        )
+          continue;
+        for (const base of [posix.dirname(path), "."])
+          reference(posix.join(base, literal));
+      }
+    },
   );
+  const runsCode =
+    referenced.size > 0 || candidates.some((f) => runtimePluginPath(f.path));
   const included = (path: string) =>
+    (runsCode &&
+      !path.includes("/") &&
+      !path.startsWith(".") &&
+      !/^(?:README|CHANGELOG|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AUTHORS|HISTORY)(?:\.|$)/i.test(
+        path,
+      )) ||
     selectedPaths.has(path) ||
     manifest(path) ||
     matches(hostPath(path), roots) ||

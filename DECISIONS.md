@@ -7,7 +7,7 @@ Where the product and the infrastructure stand.
 - Nimbase is a registry for a team's agent skills.
 - The skill is the unit. A stack is an ordered list of skills.
 - Skills and stacks are what people create, edit and share.
-- A stack imported from a plugin carries its licence and the files it needs to run. Documentation, tests and build files stay behind. They are read-only and travel with the stack.
+- A stack imported from a plugin carries its licence and the files it needs to run. Documentation, tests and build files stay behind. A plugin that runs code also carries the files at its top level and the paths its commands and scripts name. They are read-only and travel with the stack.
 - A skill can list the tools it needs, each met by an MCP server, a command or either. The list lives in `nimbase.json` beside `SKILL.md`, so it is versioned with the skill.
 - Without that file, a skill's needs are the MCP servers its `agents/openai.yaml` declares.
 - A stack's needs are those of its skills, merged by name.
@@ -24,7 +24,7 @@ Where the product and the infrastructure stand.
 
 - Members can import private, editable skills from public GitHub folders or zip files. A zip can hold many skills, with each chosen before import.
 - Public GitHub imports record the source folder and commit and update only when an editor asks.
-- A plugin link imports its declared skills, or every skill in the plugin when its declared folders hold none. A marketplace link lets you pick one plugin.
+- A plugin link imports its declared skills, or every skill in the plugin when its declared folders hold none. A marketplace link lets you pick one plugin, including one that has hooks or servers and no skills.
 - A repo with a skill at its root and more in nested folders imports all of them. When a repo ships the same skill in several folders, one copy is imported.
 - File imports repair a missing or invalid name, description or front matter and say what changed. Agent and web edits keep every front matter key.
 - An imported plugin's MCP servers become the needs of its skills that list none. Carried MCP config blanks environment and header values, URL credentials and sensitive arguments. Plugin imports omit credential files. Connected repos are left as they are.

@@ -47,7 +47,7 @@ export function RunningFiles({
     </details>
   ));
 }
-export function includesLine(s: Summary) {
+export function includesLine(s: Summary, prefix = "Also includes") {
   const kind = (n: number, name: string) =>
     n ? n + " " + name + (n === 1 ? "" : "s") : "";
   const items = [
@@ -57,7 +57,7 @@ export function includesLine(s: Summary) {
     kind(s.other + s.rules, "other file"),
   ].filter(Boolean);
   return items.length
-    ? "Also includes " + new Intl.ListFormat("en-GB").format(items)
+    ? prefix + " " + new Intl.ListFormat("en-GB").format(items)
     : "";
 }
 export function PluginFiles({

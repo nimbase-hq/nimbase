@@ -160,7 +160,14 @@ export async function importArchive(
         ref: archive.ref,
         folder: archive.folder,
         sha: archive.sha,
-        plugins: archive.plugins,
+        plugins: archive.plugins.flatMap(({ hasAgents, ...plugin }) =>
+          !connector ||
+          plugin.skillCount ||
+          hasAgents ||
+          plugin.reason === "In another repo"
+            ? [plugin]
+            : [],
+        ),
       },
       kind: archive.kind,
     };

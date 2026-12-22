@@ -1258,7 +1258,24 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
           description: "Tools",
           folder: "kit",
           skillCount: 1,
+          runsCode: true,
           url,
+        },
+        {
+          name: "ledger-guard",
+          description: "",
+          folder: "ledger-guard",
+          skillCount: 0,
+          runsCode: true,
+          url: url.replace("kit", "ledger-guard"),
+        },
+        {
+          name: "notes-only",
+          description: "",
+          folder: "notes-only",
+          skillCount: 0,
+          reason: "Nothing to import",
+          url: "",
         },
         {
           name: "remote",
@@ -1281,6 +1298,17 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
       (await screen.findByRole("button", {
         name: /remote/,
       })) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(
+    screen.getByRole("button", { name: /ledger-guard.*Runs code/ }),
+  ).toBeTruthy();
+  expect(screen.queryByText("0 skills")).toBeNull();
+  expect(
+    (
+      screen.getByRole("button", {
+        name: /notes-only.*Nothing to import/,
+      }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
   routes[route] = {
@@ -1322,7 +1350,9 @@ test("chooses a marketplace plugin and prefills its stack", async () => {
       },
     ],
   };
-  await user.click(await screen.findByRole("button", { name: /kit.*1 skill/ }));
+  await user.click(
+    await screen.findByRole("button", { name: /kit.*Runs code.*1 skill/ }),
+  );
   expect(fetch).toHaveBeenCalledWith(
     "/api/imports/github/preview",
     expect.objectContaining({
@@ -1435,6 +1465,8 @@ test.each(["admin", "member"])(
       "stacks/bundle/access": permission,
     });
     await screen.findByText("Runs code");
+    expect(screen.queryByText("No skills in this stack yet.")).toBeNull();
+    expect(screen.queryByText(/0 skills/)).toBeNull();
     expect(screen.getByText(/Runs code on your computer: 1 hook/)).toBeTruthy();
     expect(screen.getByText(/Allowed by Fern Vale on 3 Dec/)).toBeTruthy();
     await user.click(screen.getByText("See changes"));
@@ -2143,41 +2175,51 @@ test("an imported subagent shows its source and list fields without a single-ite
   expect(await screen.findByDisplayValue("Read, Write")).toBeTruthy();
 });
 
-test("skills-only stack imports retain the separate count and carried-file lines", async () => {
-  const { user } = open("/", {
-    stacks: [],
-    "POST imports/github/preview": {
-      repo: "vale/tools",
-      ref: "main",
-      folder: "",
-      plugin: { name: "kit" },
-      skills: [
-        { name: "reader", folder: "skills/reader", description: "Read." },
-        {
-          name: "writer",
-          folder: "skills/writer",
-          description: "Write.",
-          reason: "A skill with this name already exists",
-          reasonCode: "nameTaken",
+test.each([true, false])(
+  "shows the hook summary with skills present: %s",
+  async (hasSkills) => {
+    const { user } = open("/", {
+      stacks: [],
+      "POST imports/github/preview": {
+        repo: "vale/tools",
+        ref: "main",
+        folder: "",
+        plugin: { name: "kit" },
+        skills: hasSkills
+          ? [
+              { name: "reader", folder: "skills/reader", description: "Read." },
+              {
+                name: "writer",
+                folder: "skills/writer",
+                description: "Write.",
+                reason: "A skill with this name already exists",
+                reasonCode: "nameTaken",
+              },
+            ]
+          : [],
+        carried: {
+          hooks: 1,
+          agents: 0,
+          commands: 0,
+          rules: 0,
+          other: 0,
+          hasHooks: true,
+          paths: ["hooks/start"],
         },
-      ],
-      carried: {
-        hooks: 1,
-        agents: 0,
-        commands: 0,
-        rules: 0,
-        other: 0,
-        hasHooks: true,
-        paths: ["hooks/start"],
       },
-    },
-  });
-  await user.click(await screen.findByRole("link", { name: "All stacks" }));
-  await user.click(await button("New stack"));
-  await user.click(screen.getByText("From GitHub"));
-  await user.type(screen.getByLabelText("Public GitHub link"), "vale/tools");
-  await user.click(await button("Find skills"));
-  expect((await screen.findByText("2 skills found")).tagName).toBe("P");
-  expect(screen.getByText("Also includes 1 hook").tagName).toBe("P");
-  expect(screen.getByText("Name taken")).toBeTruthy();
-});
+    });
+    await user.click(await screen.findByRole("link", { name: "All stacks" }));
+    await user.click(await button("New stack"));
+    await user.click(screen.getByText("From GitHub"));
+    await user.type(screen.getByLabelText("Public GitHub link"), "vale/tools");
+    await user.click(await button("Find skills"));
+    if (!hasSkills) {
+      expect((await screen.findByText("Includes 1 hook")).tagName).toBe("P");
+      expect(screen.queryByText(/0 skills found/)).toBeNull();
+      return;
+    }
+    expect((await screen.findByText("2 skills found")).tagName).toBe("P");
+    expect(screen.getByText("Also includes 1 hook").tagName).toBe("P");
+    expect(screen.getByText("Name taken")).toBeTruthy();
+  },
+);

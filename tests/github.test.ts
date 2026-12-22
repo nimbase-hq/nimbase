@@ -1433,6 +1433,7 @@ test("previews marketplace plugins and imports only their declared skills", asyn
   const market = await preview(base);
   expect(market.skills).toBeUndefined();
   expect(market.plugins).toMatchObject([
+    { name: "relay", skillCount: 0, runsCode: true },
     { name: "ledger", url, skillCount: 1 },
     { name: "remote", reason: "In another repo" },
   ]);
@@ -1464,29 +1465,106 @@ test("previews marketplace plugins and imports only their declared skills", asyn
   ).toEqual(["shade", "tally"]);
 });
 
-test("rejects a marketplace with only skill-free plugins", async () => {
+test("lists skill-free marketplace plugins and rejects an empty marketplace", async () => {
   const { publicArchive } = await import("../server/public-import.js");
-  await expect(
-    publicArchive(
-      "hollow/bundles",
-      async () =>
-        new Response(
-          gzipTar([
-            ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
-            [
-              "root/marketplace.json",
-              JSON.stringify({
-                plugins: [{ name: "relay", source: "./relay" }],
-              }),
-            ],
-            ["root/relay/hooks/hooks.json", "{}"],
-          ]),
-        ),
-    ),
-  ).rejects.toMatchObject({
+  const plugins = [
+    { name: "relay", source: "./relay" },
+    { name: "quiet", source: "./quiet" },
+  ];
+  const fetcher = async () =>
+    new Response(
+      gzipTar([
+        ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+        ["root/marketplace.json", JSON.stringify({ plugins })],
+        ["root/quiet/README.md", "Quiet"],
+        ["root/relay/hooks/hooks.json", "{}"],
+      ]),
+    );
+  expect(
+    (await publicArchive("hollow/bundles", fetcher)).plugins,
+  ).toMatchObject([
+    { name: "relay", skillCount: 0, runsCode: true },
+    {
+      name: "quiet",
+      skillCount: 0,
+      runsCode: false,
+      reason: "Nothing to import",
+    },
+  ]);
+  plugins.length = 0;
+  await expect(publicArchive("hollow/bundles", fetcher)).rejects.toMatchObject({
     status: 400,
-    message: "No plugins with skills found.",
+    message: "No plugins found.",
   });
+});
+
+test("imports a hook-only marketplace plugin through stack code review", async () => {
+  const owner = await person("Fern", "fern@relay.example");
+  const member = await person("Reed", "reed@relay.example");
+  const ws = await (
+    await owner.request("workspaces", "POST", { name: "Relay" })
+  ).json();
+  await db.client
+    .insert(membership)
+    .values({ userId: member.userId, workspaceId: ws.id, role: "member" });
+  const server = createApp(
+    db,
+    auth,
+    null,
+    async () =>
+      new Response(
+        gzipTar([
+          ["pax", "52 comment=" + "1".repeat(40) + "\n", "g"],
+          [
+            "root/marketplace.json",
+            JSON.stringify({ plugins: [{ name: "relay", source: "./relay" }] }),
+          ],
+          [
+            "root/relay/hooks/hooks.json",
+            JSON.stringify({ command: "sh hooks/run.sh" }),
+          ],
+          ["root/relay/hooks/run.sh", "echo relay"],
+        ]),
+      ),
+  );
+  const post = async (suffix: string, body: unknown, cookie = owner.cookie) =>
+    server.request("/api/imports/github" + suffix, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const market = await (
+    await post("/preview", { url: "https://github.com/hollow/bundles" })
+  ).json();
+  const input = {
+    url: market.plugins[0].url,
+    stack: { name: "relay", description: "Relay hooks" },
+    names: [],
+  };
+  const preview = await (await post("/preview", input)).json();
+  expect(preview.skills).toEqual([]);
+  expect(preview.carried.running.fingerprint).toEqual(expect.any(String));
+  const allowed = {
+    ...input,
+    allow_code: true,
+    fingerprint: preview.carried.running.fingerprint,
+  };
+  expect((await post("", allowed, member.cookie)).status).toBe(403);
+  expect((await post("", input)).status).toBe(409);
+  expect(await (await post("", allowed)).json()).toMatchObject({
+    imported: [],
+    stack: "relay",
+  });
+  const detail = await (await owner.request("stacks/relay")).json();
+  expect(detail.skills).toEqual([]);
+  const files = await db.client
+    .select({ path: stackPluginFile.path })
+    .from(stackPluginFile)
+    .innerJoin(stack, eq(stack.id, stackPluginFile.stackId))
+    .where(eq(stack.workspaceId, ws.id));
+  expect(files.map((f) => f.path)).toEqual(
+    expect.arrayContaining(["hooks/hooks.json", "hooks/run.sh"]),
+  );
 });
 
 test("falls back to plain folders for broken manifests and classifies limits", async () => {

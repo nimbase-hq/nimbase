@@ -928,6 +928,8 @@ function Detail({ name }: { name: string }) {
   const enabled = admin && session.githubEnabled;
   const repos = useResource(enabled ? path + "/repos" : null, stackRepos);
   const groups = itemGroups(data?.skills ?? []);
+  const filesOnly = !data?.skills.length && !!data?.pluginFiles?.paths.length;
+  const showEmptyCard = !groups.length && !filesOnly;
   const uses = data?.skills.reduce((sum, row) => sum + (row.uses ?? 0), 0) ?? 0;
   const loaded = !!data;
   useEffect(() => {
@@ -1012,7 +1014,7 @@ function Detail({ name }: { name: string }) {
             ))}
           </HeldNotice>
         )}
-        {(groups.length ? groups : [{ label: "Skills", items: [] }]).map(
+        {(showEmptyCard ? [{ label: "Skills", items: [] }] : groups).map(
           ({ label, items }, index) => (
             <Fragment key={label}>
               {groups.length > 1 && (
@@ -1201,12 +1203,19 @@ function Detail({ name }: { name: string }) {
               </div>
               <p>{data.description}</p>
               <p className="text-label text-ink-faint">
-                {groups.length
-                  ? groups
-                      .map(({ kind, items }) => kindCount(kind, items.length))
-                      .join(" · ")
-                  : "0 skills"}{" "}
-                · {uses} {uses === 1 ? "use" : "uses"} in 30 days
+                {!filesOnly && (
+                  <>
+                    {groups.length
+                      ? groups
+                          .map(({ kind, items }) =>
+                            kindCount(kind, items.length),
+                          )
+                          .join(" · ")
+                      : "0 skills"}{" "}
+                    ·{" "}
+                  </>
+                )}
+                {uses} {uses === 1 ? "use" : "uses"} in 30 days
                 {!data.on &&
                   " · Off for my agents" +
                     (data.sharedBy
