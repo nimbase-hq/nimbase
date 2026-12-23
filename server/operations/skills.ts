@@ -1,10 +1,17 @@
+import { isChatApp } from "../../shared/agents.js";
 import { retirementNote } from "../../shared/skills.js";
 import { importNudge, syncNudge } from "./import-nudge.js";
 import { searchSkills } from "./search.js";
-import { editableStack, saveIntoStack } from "../stacks.js";
+import { commandOnlySkills, editableStack, saveIntoStack } from "../stacks.js";
 import { skill, stack as stackTable, skillUse } from "../db/schema.js";
 import { eq } from "drizzle-orm";
-import { sharing, skillLine, needLines } from "./display.js";
+import {
+  accessLine,
+  commandLineNotice,
+  sharing,
+  skillLine,
+  needLines,
+} from "./display.js";
 import { operation } from "./define.js";
 import { uploadToken, downloadToken } from "../uploads.js";
 import { z } from "zod";
@@ -16,6 +23,7 @@ import {
   needsPath,
   readNeeds,
   importedMetadata,
+  skillAccessRoutes,
   skillPermission,
   stackStatus,
   skillSummaries,
@@ -74,7 +82,11 @@ export const skillOperations = [
       const matches = query?.trim() ? searchSkills(all, query) : all;
       const fallback = matches.length === 0 && all.length > 0;
       const rows = fallback ? all : matches;
-      const lines = rows.filter((s) => stack || s.reachesAgents).map(skillLine);
+      const listed = rows.filter((s) => stack || s.reachesAgents);
+      const commands = isChatApp(agent)
+        ? await commandOnlySkills(db, a, listed)
+        : new Set<string>();
+      const lines = listed.map(skillLine);
       if (fallback)
         lines.unshift(
           `No skill matches "${query}". All ${lines.length} skills:`,
@@ -103,6 +115,12 @@ export const skillOperations = [
             " only if they agree, or tell them you did.",
         );
       }
+      if (commands.size)
+        lines.push(
+          commandLineNotice(
+            listed.filter((s) => commands.has(s.name)).map((s) => s.name),
+          ),
+        );
       return [
         lines.join("\n") || "No skills found.",
         ...(await importNudge(
@@ -288,6 +306,12 @@ export const skillOperations = [
               current.access,
             "Description: " + importedMetadata(files).description,
           ];
+          lines.push(
+            accessLine(
+              current.createdByMe,
+              await skillAccessRoutes(tx, a, current.skillId),
+            ),
+          );
           if (stacks?.length) lines.push("Stacks: " + stacks.join(", "));
           lines.push(
             ...(await sharing(tx, skill, current.skillId, current.access)),

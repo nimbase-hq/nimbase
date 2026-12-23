@@ -9,9 +9,11 @@ import {
   pendingUpload,
   skillVersionFile,
   stackPluginFile,
+  skill,
+  stack,
   user as users,
 } from "./db/schema.js";
-import { SkillError, type Db, type Access } from "./skills.js";
+import { access, SkillError, type Db, type Access } from "./skills.js";
 
 export function digest(bytes: Uint8Array) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -39,14 +41,16 @@ function lockBlob(db: Db, hash: string) {
     sql`select pg_advisory_xact_lock(hashtextextended(${hash},0))`,
   );
 }
-function visibleBlob(caller: Access) {
+async function visibleBlob(db: Db, caller: Access) {
+  const skillPolicy = await access(db, caller);
+  const stackPolicy = await access(db, caller, stack);
   return sql`(
     exists(select 1 from skill_version_file f
       join skill_version v on v.id=f.version_id
-      join skill s on s.id=v.skill_id and s.kind='skill'
-      where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})
-    or exists(select 1 from stack_plugin_file f join stack s on s.id=f.stack_id
-      where f.blob_hash=${blob.hash} and s.workspace_id=${caller.workspaceId})
+      join ${skill} on ${skill.id}=v.skill_id and ${skill.kind}='skill'
+      where f.blob_hash=${blob.hash} and ${skillPolicy.scope})
+    or exists(select 1 from stack_plugin_file f join ${stack} on ${stack.id}=f.stack_id
+      where f.blob_hash=${blob.hash} and ${stackPolicy.scope})
     or exists(select 1 from pending_upload p where p.hash=${blob.hash}
       and p.user_id=${caller.userId} and p.workspace_id=${caller.workspaceId}
       and p.verified and p.created_at > now() - interval '24 hours')
@@ -273,7 +277,7 @@ export function blobStore(db: Db, caller?: Access): BlobStore {
         .from(blob)
         .where(
           and(
-            caller ? visibleBlob(caller) : undefined,
+            caller ? await visibleBlob(db, caller) : undefined,
             binaryOnly ? eq(blob.binary, true) : undefined,
             inArray(blob.hash, hashes),
           ),
@@ -370,7 +374,7 @@ export async function resolveText(
     .where(
       and(
         eq(blob.binary, false),
-        caller ? visibleBlob(caller) : undefined,
+        caller ? await visibleBlob(db, caller) : undefined,
         or(
           ...refs.map((f) => and(eq(blob.hash, f.hash), eq(blob.size, f.size))),
         ),

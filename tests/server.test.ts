@@ -1192,9 +1192,9 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
   const refused = await creator.request(stackPath + "/link", "PUT", {
     enabled: true,
   });
-  expect(refused.status).toBe(403);
+  expect(refused.status).toBe(404);
   expect(await refused.json()).toEqual({
-    message: "You cannot publish restricted.",
+    message: "Skill not found.",
   });
   for (const member of [reader, creator]) {
     expect((await member.request(restricted)).status).toBe(404);
@@ -1354,7 +1354,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
     (await reader.request(stackPath, "PUT", { skills: ["restricted"] })).status,
   ).toBe(403);
   expect(await (await reader.request(stackPath)).json()).toMatchObject({
-    skills: [{ name: "guide" }, { name: "extra" }],
+    skills: [{ name: "restricted" }, { name: "guide" }, { name: "extra" }],
   });
   await stackGrants([{ ...all, level: "use" }]);
   await set([{ ...direct, level: "edit" }]);
@@ -2549,4 +2549,92 @@ test("orders semantic versions by sequence and preserves exported files across r
     { number: 2, semver: "0.2.0" },
     { number: 1, semver: "0.1.0" },
   ]);
+});
+
+test("an editor publishes their own skill and the creator preserves its position when reordering", async () => {
+  const admin = await person("Ash", "ash@glade.example");
+  const creator = await person("Elm", "elm@glade.example");
+  const editor = await person("Yew", "yew@glade.example");
+  const ws = await (
+    await admin.request("workspaces", "POST", { name: "Glade" })
+  ).json();
+  await db.client.insert(membership).values(
+    [creator, editor].map((p) => ({
+      workspaceId: ws.id,
+      userId: p.userId,
+      role: "member" as const,
+    })),
+  );
+  for (const [name, owner] of [
+    ["first", creator],
+    ["hidden", editor],
+    ["last", creator],
+  ] as const) {
+    expect(
+      (
+        await owner.request("skills", "POST", {
+          name,
+          description: "Field notes",
+          instructions: "Collect notes",
+        })
+      ).ok,
+    ).toBe(true);
+    if (owner === creator)
+      expect(
+        (
+          await creator.request("skills/" + name + "/access", "PUT", {
+            grants: [{ kind: "user", id: editor.userId, level: "edit" }],
+          })
+        ).ok,
+      ).toBe(true);
+  }
+  expect(
+    (
+      await creator.request("stacks", "POST", {
+        name: "field",
+        description: "Field notes",
+      })
+    ).ok,
+  ).toBe(true);
+  expect(
+    (
+      await creator.request("stacks/field/access", "PUT", {
+        grants: [{ kind: "user", id: editor.userId, level: "edit" }],
+      })
+    ).ok,
+  ).toBe(true);
+  expect(
+    (
+      await editor.request("stacks/field", "PUT", {
+        skills: ["first", "hidden", "last"],
+      })
+    ).ok,
+  ).toBe(true);
+  expect((await creator.request("skills/hidden")).status).toBe(404);
+  const { token } = await (
+    await editor.request("stacks/field/link", "PUT", { enabled: true })
+  ).json();
+  const path = "/api/public/stacks/" + token;
+  const names = async () =>
+    (await (await app.request(path)).json()).skills.map(
+      (s: { name: string }) => s.name,
+    );
+  expect(await names()).toEqual(["first", "hidden", "last"]);
+  expect(
+    Object.keys(
+      unzipSync(
+        new Uint8Array(
+          await (await app.request(path + "/download")).arrayBuffer(),
+        ),
+      ),
+    ),
+  ).toContain("skills/hidden/SKILL.md");
+  expect(
+    (
+      await creator.request("stacks/field", "PUT", {
+        skills: ["last", "first"],
+      })
+    ).ok,
+  ).toBe(true);
+  expect(await names()).toEqual(["last", "hidden", "first"]);
 });

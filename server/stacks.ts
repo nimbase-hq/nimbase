@@ -10,7 +10,7 @@ import {
   storedPluginSummary,
 } from "./plugin-files.js";
 import { z } from "zod";
-import { eq, and, or, inArray, count, sql } from "drizzle-orm";
+import { eq, and, inArray, count, sql } from "drizzle-orm";
 import {
   detail,
   access,
@@ -76,12 +76,11 @@ export async function resolvePlugins(
     return match ? { name, stack: match.name } : { name };
   });
 }
-export async function stackNeeds(
+async function needFiles(
   tx: Db,
   a: Access,
   skills: { name: string; version: number }[],
 ) {
-  if (!skills.length) return [];
   const rows = await tx
     .select({
       name: skill.name,
@@ -102,16 +101,34 @@ export async function stackNeeds(
       and(
         eq(skill.workspaceId, a.workspaceId),
         inArray(skillVersionFile.path, needsPaths),
-        or(
-          ...skills.map((s) =>
-            and(eq(skill.name, s.name), eq(skillVersion.number, s.version)),
-          ),
-        ),
+        sql`(${skill.name}, ${skillVersion.number}) in (select name, version from jsonb_to_recordset(${JSON.stringify(skills.map(({ name, version }) => ({ name, version })))}::jsonb) as requested(name text, version integer))`,
       ),
     );
   const byName = new Map<string, typeof rows>();
   for (const row of rows)
     byName.set(row.name, [...(byName.get(row.name) ?? []), row]);
+  return byName;
+}
+export async function commandOnlySkills(
+  tx: Db,
+  a: Access,
+  skills: { name: string; version: number }[],
+) {
+  if (!skills.length) return new Set<string>();
+  const files = await needFiles(tx, a, skills);
+  return new Set(
+    [...files]
+      .filter(([, entries]) => readNeeds(entries).some((n) => n.cli && !n.mcp))
+      .map(([name]) => name),
+  );
+}
+export async function stackNeeds(
+  tx: Db,
+  a: Access,
+  skills: { name: string; version: number }[],
+) {
+  if (!skills.length) return [];
+  const byName = await needFiles(tx, a, skills);
   const combined = new Map<string, z.infer<typeof api.stackNeed>>();
   for (const member of skills) {
     for (const need of readNeeds(byName.get(member.name) ?? [])) {
@@ -162,7 +179,12 @@ export async function stackDetail(
   );
   const skills = names.flatMap((s) => summaries.get(s.name) ?? []);
   const roots = await storedSummaryFiles(tx, p.id);
-  const members = await storedMemberFiles(tx, p.id, false);
+  const members = await storedMemberFiles(
+    tx,
+    p.id,
+    false,
+    skills.map((s) => s.name),
+  );
   const pluginFiles = pluginSummary([...roots, ...members]);
   if (skills.some((s) => s.kind && s.kind !== "skill")) {
     const policy = await access(tx, a);
@@ -308,6 +330,9 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
           originUrl: stack.originUrl,
           ...(includeConnection
             ? {
+                skillNames: sql<
+                  string[]
+                >`coalesce((${visibleCount("skill", true)}),array[]::text[])`,
                 connected: sql<boolean>`${stack.repoId} is not null`,
                 agentNames: sql<
                   string[]
@@ -324,19 +349,34 @@ export function listStacks(db: Db, a: Access, includeConnection = false) {
         .where(p.scope)
         .orderBy(stack.name);
       return Promise.all(
-        rows.map(async ({ id, held, agentNames, serverNames, ...row }) => ({
-          ...row,
-          ...(includeConnection
-            ? {
-                mcpCount: serverNames?.length ?? 0,
-                agentCount: agentNames?.length ?? 0,
-                runs: (
-                  await storedPluginSummary(tx, id, serverNames, agentNames)
-                ).running.description,
-                held: held ? heldNotice(JSON.parse(held).groups) : undefined,
-              }
-            : {}),
-        })),
+        rows.map(
+          async ({
+            id,
+            held,
+            agentNames,
+            serverNames,
+            skillNames,
+            ...row
+          }) => ({
+            ...row,
+            ...(includeConnection
+              ? {
+                  mcpCount: serverNames?.length ?? 0,
+                  agentCount: agentNames?.length ?? 0,
+                  runs: (
+                    await storedPluginSummary(
+                      tx,
+                      id,
+                      serverNames,
+                      agentNames,
+                      skillNames,
+                    )
+                  ).running.description,
+                  held: held ? heldNotice(JSON.parse(held).groups) : undefined,
+                }
+              : {}),
+          }),
+        ),
       );
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -407,8 +447,17 @@ export async function replaceStack(
     const ids = [];
     for (const name of skills) ids.push(await editableSkillId(tx, a, name));
     const previous = await stackMembers(tx, id);
+    const policy = await access(tx, a);
+    const visible = new Set(
+      (await stackMembers(tx, id, false, policy.scope)).map(
+        (member) => member.skillId,
+      ),
+    );
     for (const [position, member] of previous.entries())
-      if (member.state === "archived" && !ids.includes(member.skillId))
+      if (
+        (member.state === "archived" || !visible.has(member.skillId)) &&
+        !ids.includes(member.skillId)
+      )
         ids.splice(position, 0, member.skillId);
     await writeStackMembers(tx, id, ids, previous);
   }
@@ -419,7 +468,12 @@ export async function editableStack(db: Db, a: Access, name: string) {
   requireEdit(p.level, p);
   return p;
 }
-export async function stackMembers(db: Db, id: string, publish = false) {
+export async function stackMembers(
+  db: Db,
+  id: string,
+  publish = false,
+  scope?: ReturnType<typeof sql>,
+) {
   return db
     .select({
       name: skill.name,
@@ -436,6 +490,7 @@ export async function stackMembers(db: Db, id: string, publish = false) {
         eq(stackSkill.stackId, id),
         publish ? sql`${skill.state} <> 'archived'` : undefined,
         publish ? stackCreatorCanEdit : undefined,
+        scope,
       ),
     )
     .orderBy(stackSkill.position);
@@ -443,11 +498,7 @@ export async function stackMembers(db: Db, id: string, publish = false) {
 export async function appendSkill(db: Db, a: Access, id: string, name: string) {
   const members = await stackMembers(db, id);
   const existing = members.find((m) => m.name === name);
-  if (existing) {
-    requireWritable(existing);
-    return false;
-  }
-  const skillId = await editableSkillId(db, a, name).catch((e) => {
+  const permission = await skillPermission(db, a, name).catch((e) => {
     if (e instanceof SkillError && e.status === 404)
       throw new SkillError(
         404,
@@ -455,6 +506,12 @@ export async function appendSkill(db: Db, a: Access, id: string, name: string) {
       );
     throw e;
   });
+  if (existing) {
+    requireWritable(existing);
+    return false;
+  }
+  requireEdit(permission.level, permission);
+  const skillId = permission.id;
   await db.insert(stackSkill).values({
     stackId: id,
     skillId,

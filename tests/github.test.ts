@@ -1408,7 +1408,7 @@ test("creates stacks from a public archive and reuses imported skills", async ()
     imported: [],
     skipped: [
       "alpha: A skill with this name already exists",
-      "beta: A skill with this name already exists",
+      "beta: This name is taken.",
     ],
     stack: "mine",
   });

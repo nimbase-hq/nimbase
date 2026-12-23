@@ -1,10 +1,13 @@
+import { commandLineNotice } from "../server/operations/display.js";
 import { operations } from "../server/operations.js";
 import { expect, test } from "vitest";
 import { eq } from "drizzle-orm";
-import { app, connector, db, person } from "./app.js";
+import { app, connection, connector, db, person } from "./app.js";
 import {
   rateLimit,
   membership,
+  team,
+  teamMember,
   skillUse,
   skillVersion,
   skillVersionFile,
@@ -66,7 +69,7 @@ test("build, inspect, switch and delete shared stacks through the connector", as
       "/skills/outline\n\nNotes:\n- The description is short. Say what the skill does and when to use it, so agents pick it at the right time.",
   );
   expect(await call("get_skill", { name: "outline", version: 1 })).toBe(
-    "outline · v0.1.0 of v0.1.1 · you can edit\nDescription: Outline notes\nStacks: writing\nShared with: No one\nPublic link: off\n\nDraft\n\nOther files, read with get_skill and file:\n- sample.txt",
+    "outline · v0.1.0 of v0.1.1 · you can edit\nDescription: Outline notes\nAccess: made by you; writing stack\nStacks: writing\nShared with: No one\nPublic link: off\n\nDraft\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
   expect(
     await call("get_skill", {
@@ -99,8 +102,37 @@ test("build, inspect, switch and delete shared stacks through the connector", as
     "writing · off · 1 skill · you can use · Writing notes · new",
   );
   expect(await read("get_skill", { name: "outline" })).toBe(
-    "outline · v0.1.1 · you can use\nDescription: Outline notes\nStacks: writing\nAgents do not get this skill because the writing stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.\n\nRevise\n\nOther files, read with get_skill and file:\n- sample.txt",
+    "outline · v0.1.1 · you can use\nDescription: Outline notes\nAccess: writing stack (off for you)\nStacks: writing\nAgents do not get this skill because the writing stack is off for this person. Turn it on with set_stack_on only if they agree, or tell them you did.\n\nRevise\n\nOther files, read with get_skill and file:\n- sample.txt",
   );
+  const [group] = await db.client
+    .insert(team)
+    .values({ workspaceId: ws.id, name: "Editors" })
+    .returning();
+  await db.client
+    .insert(teamMember)
+    .values({ teamId: group.id, userId: reader.userId });
+  for (const target of ["aster@fenmere.example", "Editors", "workspace"])
+    await call("share", {
+      kind: "skill",
+      name: "outline",
+      with: target,
+      level: "use",
+    });
+  expect(await read("get_skill", { name: "outline" })).toContain(
+    "Access: shared with you directly; shared with the Editors team; shared with the workspace; writing stack (off for you)",
+  );
+  for (const target of ["aster@fenmere.example", "Editors", "workspace"])
+    await call("share", {
+      kind: "skill",
+      name: "outline",
+      with: target,
+      level: "none",
+    });
+  await read("save_skill", { ...draft, name: "private-draft" });
+  expect(await call("get_skill", { name: "private-draft" })).toContain(
+    "Access: visible because you are an admin",
+  );
+  await read("delete", { kind: "skill", name: "private-draft" });
   for (const tool of ["get_workspace", "find_skills"]) {
     expect(await read(tool)).toContain(nudge);
     expect(await call(tool)).not.toContain(nudge);
@@ -679,4 +711,106 @@ test("retirement respects access, preserves versions and changes discovery and d
   expect(await (await owner.request(path + "/versions")).json()).toHaveLength(
     1,
   );
+});
+
+test("chat apps see command-only skills in a separate notice during discovery", async () => {
+  const owner = await person("Wren", "wren@alder.example");
+  await owner.request("workspaces", "POST", { name: "Alder" });
+  await db.client.delete(rateLimit);
+  const save = await connector(owner.cookie);
+  for (const [name, options] of [
+    ["terminal", { cli: "draft" }],
+    ["service", { mcp: "draft" }],
+    ["either", { cli: "draft", mcp: "draft" }],
+  ] as const) {
+    expect(
+      await save("save_skill", {
+        name,
+        description: "Prepare notes",
+        instructions: "Draft",
+        message: "Create",
+        needs: [{ name: "Draft", ...options }],
+      }),
+    ).toContain("Saved");
+  }
+  let skillLines: string[][] | undefined;
+  for (const agent of [
+    "ChatGPT",
+    "Claude",
+    "Claude Code",
+    "Other agent",
+    "Pipit",
+  ]) {
+    await db.client.delete(rateLimit);
+    const { token } = await connection(
+      async (input, init) => app.fetch(new Request(input, init)),
+      owner.cookie,
+      agent,
+    );
+    async function rpc(method: string, params: object) {
+      const r = await app.request("/mcp", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + token,
+          accept: "application/json, text/event-stream",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      });
+      return (await r.json()).result;
+    }
+    const chat = ["ChatGPT", "Claude"].includes(agent);
+    const opening = (
+      await rpc("initialize", {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: agent, version: "1" },
+      })
+    ).instructions;
+    const find = (
+      await rpc("tools/call", { name: "find_skills", arguments: {} })
+    ).content[0].text;
+    for (const listing of [opening, find]) {
+      expect(listing).toContain("service");
+      expect(listing).toContain("either");
+      expect(
+        listing.includes(
+          "1 skill needs a command line (terminal). If you cannot run commands, tell the person they need a coding agent such as Claude Code or Codex.",
+        ),
+      ).toBe(chat);
+    }
+    if (chat) {
+      for (const tool of ["get_skill", "use_skill"]) {
+        const result = await rpc("tools/call", {
+          name: tool,
+          arguments: { name: "terminal" },
+        });
+        expect(result.isError).not.toBe(true);
+        expect(result.content[0].text).toContain("the draft command");
+      }
+    }
+    const lines = [
+      opening.split("\n").filter((s: string) => s.startsWith("- ")),
+      find.split("\n").filter((s: string) => s.includes(" · ")),
+    ];
+    skillLines ??= lines;
+    expect(lines).toEqual(skillLines);
+    expect(opening).toContain("- terminal:");
+    expect(find).toContain("terminal ·");
+    const filtered = await rpc("tools/call", {
+      name: "find_skills",
+      arguments: { query: "service" },
+    });
+    expect(filtered.content[0].text).not.toContain("need a command line");
+    expect(filtered.content[0].text).not.toContain("terminal");
+  }
+});
+
+test("command notices fit whole names in the opening budget", () => {
+  const names = ["first", "second"];
+  const all = commandLineNotice(names);
+  const one = all.replace(", second", "");
+  const none = one.replace(" (first)", "");
+  expect(commandLineNotice(names, one.length)).toBe(one);
+  expect(commandLineNotice(names, one.length - 1)).toBe(none);
 });

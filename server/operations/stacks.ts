@@ -12,6 +12,7 @@ import {
   named,
 } from "../../shared/skills.js";
 import {
+  access,
   requireWritable,
   lockWorkspace,
   skillPermission,
@@ -180,19 +181,28 @@ export const stackOperations = [
         for (const n of add_skills)
           if (await appendSkill(tx, a, id, n)) added.push(n);
         const previous = await stackMembers(tx, id);
-        for (const member of previous)
-          if (
-            remove_skills.includes(member.name) ||
-            order.includes(member.name)
-          )
-            requireWritable(member);
-        const members = new Map(previous.map((m) => [m.name, m.skillId]));
         const missing = (n: string) =>
           new SkillError(
             400,
             n + " is not in " + name + ". Choose a skill in the stack.",
           );
-        for (const n of remove_skills) if (!members.delete(n)) throw missing(n);
+        const policy = await access(tx, a);
+        const visible = new Map(
+          (await stackMembers(tx, id, false, policy.scope)).map((m) => [
+            m.name,
+            m,
+          ]),
+        );
+        for (const n of [...remove_skills, ...order]) {
+          const member = visible.get(n);
+          if (!member) throw missing(n);
+          requireWritable(member);
+        }
+        const members = new Map(previous.map((m) => [m.name, m.skillId]));
+        for (const n of remove_skills) {
+          if (!members.delete(n)) throw missing(n);
+          visible.delete(n);
+        }
         for (const n of order) if (!members.has(n)) throw missing(n);
         const sorted = [...new Set([...order, ...members.keys()])];
         if (remove_skills.length || order.length)
@@ -206,8 +216,8 @@ export const stackOperations = [
           "Saved " +
           name +
           " with " +
-          sorted.length +
-          (sorted.length === 1 ? " skill" : " skills") +
+          visible.size +
+          (visible.size === 1 ? " skill" : " skills") +
           " at " +
           origin +
           "/stacks/" +

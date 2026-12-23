@@ -9,7 +9,7 @@ import {
   team,
   user,
 } from "../db/schema.js";
-import type { Db, readNeeds } from "../skills.js";
+import type { Db, readNeeds, skillAccessRoutes } from "../skills.js";
 export function needLines(
   needs: (ReturnType<typeof readNeeds>[number] & { usedBy?: string[] })[],
 ) {
@@ -87,4 +87,38 @@ export function skillLine(s: {
   semver: string;
 }) {
   return s.name + " · " + skillDescription(s) + " · v" + s.semver;
+}
+
+export function accessLine(
+  owner: boolean,
+  { grants, stacks }: Awaited<ReturnType<typeof skillAccessRoutes>>,
+) {
+  const routes = [
+    ...(owner ? ["made by you"] : []),
+    ...(grants.some((g) => g.kind === "user")
+      ? ["shared with you directly"]
+      : []),
+    ...grants
+      .filter((g) => g.kind === "team")
+      .map((g) => "shared with the " + g.team?.replace(/\s+/gu, " ") + " team"),
+    ...(grants.some((g) => g.kind === "workspace")
+      ? ["shared with the workspace"]
+      : []),
+    ...stacks.map((s) => s.name + " stack" + (s.on ? "" : " (off for you)")),
+  ];
+  return "Access: " + (routes.join("; ") || "visible because you are an admin");
+}
+
+export function commandLineNotice(names: string[], limit = Infinity) {
+  const prefix = `${names.length} ${names.length === 1 ? "skill needs" : "skills need"} a command line`;
+  const suffix =
+    ". If you cannot run commands, tell the person they need a coding agent such as Claude Code or Codex.";
+  const shown: string[] = [];
+  let length = prefix.length + suffix.length + 3;
+  for (const name of names) {
+    length += name.length + (shown.length ? 2 : 0);
+    if (length > limit) break;
+    shown.push(name);
+  }
+  return prefix + (shown.length ? " (" + shown.join(", ") + ")" : "") + suffix;
 }

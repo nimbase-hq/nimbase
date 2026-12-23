@@ -37,7 +37,9 @@ export default function EmptyPreview() {
       <EmptySkills
         bring={() => navigate("/preview/skills/upload")}
         create={
-          <Button onClick={() => navigate("/preview/new-skill")}>New</Button>
+          <Button onClick={() => navigate("/preview/new-skill")}>
+            New skill
+          </Button>
         }
         github={() => setGithub(true)}
       />

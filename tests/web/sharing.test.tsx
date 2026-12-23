@@ -472,7 +472,7 @@ test("shared list summarizes each audience", async () => {
     "Anyone with the link",
   ])
     expect(screen.getByRole("cell", { name: text })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "New" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "New skill" })).toBeTruthy();
 });
 test("empty shared list", async () => {
   open("/shared", { skills: [] });
@@ -894,9 +894,9 @@ test.each([
       { status: 400 },
     ),
   });
-  await user.click(await button(dialog));
+  await user.click(await button(editing ? "Edit" : "New skill"));
   if (!editing)
-    await user.click(screen.getByRole("menuitem", { name: "Skill" }));
+    await user.click(screen.getByRole("menuitem", { name: "Write a skill" }));
   const input = screen.getByLabelText(field);
   expect(input.getAttribute("aria-required")).toBe("true");
   await user.click(await button(editing ? "Save" : "Create"));
@@ -2051,42 +2051,43 @@ test("filters mixed rows by kind and keeps the skills-only toolbar compact", asy
   await screen.findByText("1 skill");
   expect(screen.queryByRole("button", { name: "Kind" })).toBeNull();
 });
-test.each([
-  ["Subagent", "Tools", "Model"],
-  ["MCP server", "How it connects", "Secrets it needs"],
-])("opens the New %s editor", async (label, first, second) => {
+test("offers only skills for authoring", async () => {
   const { user } = open("/", { skills: [detail] });
-  await user.click(await button("New"));
-  await user.click(screen.getByRole("menuitem", { name: label }));
-  const dialog = within(await screen.findByRole("dialog"));
-  expect(
-    dialog.getByText("New " + (label === "Subagent" ? "subagent" : label)),
-  ).toBeTruthy();
-  expect(dialog.getByText(first, { exact: false })).toBeTruthy();
-  expect(dialog.getByText(second, { exact: false })).toBeTruthy();
-  if (label === "MCP server") {
-    await user.click(dialog.getByRole("button", { name: "Add a secret" }));
-    expect(dialog.getByText("Don't put tokens in the address.")).toBeTruthy();
-    await user.click(dialog.getByText("Command"));
-    expect(
-      dialog.getByText(
-        "Don't put tokens or passwords here. List their names below.",
-      ),
-    ).toBeTruthy();
-    await user.click(dialog.getByRole("button", { name: "Add a secret" }));
-    for (const i of [1, 2]) {
-      expect(
-        dialog.getByRole("textbox", { name: `Secret ${i} name` }),
-      ).toBeTruthy();
-      expect(
-        dialog.getByRole("textbox", { name: `Secret ${i} hint` }),
-      ).toBeTruthy();
-      expect(
-        dialog.getByRole("button", { name: `Remove secret ${i}` }),
-      ).toBeTruthy();
-    }
-  }
+  await user.click(await button("New skill"));
+  expect(screen.getByRole("menuitem", { name: "Write a skill" })).toBeTruthy();
+  for (const name of ["Subagent", "MCP server"])
+    expect(screen.queryByRole("menuitem", { name })).toBeNull();
 });
+test.each([
+  [inspector, "Tools", "Model"],
+  [tracker, "How it connects", "Secrets it needs"],
+] as const)(
+  "edits the fields of an existing $name item",
+  async (row, first, second) => {
+    const { user } = open("/skills/" + row.name, {
+      ["skills/" + row.name]: row,
+      ["skills/" + row.name + "/access"]: permission,
+    });
+    await user.click(await button("Edit"));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(first, { exact: false })).toBeTruthy();
+    expect(dialog.getByText(second, { exact: false })).toBeTruthy();
+    if (row.kind === "mcp") {
+      await user.click(dialog.getByRole("button", { name: "Add a secret" }));
+      for (const i of [1, 2]) {
+        expect(
+          dialog.getByRole("textbox", { name: `Secret ${i} name` }),
+        ).toBeTruthy();
+        expect(
+          dialog.getByRole("textbox", { name: `Secret ${i} hint` }),
+        ).toBeTruthy();
+        expect(
+          dialog.getByRole("button", { name: `Remove secret ${i}` }),
+        ).toBeTruthy();
+      }
+    }
+  },
+);
 test.each([
   [inspector, "Instructions"],
   [tracker, "Setup"],

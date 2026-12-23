@@ -43,7 +43,8 @@ import {
   type Db,
 } from "./skills.js";
 import { createStack, resolvePlugins, stackDetail } from "./stacks.js";
-function nameClash(kind?: string) {
+function nameClash(kind?: string | null) {
+  if (kind === null) return "This name is taken.";
   return (
     (kind === "agent"
       ? "A subagent"
@@ -193,7 +194,9 @@ export async function importArchive(
     const existing = await tx
       .select({
         id: skill.id,
-        kind: skill.kind,
+        kind: sql<
+          string | null
+        >`case when ${policy.scope} then ${skill.kind} end`,
         name: skill.name,
         originUrl: skill.originUrl,
         archived: sql<boolean>`(${policy.scope} and ${skill.state}='archived')`,
@@ -694,7 +697,9 @@ export async function updateStackFromSource(
     const existing = await tx
       .select({
         id: skill.id,
-        kind: skill.kind,
+        kind: sql<
+          string | null
+        >`case when ${policy.scope} then ${skill.kind} end`,
         name: skill.name,
         url: skill.originUrl,
         baseline: skill.originVersion,

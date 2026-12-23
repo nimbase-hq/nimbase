@@ -1,4 +1,6 @@
-import { skillDescription } from "../operations/display.js";
+import { isChatApp } from "../../shared/agents.js";
+import { commandOnlySkills } from "../stacks.js";
+import { commandLineNotice, skillDescription } from "../operations/display.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
@@ -32,6 +34,9 @@ export async function handleMcp(
   ) {
     const all = await listSkills(db, access, false, false, "catalog");
     const skills = all.filter((s) => s.reachesAgents);
+    const commands = isChatApp(agent)
+      ? await commandOnlySkills(db, access, skills)
+      : new Set<string>();
     for (const line of await syncNudge(db, access, agent, skills))
       listing += "\n\n" + line;
     if (skills.length) listing += "\n\nSkills in this workspace:";
@@ -49,15 +54,24 @@ export async function handleMcp(
     const off = [
       ...new Set(all.filter((s) => s.offStack).flatMap((s) => s.stacks ?? [])),
     ].sort();
+    const shortOff =
+      "\nSome stacks are off for you. Their skills are not listed.";
+    if (commands.size) {
+      const limit =
+        4096 -
+        opening.length -
+        listing.length -
+        1 -
+        (off.length ? shortOff.length : 0);
+      listing += "\n" + commandLineNotice([...commands].sort(), limit);
+    }
     if (off.length) {
       const note =
         "\nStacks that are off for you: " +
         off.join(", ") +
         ". Their skills are not listed. Tell the person if one may fit.";
       listing +=
-        opening.length + listing.length + note.length <= 4096
-          ? note
-          : "\nSome stacks are off for you. Their skills are not listed.";
+        opening.length + listing.length + note.length <= 4096 ? note : shortOff;
     }
   }
   const server = new McpServer(

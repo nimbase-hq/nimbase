@@ -14,15 +14,14 @@ import { Select } from "./ui/select";
 type Detail = z.infer<typeof api.skillDetail>;
 export function SkillEditor({
   skill,
-  kind = skill?.kind ?? "skill",
   close,
   saved,
 }: {
   skill?: Detail;
-  kind?: Detail["kind"];
   close: () => void;
   saved: (value: Detail) => void;
 }) {
+  const kind = skill?.kind ?? "skill";
   const server =
     skill && kind === "mcp"
       ? serverDocument(skill.files[0].content)

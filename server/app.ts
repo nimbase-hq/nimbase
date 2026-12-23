@@ -832,7 +832,12 @@ export function createApp(
             workspace,
             pluginFiles: pluginSummary([
               ...(await publicRoots(tx, source)),
-              ...(await storedMemberFiles(tx, source.id)),
+              ...(await storedMemberFiles(
+                tx,
+                source.id,
+                true,
+                members.map((m) => m.name),
+              )),
             ]),
             updatedAt: members.reduce(
               (last, m) => (m.createdAt > last ? m.createdAt : last),
@@ -1919,7 +1924,7 @@ export function createApp(
     const p = await skillPermission(tx, a, name, stack);
     const [row] = await tx.select().from(stack).where(eq(stack.id, p.id));
     const policy = await access(tx, a);
-    const members = (await stackMembers(tx, p.id)).filter(
+    const members = (await stackMembers(tx, p.id, false, policy.scope)).filter(
       (m) => m.state !== "archived",
     );
     return pluginBundle(

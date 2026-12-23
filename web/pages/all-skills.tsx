@@ -140,9 +140,7 @@ export function AllSkills() {
     refresh((v) => v + 1);
   }
   const navigate = useNavigate();
-  const [editing, setEditing] = useState<"skill" | "agent" | "mcp" | null>(
-    null,
-  );
+  const [editing, setEditing] = useState(false);
   const { data, error } = useResource("skills", skillList, revision);
   const [showArchived, setShowArchived] = useState(false);
   const archiveList = useResource("skills?archived=only", skillList, revision);
@@ -190,13 +188,10 @@ export function AllSkills() {
   const newMenu = (
     <Menu>
       <MenuTrigger asChild>
-        <Button variant="primary">New</Button>
+        <Button variant="primary">New skill</Button>
       </MenuTrigger>
       <MenuContent>
-        <MenuItem onSelect={() => setEditing("skill")}>Skill</MenuItem>
-        <MenuItem onSelect={() => setEditing("agent")}>Subagent</MenuItem>
-        <MenuItem onSelect={() => setEditing("mcp")}>MCP server</MenuItem>
-        <MenuSeparator />
+        <MenuItem onSelect={() => setEditing(true)}>Write a skill</MenuItem>
         <MenuItem onSelect={() => setImporting("zip")}>Upload a file</MenuItem>
         <MenuItem onSelect={() => setImporting("github")}>
           Import from a GitHub link
@@ -479,8 +474,7 @@ export function AllSkills() {
       {message && <p role="status">{message}</p>}
       {editing && (
         <SkillEditor
-          kind={editing}
-          close={() => setEditing(null)}
+          close={() => setEditing(false)}
           saved={(s) => navigate("/skills/" + s.name)}
         />
       )}

@@ -30,9 +30,19 @@ export class ProjectError extends Error {
   }
 }
 const version = z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+const requestedVersion = z.union([version, z.literal("latest")]);
+const pin = z.union([
+  requestedVersion,
+  z
+    .strictObject({
+      version: requestedVersion,
+      optional: z.boolean().default(false),
+    })
+    .transform((entry) => (entry.optional ? entry : entry.version)),
+]);
 const manifestSchema = z.strictObject({
   targets: z.array(z.string()).min(1).default([".claude/skills"]),
-  skills: z.record(skillName, z.union([version, z.literal("latest")])),
+  skills: z.record(skillName, pin),
 });
 const lockSchema = z.strictObject({
   version: z.literal(1),
@@ -390,12 +400,12 @@ export async function project(
             "usage",
             "Invalid skill version in " + spec + ".",
           );
-        manifest.skills[n] =
-          v === undefined
-            ? (manifest.skills[n] ?? "latest")
-            : v === "latest"
-              ? v
-              : requested!;
+        const existing = manifest.skills[n];
+        if (requested !== undefined || !Object.hasOwn(manifest.skills, n))
+          manifest.skills[n] =
+            typeof existing === "object"
+              ? { ...existing, version: requested ?? "latest" }
+              : (requested ?? "latest");
         selected.add(n);
       }
       manifest.targets = [
@@ -513,9 +523,11 @@ export async function project(
     }
     try {
       async function processSkill(n: string) {
-        const requested = Object.hasOwn(manifest.skills, n)
+        const entry = Object.hasOwn(manifest.skills, n)
             ? manifest.skills[n]
             : undefined,
+          requested = typeof entry === "object" ? entry.version : entry,
+          optional = typeof entry === "object" && entry.optional,
           old = Object.hasOwn(lock.skills, n) ? lock.skills[n] : undefined,
           latest = catalog.find((s) => s.name === n);
         windowsPath(n);
@@ -526,6 +538,28 @@ export async function project(
           (command === "update" &&
             requested === "latest" &&
             (!args.length || selected.has(n)));
+        if (command === "remove" && !selected.has(n)) return;
+        function skipOptional() {
+          const note = "Skipped optional skill " + n + ".";
+          lines.push(note);
+          data.push(
+            command === "outdated"
+              ? {
+                  name: n,
+                  locked: old?.version ?? null,
+                  latest: latest?.semver ?? null,
+                  pinned: requested !== "latest",
+                  action: "skipped",
+                  note,
+                }
+              : { name: n, version: null, action: "skipped", note },
+          );
+        }
+        if (
+          optional &&
+          ((options.frozen ? !old : !latest) || latest?.state === "archived")
+        )
+          return skipOptional();
         if (
           options.frozen &&
           (!requested ||
@@ -563,7 +597,6 @@ export async function project(
           }
           return;
         }
-        if (command === "remove" && !selected.has(n)) return;
         if (
           requested &&
           (!latest || latest.state === "archived") &&
@@ -584,6 +617,7 @@ export async function project(
         async function fetchFiles() {
           try {
             const result = await download(n, v!);
+            if (optional && result.state === "archived") return false;
             files = result.files;
             for (const f of files) windowsPath(f.path);
             if (result.state === "archived") {
@@ -607,20 +641,33 @@ export async function project(
                 "Downloaded content hash mismatch.",
               );
             lock.skills[n] = entry;
+            return true;
           } catch (e) {
+            if (
+              optional &&
+              e instanceof Error &&
+              (e.cause === 404 || e.cause === 403)
+            )
+              return false;
             throw Error(
               n + "@" + v + ": " + (e instanceof Error ? e.message : String(e)),
               { cause: e },
             );
           }
         }
-        if (v && old?.version !== v) await fetchFiles();
+        if (
+          v &&
+          (old?.version !== v || (optional && options.frozen)) &&
+          !(await fetchFiles())
+        )
+          return skipOptional();
         if (latest && v) {
           const note = retirementNote(latest);
           if (note) {
             lines.push(n + "  " + note);
           }
         }
+        let installed = false;
         let restoredFlags = false;
         for (const target of targets) {
           const path = join(target, n);
@@ -639,13 +686,13 @@ export async function project(
             !old.executablePaths &&
             !options.force
           ) {
-            const source = await download(n, old.version);
-            if (digest(source.files) !== old.hash)
+            const source = files ?? (await download(n, old.version)).files;
+            if (digest(source) !== old.hash)
               throw new ProjectError(
                 "integrity",
                 "Downloaded content hash mismatch.",
               );
-            old.executablePaths = source.files
+            old.executablePaths = source
               .filter((f) => f.executable)
               .map((f) => f.path)
               .sort();
@@ -680,7 +727,7 @@ export async function project(
           }
           if (!writable) throw needsGuard;
 
-          if (!files) await fetchFiles();
+          if (!files && !(await fetchFiles())) return skipOptional();
           let parent = root;
           for (const part of target.slice(root.length + 1).split(sep)) {
             parent = join(parent, part);
@@ -701,6 +748,7 @@ export async function project(
             expectedHash: actual,
           });
           await writeFolder(staged, files!);
+          installed = true;
           if (
             (await diskHash(staged, lock.skills[n].executablePaths, true)) !==
             lock.skills[n].hash
@@ -733,7 +781,7 @@ export async function project(
             ? "removed"
             : restoredFlags
               ? "restored flags"
-              : files
+              : installed
                 ? "installed"
                 : pinned
                   ? "pinned"

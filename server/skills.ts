@@ -179,6 +179,31 @@ export async function skillPermission(
   if (agent && row.kind) requireSkill(name, row.kind);
   return { ...row, canChangeAccess: row.level === "edit" };
 }
+export async function skillAccessRoutes(db: Db, a: Access, id: string) {
+  const grants = await db
+    .select({ kind: skillGrant.kind, team: team.name })
+    .from(skillGrant)
+    .leftJoin(
+      team,
+      and(eq(skillGrant.kind, "team"), eq(team.id, skillGrant.subjectId)),
+    )
+    .where(and(eq(skillGrant.skillId, id), matching(skillGrant, a.userId)))
+    .orderBy(team.name);
+  const stacks = await db
+    .select({ name: stack.name, on: stackStatus(a).on })
+    .from(stackSkill)
+    .innerJoin(skill, eq(skill.id, stackSkill.skillId))
+    .innerJoin(stack, eq(stack.id, stackSkill.stackId))
+    .where(
+      and(
+        eq(skill.id, id),
+        stackCreatorCanEdit,
+        sql`(${stack.createdBy}=${a.userId} or exists(select 1 from ${stackGrant} where ${stackGrant.stackId}=${stack.id} and ${matching(stackGrant, a.userId)}))`,
+      ),
+    )
+    .orderBy(stack.name);
+  return { grants, stacks };
+}
 export async function requireLocal(db: Db, skillId: string, strict = false) {
   const [repo] = await db
     .select({ name: githubRepo.fullName, writeBack: githubRepo.writeBack })
@@ -1222,9 +1247,8 @@ export async function linkedStack(tx: Db, token: string) {
       position: stackSkill.position,
       kind: skill.kind,
       reason: skill.reason,
-      replacement: sql<
-        string | null
-      >`(select r.name from skill r join stack_skill m on m.skill_id=r.id where r.id=${skill.replacementId} and r.state <> 'archived' and m.stack_id=${row.id})`,
+      skillId: skill.id,
+      replacementId: skill.replacementId,
       folder: stackSkill.folder,
       state: skill.state,
       id: version.id,
@@ -1241,7 +1265,14 @@ export async function linkedStack(tx: Db, token: string) {
       and(sql`${skill.state} <> 'archived'`, eq(stackSkill.stackId, row.id)),
     )
     .orderBy(stackSkill.position, desc(version.number));
-  return { ...row, members };
+  const names = new Map(members.map((m) => [m.skillId, m.name]));
+  return {
+    ...row,
+    members: members.map(({ replacementId, ...member }) => ({
+      ...member,
+      replacement: replacementId ? (names.get(replacementId) ?? null) : null,
+    })),
+  };
 }
 export async function linkedFiles(
   tx: Db,
@@ -1279,12 +1310,18 @@ export async function setPublicLink(
     if (enabled && resource === stack) {
       const policy = await access(tx, a);
       const members = await tx
-        .select({ name: skill.name, level: policy.fields.access })
+        .select({
+          name: skill.name,
+          level: policy.fields.access,
+          visible: sql<boolean>`${policy.scope}`,
+        })
         .from(stackSkill)
         .innerJoin(skill, eq(skill.id, stackSkill.skillId))
         .where(eq(stackSkill.stackId, p.id))
         .orderBy(stackSkill.position);
       const blocked = members.find((m) => m.level !== "edit");
+      if (blocked && !blocked.visible)
+        throw new SkillError(404, "Skill not found.");
       if (blocked)
         throw new SkillError(403, "You cannot publish " + blocked.name + ".");
     }

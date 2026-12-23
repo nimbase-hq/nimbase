@@ -617,7 +617,12 @@ export function memberFiles(folder: string, files: PluginFile[]) {
   }));
 }
 
-export async function storedMemberFiles(db: Db, id: string, bodies = true) {
+export async function storedMemberFiles(
+  db: Db,
+  id: string,
+  bodies = true,
+  names?: string[],
+) {
   const rows = await db
     .select({
       name: skill.name,
@@ -641,6 +646,7 @@ export async function storedMemberFiles(db: Db, id: string, bodies = true) {
     .where(
       and(
         eq(stackSkill.stackId, id),
+        names ? inArray(skill.name, names) : undefined,
         eq(skill.kind, "skill"),
         ne(skill.state, "archived"),
       ),
@@ -681,9 +687,10 @@ export async function storedPluginSummary(
   id: string,
   servers: string[] = [],
   agents: string[] = [],
+  skillNames?: string[],
 ) {
   const roots = await storedSummaryFiles(db, id);
-  const members = await storedMemberFiles(db, id, false);
+  const members = await storedMemberFiles(db, id, false, skillNames);
   if (!servers.length && !agents.length)
     return pluginSummary([...roots, ...members]);
   const files = new Map(

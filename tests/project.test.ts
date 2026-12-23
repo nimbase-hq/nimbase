@@ -18,6 +18,7 @@ let holdDownload: Promise<void> | undefined;
 let env: NodeJS.ProcessEnv;
 let home: string, root: string;
 let names: string[], latest: string, path: string;
+let archived: boolean;
 let platform: NodeJS.Platform;
 let failure: number, active: number, peak: number;
 const requests: string[] = [];
@@ -26,6 +27,7 @@ beforeEach(async () => {
   root = join(home, "checkout");
   await fs.mkdir(root);
   env = { NIMBASE_TOKEN: "example" };
+  archived = false;
   names = ["fern"];
   latest = "1.0.0";
   path = "script";
@@ -53,7 +55,13 @@ async function invoke(...args: string[]) {
       const url = new URL(String(input));
       requests.push(url.pathname);
       if (url.pathname === "/api/skills")
-        return Response.json(names.map((name) => ({ name, semver: latest })));
+        return Response.json(
+          names.map((name) => ({
+            name,
+            semver: latest,
+            state: archived ? "archived" : "active",
+          })),
+        );
       if (failure === -1) throw Error("Disconnected");
       if (failure)
         return Response.json(
@@ -616,3 +624,110 @@ test.each([
   if (args.includes("--frozen"))
     expect(await fs.readFile(join(copy, "guide"), "utf8")).toBe("guide");
 });
+
+test.each(["missing", "archived", "frozen", "forbidden", "missing version"])(
+  "skips an optional pin when %s",
+  async (reason) => {
+    await fs.writeFile(
+      join(root, "nimbase.json"),
+      JSON.stringify({
+        skills: { fern: { version: "latest", optional: true } },
+      }),
+    );
+    if (reason === "missing") names = [];
+    if (reason === "archived") archived = true;
+    if (reason === "forbidden") failure = 403;
+    if (reason === "missing version") failure = 404;
+    await fs.writeFile(
+      join(root, "nimbase.lock"),
+      JSON.stringify({ version: 1, skills: {} }),
+    );
+    expect(
+      await invoke("install", ...(reason === "frozen" ? ["--frozen"] : [])),
+    ).toMatchObject({
+      status: 0,
+      data: [
+        {
+          name: "fern",
+          action: "skipped",
+          note: "Skipped optional skill fern.",
+        },
+      ],
+    });
+    expect(
+      JSON.parse(await fs.readFile(join(root, "nimbase.lock"), "utf8")).skills,
+    ).toEqual({});
+    expect(await fs.readdir(root)).not.toContain(".claude");
+    if (reason === "missing" || reason === "archived")
+      expect(await invoke("outdated")).toMatchObject({
+        status: 0,
+        data: [{ action: "skipped" }],
+      });
+  },
+);
+test("keeps an installed optional skill that becomes unavailable", async () => {
+  await fs.writeFile(
+    join(root, "nimbase.json"),
+    JSON.stringify({ skills: { fern: { version: "latest", optional: true } } }),
+  );
+  expect((await invoke("install")).status).toBe(0);
+  const lock = await fs.readFile(join(root, "nimbase.lock"), "utf8");
+  names = [];
+  expect(await invoke("install")).toMatchObject({
+    status: 0,
+    data: [{ name: "fern", action: "skipped" }],
+  });
+  expect(await fs.readFile(join(root, "nimbase.lock"), "utf8")).toBe(lock);
+  expect(
+    await fs.readFile(join(root, ".claude/skills/fern/guide"), "utf8"),
+  ).toBe("guide");
+  names = ["fern"];
+  expect((await invoke("install")).status).toBe(0);
+});
+test("keeps optional pins through repinning and rejects missing required pins", async () => {
+  await fs.writeFile(
+    join(root, "nimbase.json"),
+    JSON.stringify({ skills: { fern: { version: "latest", optional: true } } }),
+  );
+  expect((await invoke("add", "fern@1.0.0")).status).toBe(0);
+  expect(
+    JSON.parse(await fs.readFile(join(root, "nimbase.json"), "utf8")).skills
+      .fern,
+  ).toEqual({ version: "1.0.0", optional: true });
+  expect(await invoke("add", "absent")).toMatchObject({
+    status: 1,
+    error: { code: "not_found" },
+  });
+});
+
+test.each([403, 404, "archived", "mismatch"])(
+  "frozen optional lock handles %s",
+  async (reason) => {
+    await fs.writeFile(
+      join(root, "nimbase.json"),
+      JSON.stringify({
+        skills: { fern: { version: "latest", optional: true } },
+      }),
+    );
+    expect((await invoke("install")).status).toBe(0);
+    const lock = await fs.readFile(join(root, "nimbase.lock"));
+    if (typeof reason === "number") failure = reason;
+    if (reason === "archived") archived = true;
+    if (reason === "mismatch") path = "changed";
+    const result = await invoke("install", "--frozen");
+    if (reason === "mismatch")
+      expect(result).toMatchObject({
+        status: 1,
+        error: { message: expect.stringContaining("hash mismatch") },
+      });
+    else
+      expect(result).toMatchObject({
+        status: 0,
+        data: [{ action: "skipped", note: "Skipped optional skill fern." }],
+      });
+    expect(await fs.readFile(join(root, "nimbase.lock"))).toEqual(lock);
+    expect(
+      await fs.readFile(join(root, ".claude/skills/fern/script"), "utf8"),
+    ).toBe("run");
+  },
+);

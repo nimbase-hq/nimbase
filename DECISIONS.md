@@ -7,6 +7,7 @@ Where the product and the infrastructure stand.
 - Nimbase is a registry for a team's agent skills.
 - The skill is the unit. A stack is an ordered list of skills.
 - Skills and stacks are what people create, edit and share.
+- Subagents and MCP servers come in with imports and can be edited. The web app creates only skills.
 - A stack imported from a plugin carries its licence and the files it needs to run. Documentation, tests and build files stay behind. A plugin that runs code also carries the files at its top level and the paths its commands and scripts name. They are read-only and travel with the stack.
 - A skill can list the tools it needs, each met by an MCP server, a command or either. The list lives in `nimbase.json` beside `SKILL.md`, so it is versioned with the skill.
 - Without that file, a skill's needs are the MCP servers its `agents/openai.yaml` declares.
@@ -82,7 +83,9 @@ Where the product and the infrastructure stand.
 - Results and errors say the next step, because agents often skip the guide.
 - `use_skill` lists a skill's needs before its instructions and tells the agent to check them first.
 - `use_skill` says what changed since that person's agent last used the skill, newest three versions first.
-- `save_skill` takes the needs list. After saving it notes a short description, instructions over 500 lines, MCP tools mentioned without needs, and up to two similar skills the person can see. Notes never block a save.
+- `save_skill` takes the needs list. After saving it notes a short description, instructions over 500 lines, MCP tools mentioned without needs, files the instructions point to that the skill lacks, MCP servers missing from needs, Nimbase tools that do not exist, and up to two similar skills the person can see. Notes never block a save.
+- `get_skill` says why the person has the skill: they made it, a share, a team, the workspace or a stack.
+- Every agent sees the same skills. For known chat apps, `find_skills` and the opening instructions identify skills that need a command line.
 - Every call carries the agent's name, so each change shows who made it.
 - One plugin serves Claude Code, Cursor and Codex. It adds the connector and one built-in skill.
 - Claude gets a link that opens its connector form filled in.
@@ -97,6 +100,7 @@ Where the product and the infrastructure stand.
 - Auto-sync adds a session-start hook that runs sync --quiet without prompting or printing on success. Auto-sync --off removes it.
 - A coding agent is told when the laptop is behind and offers to sync their skill files and mentions automatic updates.
 - Import and publish skip environment files. Against older servers they skip binary files too.
+- A project pin in `nimbase.json` can be optional. An optional skill that is missing, archived or out of reach is skipped with a warning.
 - Publish sends a local skill up as a new version. It merges team changes first and stops on conflicts unless forced.
 - Deleting a local folder and syncing takes the team's copy.
 - The CLI signs in through the browser like an agent, and shows in the list of connected agents.
@@ -111,12 +115,15 @@ Where the product and the infrastructure stand.
 - A stack passes a skill on only while the person who made the stack can edit that skill.
 - Your agents use skills you created, skills shared directly with you, your team or the workspace, and accessible skills in stacks you turned on.
 - Turning a stack off affects only you and deletes nothing.
+- Saving a stack keeps members the editor cannot see.
 - A link lets anyone view and download a skill. It is off by default, needs no sign-in and never allows editing.
 - Publishing a stack link requires edit access to the stack and every current member skill. Turning it off revokes the token.
 - A stack link shows the publishing workspace name and the current stack and its skills in order.
 - Visitors can download the whole stack or a single member skill.
 - Adding a stack copies the selected skills with fresh history, skips names already taken and keeps no connection to the publisher.
 - Links cover people outside the workspace. There are no email guests for now.
+- A skill or stack a person cannot see answers exactly like one that does not exist. A taken name still says it is taken.
+- An access token reads workspace-shared skills or the skills of one chosen stack, and nothing else.
 
 ## Usage
 

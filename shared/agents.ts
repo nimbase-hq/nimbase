@@ -29,3 +29,7 @@ export function matchesAgent(name: string, agent: Agent): boolean {
   if (agent === "Claude" && normalized.startsWith("claudecode")) return false;
   return normalized.startsWith(agent.toLowerCase().replace(/[^a-z0-9]/g, ""));
 }
+
+export function isChatApp(name: string) {
+  return matchesAgent(name, "Claude") || matchesAgent(name, "ChatGPT");
+}
