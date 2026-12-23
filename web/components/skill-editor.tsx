@@ -182,8 +182,11 @@ export function SkillEditor({
           {kind === "mcp" && (
             <>
               <fieldset className="grid gap-2">
-                <legend>How it connects</legend>
+                <legend className="text-label mb-1.5 font-medium">
+                  How it connects
+                </legend>
                 <Segmented
+                  className="justify-self-start"
                   options={["Web address", "Command"]}
                   value={connection}
                   onValueChange={setConnection}
@@ -215,9 +218,9 @@ export function SkillEditor({
                 </p>
               </fieldset>
               <fieldset className="grid gap-2">
-                <legend>
+                <legend className="text-label mb-1.5 font-medium">
                   Secrets it needs{" "}
-                  <span className="text-ink-faint">Optional</span>
+                  <span className="text-ink-faint font-normal">Optional</span>
                 </legend>
                 {secrets.map((secret, i) => (
                   <div className="flex gap-2" key={i}>
@@ -249,7 +252,10 @@ export function SkillEditor({
                     </Button>
                   </div>
                 ))}
-                <Button onClick={() => setSecrets([...secrets, { name: "" }])}>
+                <Button
+                  className="justify-self-start"
+                  onClick={() => setSecrets([...secrets, { name: "" }])}
+                >
                   Add a secret
                 </Button>
               </fieldset>

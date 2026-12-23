@@ -39,6 +39,7 @@ test("GitHub endpoints are unavailable without an app", async () => {
 });
 test("verifies installations, imports and reconciles skills through signed pushes", async () => {
   const settings = { ...env };
+  const tasks: Promise<void>[] = [];
   const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
   Object.assign(env, {
     GITHUB_APP_ID: "1",
@@ -52,17 +53,6 @@ test("verifies installations, imports and reconciles skills through signed pushe
       .replaceAll("\n", "\\n"),
   });
   try {
-    const owner = await person("Callum Fraser", "callum@brackenmoor.example");
-    const ws = await (
-      await owner.request("workspaces", "POST", { name: "Brackenmoor" })
-    ).json();
-    const member = await person(
-      "Hannah Lindqvist",
-      "hannah@brackenmoor.example",
-    );
-    await db.client
-      .insert(membership)
-      .values({ userId: member.userId, workspaceId: ws.id, role: "member" });
     let visible = false,
       truncated = false,
       failed = false,
@@ -99,7 +89,6 @@ test("verifies installations, imports and reconciles skills through signed pushe
       clash: "local",
       invalid: "invalid",
     };
-    const tasks: Promise<void>[] = [];
     const fetcher: typeof fetch = async (input, init) => {
       requests++;
       const url = new URL(String(input)),
@@ -198,6 +187,22 @@ test("verifies installations, imports and reconciles skills through signed pushe
     const server = createApp(db, auth, null, fetcher, (task) => {
       tasks.push(task);
     });
+    const owner = await person(
+      "Callum Fraser",
+      "callum@brackenmoor.example",
+      server,
+    );
+    const ws = await (
+      await owner.request("workspaces", "POST", { name: "Brackenmoor" })
+    ).json();
+    const member = await person(
+      "Hannah Lindqvist",
+      "hannah@brackenmoor.example",
+      server,
+    );
+    await db.client
+      .insert(membership)
+      .values({ userId: member.userId, workspaceId: ws.id, role: "member" });
     const request = (
       path: string,
       method = "GET",
@@ -236,7 +241,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     expect((await callback(state)).headers.get("location")).toContain(
       "/integrations?github=connected",
     );
-    const other = await person("Fern Vale", "fern@vale.example");
+    const other = await person("Fern Vale", "fern@vale.example", server);
     await other.request("workspaces", "POST", { name: "Vale" });
     const otherState = new URL(
       (await request("install", "GET", undefined, other.cookie)).headers.get(
@@ -930,6 +935,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
       instructions: "Local.",
     });
     expect(edited.status).toBe(200);
+    await Promise.all(tasks.splice(0));
     expect(pullWrites).toHaveLength(initialPulls);
     expect((await decide(true, skillHold.fingerprint)).status).toBe(200);
     expect((await stackDetail("chosen")).held).toBeUndefined();
@@ -938,9 +944,10 @@ test("verifies installations, imports and reconciles skills through signed pushe
     await webhook("push");
     expect((await stackDetail("chosen")).held).toBeUndefined();
     expect(pullWrites.length).toBe(initialPulls);
-    expect(
-      (await request("repos/" + plugin, "PATCH", { writeBack: false })).status,
-    ).toBe(200);
+    const disabled = await request("repos/" + plugin, "PATCH", {
+      writeBack: false,
+    });
+    expect(disabled.status, await disabled.text()).toBe(200);
     const updated = await stackDetail("chosen");
     expect(updated.pluginFiles).toMatchObject({ hooks: 5, hasHooks: true });
     expect(updated.skills.map((s: { name: string }) => s.name)).toEqual([
@@ -1145,6 +1152,7 @@ test("verifies installations, imports and reconciles skills through signed pushe
     expect((await skill("renamed")).source).toBeUndefined();
     expect((await owner.request("skills/renamed", "DELETE")).status).toBe(204);
   } finally {
+    await Promise.all(tasks.splice(0));
     Object.assign(env, settings);
   }
 });

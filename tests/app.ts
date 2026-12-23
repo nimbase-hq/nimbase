@@ -8,7 +8,7 @@ import { expect, beforeAll, afterAll } from "vitest";
 const db = connect("", "memory://");
 const auth = createAuth(db);
 const app = createApp(db, auth, null);
-async function person(name: string, email: string) {
+async function person(name: string, email: string, server = app) {
   const ctx = await auth.$context;
   const user = await ctx.internalAdapter.createUser(
     {
@@ -29,7 +29,7 @@ async function person(name: string, email: string) {
     cookie,
     userId: user.id,
     request: (path: string, method = "GET", body?: unknown) =>
-      app.request("/api/" + path, {
+      server.request("/api/" + path, {
         method,
         headers: { cookie, "content-type": "application/json" },
         body: JSON.stringify(body),
