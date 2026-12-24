@@ -520,7 +520,13 @@ export async function updateSkillFromSource(
     const edited = current.originVersion !== live.version;
     const baseline =
       connector && edited && current.originVersion !== null
-        ? await historyVersion(tx, current.id, current.originVersion)
+        ? await historyVersion(
+            tx,
+            current.id,
+            current.originVersion,
+            false,
+            false,
+          )
         : null;
     const matches =
       connector &&
@@ -796,7 +802,13 @@ export async function updateStackFromSource(
       }
       if (stored.baseline === null || stored.baseline === live.version)
         return false;
-      const baseline = await historyVersion(tx, stored.id, stored.baseline);
+      const baseline = await historyVersion(
+        tx,
+        stored.id,
+        stored.baseline,
+        false,
+        false,
+      );
       return (
         sameFiles(item.files, baseline.files) &&
         equalAttachments(item.attachments, baseline.attachments)

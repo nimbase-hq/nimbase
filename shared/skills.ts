@@ -1,3 +1,4 @@
+import { scanReport } from "./security.js";
 import { z } from "zod";
 export const skillName = z
   .string("Add a name.")
@@ -201,6 +202,7 @@ export const workspaceUsage = usage.extend({
   unused: skillList,
 });
 export const skillDetail = summary.extend({
+  scan: scanReport.optional(),
   needs,
   usage: usage.optional(),
   origin: z

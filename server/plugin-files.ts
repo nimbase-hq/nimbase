@@ -1,3 +1,4 @@
+import { released } from "./release.js";
 import { posix } from "node:path";
 import { serverConfig, serverDocument } from "../shared/item-document.js";
 import { environmentFile, fileText } from "../shared/file-limits.js";
@@ -639,7 +640,7 @@ export async function storedMemberFiles(
       skillVersionFile,
       eq(
         skillVersionFile.versionId,
-        sql`(select ${skillVersion.id} from ${skillVersion} where ${skillVersion.skillId} = ${skill.id} order by ${skillVersion.number} desc limit 1)`,
+        sql`(select ${skillVersion.id} from ${skillVersion} where ${skillVersion.skillId} = ${skill.id} and ${released} order by ${skillVersion.number} desc limit 1)`,
       ),
     )
     .innerJoin(blob, eq(blob.hash, skillVersionFile.blobHash))

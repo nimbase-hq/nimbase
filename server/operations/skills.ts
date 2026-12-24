@@ -399,6 +399,12 @@ export const skillOperations = [
         input.stack,
         (tx) => saveSkill(tx, a, input.name, { kind: "agent", input }, agent),
       );
+      if (saved.scan?.status === "pending")
+        return (
+          "Saved v" +
+          saved.semver +
+          " for admin review. Agents cannot use it yet."
+        );
       const notes = saveNotes(
         saved,
         await listSkills(db, a, false, false, "catalog").catch(() => []),
@@ -464,6 +470,12 @@ export const skillOperations = [
         { kind: "restore", version },
         agent,
       );
+      if (saved.scan?.status === "pending")
+        return (
+          "Saved v" +
+          saved.semver +
+          " for admin review. Agents cannot use it yet."
+        );
       return "Saved v" + saved.semver + " at " + origin + "/skills/" + name;
     },
   }),

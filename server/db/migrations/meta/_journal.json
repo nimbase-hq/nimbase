@@ -218,6 +218,13 @@
       "when": 1797862111896,
       "tag": "0030_item_kinds",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798083442378,
+      "tag": "0031_skill_security",
+      "breakpoints": true
     }
   ]
 }

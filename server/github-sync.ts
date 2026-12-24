@@ -1,3 +1,4 @@
+import { scanVersion } from "./security.js";
 import { nextVersion } from "../shared/skills.js";
 import {
   preparePluginFiles,
@@ -43,6 +44,8 @@ import { github } from "./github.js";
 import {
   type Db,
   saveSkill,
+  versionFiles,
+  versionAttachments,
   importedMetadata,
   SkillError,
   access,
@@ -282,14 +285,15 @@ export async function planRepoSkill(
   remote: Copy | undefined,
   full: string,
   remoteName?: string,
+  incoming = false,
 ) {
-  const local = await versionCopy(db, row.id, latest);
+  const local = await versionCopy(db, row.id, latest, !incoming);
   const base =
     row.repoBase === latest
       ? local
       : row.repoBase === null
         ? undefined
-        : await versionCopy(db, row.id, row.repoBase);
+        : await versionCopy(db, row.id, row.repoBase, false);
   if (
     remoteName !== undefined &&
     remoteName !== row.name &&
@@ -549,6 +553,14 @@ export async function syncRepo(
                         : executable.has(f.path),
                       modeKnown: true,
                     })),
+                  );
+                  await scanVersion(
+                    tx,
+                    { workspaceId: row.workspaceId, userId: repo.connectedBy },
+                    row.name,
+                    saved,
+                    await versionFiles(tx, saved.id),
+                    await versionAttachments(tx, saved.id),
                   );
                   if (row.repoBase === version.number)
                     await tx
@@ -1026,6 +1038,7 @@ export async function syncRepo(
                   [...files, ...attachments],
                   full,
                   name,
+                  true,
                 );
                 if (plan.kind === "merge") merged = plan.files;
                 else if (plan.kind !== "take") {

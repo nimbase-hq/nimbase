@@ -48,7 +48,7 @@ async function visibleBlob(db: Db, caller: Access) {
     exists(select 1 from skill_version_file f
       join skill_version v on v.id=f.version_id
       join ${skill} on ${skill.id}=v.skill_id and ${skill.kind}='skill'
-      where f.blob_hash=${blob.hash} and ${skillPolicy.scope})
+      where f.blob_hash=${blob.hash} and (v.review is null or v.review in ('warning','approved')) and ${skillPolicy.scope})
     or exists(select 1 from stack_plugin_file f join ${stack} on ${stack.id}=f.stack_id
       where f.blob_hash=${blob.hash} and ${stackPolicy.scope})
     or exists(select 1 from pending_upload p where p.hash=${blob.hash}

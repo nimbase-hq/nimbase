@@ -17,6 +17,7 @@ for (const file of [
   "file-transfer.js",
   "file-limits.js",
   "skills.js",
+  "security.js",
   "skill-document.js",
 ])
   cpSync("dist/shared/" + file, "dist/npm/shared/" + file);

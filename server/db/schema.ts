@@ -1,3 +1,4 @@
+import type { Finding } from "../../shared/security.js";
 import { sql } from "drizzle-orm";
 import { check } from "drizzle-orm/pg-core";
 import {
@@ -79,6 +80,7 @@ export const verification = pgTable("verification", {
   updatedAt: updated(),
 });
 export const workspace = pgTable("workspace", {
+  reviewSkills: boolean("review_skills").notNull().default(false),
   joinDomain: text("join_domain").unique(),
   publicLinks: boolean("public_links").notNull().default(true),
   id: id(),
@@ -90,6 +92,19 @@ const workspaceRef = () =>
   text("workspace_id")
     .notNull()
     .references(() => workspace.id, { onDelete: "cascade" });
+export const securityEvent = pgTable(
+  "security_event",
+  {
+    id: id(),
+    workspaceId: workspaceRef(),
+    actor: text(),
+    name: text(),
+    version: text(),
+    action: text().notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("security_events").on(t.workspaceId, t.createdAt)],
+);
 export const workspaceBilling = pgTable("workspace_billing", {
   workspaceId: workspaceRef().primaryKey(),
   customer: text().notNull().unique(),
@@ -223,6 +238,9 @@ export const skillVersion = pgTable(
     skillId: text("skill_id")
       .notNull()
       .references(() => skill.id, { onDelete: "cascade" }),
+    findings: jsonb().$type<Finding[]>(),
+    review: text({ enum: ["warning", "pending", "approved", "rejected"] }),
+    description: text(),
     number: integer().notNull(),
     version: text().notNull(),
     message: text().notNull(),

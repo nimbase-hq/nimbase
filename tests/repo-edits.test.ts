@@ -39,7 +39,7 @@ test("migrations 0024 through 0026 preserve a legacy connection and its files", 
     await local.client
       .insert(user)
       .values({ id: "u", name: "Reed", email: "reed@vale.example" });
-    await local.client.insert(workspace).values({ id: "w", name: "Vale" });
+    await pg.exec("insert into workspace(id,name) values ('w','Vale')");
     await local.client
       .insert(githubInstallation)
       .values({ id: "i", workspaceId: "w", connectedBy: "u", account: "vale" });

@@ -174,6 +174,10 @@ export async function stackDetail(
         false,
         false,
         names.map((s) => s.name),
+        false,
+        undefined,
+        "hide",
+        true,
       )
     ).map((s) => [s.name, s]),
   );
@@ -196,7 +200,7 @@ export async function stackDetail(
         names
           .filter((m) => visible.has(m.name))
           .map(async (m) => ({
-            ...(await detail(tx, policy, m.name)),
+            ...(await detail(tx, policy, m.name, undefined, false, true)),
             folder: m.folder,
           })),
       ),

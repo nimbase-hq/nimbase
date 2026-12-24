@@ -1,3 +1,4 @@
+import { Findings } from "../components/security";
 import {
   agentMetadata,
   serverDocument,
@@ -222,6 +223,28 @@ function Detail({ name }: { name: string }) {
                 busy={action.busy}
                 error={action.error || choices.error}
               />
+            )}
+            {data.scan && (
+              <Card className="grid gap-2 p-4">
+                <h2 className="font-medium">
+                  {
+                    {
+                      pending: "Awaiting admin approval",
+                      rejected: "Rejected by an admin",
+                      approved: "Approved by an admin",
+                      warning: "Security warnings",
+                    }[data.scan.status]
+                  }{" "}
+                  · v{data.semver}
+                </h2>
+                {["pending", "rejected"].includes(data.scan.status) && (
+                  <p>
+                    Agents cannot use this version. They keep the last released
+                    version, if available.
+                  </p>
+                )}
+                <Findings findings={data.scan.findings} />
+              </Card>
             )}
             <Tabs
               value={history ? "History" : "Files"}

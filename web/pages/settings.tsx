@@ -1,3 +1,4 @@
+import { Security } from "../components/security";
 import { AccessTokens } from "../components/access-tokens";
 import { Billing } from "../components/billing";
 import { type ReactNode, useContext, useState } from "react";
@@ -131,6 +132,7 @@ export function Settings() {
       <PageHeader>Settings</PageHeader>
       <div className="grid max-w-200 gap-8 p-6">
         {ws.role === "admin" && <Billing workspaceId={ws.id} />}
+        {ws.role === "admin" && <Security key={ws.id} />}
         <section className="grid gap-3">
           <h2 className="text-lead font-semibold">Account</h2>
           <Card>

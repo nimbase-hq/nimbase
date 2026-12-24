@@ -23,6 +23,9 @@ import {
   runningCode,
   pluginSummary,
 } from "./plugin-files.js";
+import { available } from "./release.js";
+import { decide, securityOverview, setPolicy } from "./security.js";
+import { securityDecision, securityPolicy } from "../shared/security.js";
 import { stackMembers } from "./stacks.js";
 import { stackPluginFile } from "./db/schema.js";
 import { downloadCredential } from "./uploads.js";
@@ -895,6 +898,22 @@ export function createApp(
       revokeToken(tx, c.get("userId"), c.req.param("id")),
     );
     return c.body(null, 204);
+  });
+  app.on(["GET", "PUT", "POST"], "/api/security", async (c) => {
+    const policy =
+      c.req.method === "PUT"
+        ? await body(c, z.object({ policy: securityPolicy }))
+        : undefined;
+    const decision =
+      c.req.method === "POST" ? await body(c, securityDecision) : undefined;
+    return c.json(
+      await db.transaction(async (tx) => {
+        const a = await memberContext(tx, c.get("userId"), true);
+        if (policy) await setPolicy(tx, a, policy.policy);
+        if (decision) await decide(tx, a, decision);
+        return securityOverview(tx, a);
+      }),
+    );
   });
   app.get("/api/billing", async (c) =>
     c.json(
@@ -1924,15 +1943,15 @@ export function createApp(
     const p = await skillPermission(tx, a, name, stack);
     const [row] = await tx.select().from(stack).where(eq(stack.id, p.id));
     const policy = await access(tx, a);
-    const members = (await stackMembers(tx, p.id, false, policy.scope)).filter(
-      (m) => m.state !== "archived",
-    );
+    const members = (
+      await stackMembers(tx, p.id, false, and(policy.scope, available))
+    ).filter((m) => m.state !== "archived");
     return pluginBundle(
       tx,
       row,
       await Promise.all(
         members.map(async (m) => ({
-          ...(await skillDetail(tx, policy, m.name)),
+          ...(await skillDetail(tx, policy, m.name, undefined, false, true)),
           folder: m.folder,
         })),
       ),
@@ -1949,13 +1968,16 @@ export function createApp(
         .where(
           and(
             eq(skill.workspaceId, m.workspaceId),
+            available,
             sql`${skill.state} <> 'archived'`,
           ),
         );
       const skills: Parameters<typeof archive>[1] = [];
       const permission = await access(tx, a);
       for (const { name } of names)
-        skills.push(await skillDetail(tx, permission, name));
+        skills.push(
+          await skillDetail(tx, permission, name, undefined, false, true),
+        );
       for (const { name } of await tx
         .select({ name: stack.name })
         .from(stack)
@@ -2456,7 +2478,7 @@ export function createApp(
               db,
               c.get("access"),
               c.req.param("name"),
-              !!c.get("connector"),
+              c.get("connector") ? true : "download",
             )
           ).attachments,
       c.req.param("hash"),
@@ -2859,7 +2881,7 @@ export function createApp(
         db,
         c.get("access"),
         c.req.param("name"),
-        !!c.get("connector"),
+        c.get("connector") ? true : "download",
       ),
     ),
   );
@@ -2870,7 +2892,7 @@ export function createApp(
     streamedJson(
       await db.transaction(
         async (tx) => {
-          const { id, state } = await skillPermission(
+          const { id, state, level } = await skillPermission(
             tx,
             c.get("access"),
             c.req.param("name"),
@@ -2885,6 +2907,7 @@ export function createApp(
               id,
               api.versionRef.parse(c.req.param("number")),
               c.req.query("metadata") === "1",
+              !!c.get("connector") || level !== "edit",
             )),
           };
         },

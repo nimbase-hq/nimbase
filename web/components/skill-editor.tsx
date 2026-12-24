@@ -1,4 +1,5 @@
 import { agentMetadata, serverDocument } from "../../shared/item-document";
+import { scanText } from "../../shared/scan";
 import { Segmented } from "./ui/segmented";
 import { useState, useRef } from "react";
 import { z } from "zod";
@@ -41,6 +42,15 @@ export function SkillEditor({
   const [bump, setBump] = useState("patch");
   const picker = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
+  const [description, setDescription] = useState(skill?.description ?? "");
+  const [instructions, setInstructions] = useState(skill?.instructions ?? "");
+  const warnings =
+    kind === "skill"
+      ? [
+          ...scanText("Description", description),
+          ...scanText("Instructions", instructions),
+        ]
+      : [];
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const nameErrors = [
@@ -147,6 +157,7 @@ export function SkillEditor({
               aria-invalid={error === "Add a description."}
               name="description"
               defaultValue={skill?.description}
+              onChange={(e) => setDescription(e.currentTarget.value)}
             />
           </label>
           {kind !== "mcp" && (
@@ -157,8 +168,18 @@ export function SkillEditor({
                 rows={8}
                 name="instructions"
                 defaultValue={skill?.instructions}
+                onChange={(e) => setInstructions(e.currentTarget.value)}
               />
             </label>
+          )}
+          {warnings.length > 0 && (
+            <ul role="status" className="text-label text-danger grid gap-1">
+              {warnings.map((warning) => (
+                <li key={warning.path + warning.rule}>
+                  {warning.path}, line {warning.line} — {warning.message}
+                </li>
+              ))}
+            </ul>
           )}
           {kind === "agent" && (
             <div className="grid grid-cols-2 gap-3">

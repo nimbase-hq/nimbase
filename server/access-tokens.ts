@@ -1,3 +1,4 @@
+import { released, available } from "./release.js";
 import { createHash, randomBytes } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { MiddlewareHandler } from "hono";
@@ -189,7 +190,10 @@ export function automationReads(db: Db): MiddlewareHandler {
       const rows = await db
         .select({ name: skill.name, state: skill.state })
         .from(stackSkill)
-        .leftJoin(skill, and(eq(skill.id, stackSkill.skillId), scope))
+        .leftJoin(
+          skill,
+          and(eq(skill.id, stackSkill.skillId), scope, available),
+        )
         .where(eq(stackSkill.stackId, s.id))
         .orderBy(stackSkill.position);
       return c.json({
@@ -233,7 +237,7 @@ export function automationReads(db: Db): MiddlewareHandler {
       })
       .from(skill)
       .innerJoin(skillVersion, eq(skillVersion.skillId, skill.id))
-      .where(readable)
+      .where(and(readable, released))
       .orderBy(skill.name, desc(skillVersion.number));
     const names = new Map(rows.map((r) => [r.id, r.name]));
     return c.json(

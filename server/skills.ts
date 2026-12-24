@@ -4,6 +4,8 @@ import {
   agentMetadata,
   serverDocument,
 } from "../shared/item-document.js";
+import { released, publishedDescription } from "./release.js";
+import { scanVersion } from "./security.js";
 import { blobStore, storageLimits } from "./blob-store.js";
 import { environmentFile, limitMessage } from "../shared/file-limits.js";
 import { codexNeeds, needsPath, renderNeeds } from "../shared/import-needs.js";
@@ -443,7 +445,7 @@ const columns = {
   branch: githubRepo.defaultBranch,
   folder: skill.folder,
   name: skill.name,
-  description: skill.description,
+  description: publishedDescription,
   version: version.number,
   semver: version.version,
   message: version.message,
@@ -458,10 +460,12 @@ function latest(
   start?: string,
   list = false,
   skillsOnly = false,
+  published = skillsOnly,
 ) {
   return db
     .selectDistinctOn([skill.name], {
       ...columns,
+      ...(!list ? { review: version.review, findings: version.findings } : {}),
       replacement: sql<
         string | null
       >`(select r.name from skill r where r.id=${skill.replacementId} and r.state <> 'archived' ${skillsOnly ? sql`and r.kind='skill'` : sql``} and r.id in (select ${skill.id} from ${skill} where ${p.scope}))`,
@@ -488,7 +492,13 @@ function latest(
     })
     .from(skill)
     .leftJoin(githubRepo, eq(skill.repoId, githubRepo.id))
-    .innerJoin(version, eq(skill.id, version.skillId))
+    .innerJoin(
+      version,
+      and(
+        eq(skill.id, version.skillId),
+        published ? released : sql`(${released} or ${p.fields.access}='edit')`,
+      ),
+    )
     .leftJoin(user, eq(user.id, version.authorUserId));
 }
 export async function detail(
@@ -497,8 +507,9 @@ export async function detail(
   name: string,
   start?: string,
   skillsOnly = false,
+  published = skillsOnly,
 ) {
-  const live = await versionDetail(db, p, name, start, skillsOnly);
+  const live = await versionDetail(db, p, name, start, skillsOnly, published);
   return { ...live, needs: readNeeds(live.files) };
 }
 async function versionDetail(
@@ -507,13 +518,15 @@ async function versionDetail(
   name: string,
   start?: string,
   skillsOnly = false,
+  published = skillsOnly,
 ) {
-  const [row] = await latest(db, p, start, false, skillsOnly)
+  const [row] = await latest(db, p, start, false, skillsOnly, published)
     .where(and(p.scope, eq(skill.name, name)))
     .orderBy(skill.name, desc(version.number));
   if (!row) throw new SkillError(404, "Skill not found.");
   if (skillsOnly) requireSkill(name, row.kind);
-  const { id, createdAt, originUrl, originSha, ...rest } = sourceFields(row);
+  const { id, createdAt, originUrl, originSha, review, findings, ...rest } =
+    sourceFields(row);
   const origin =
     originUrl && originSha
       ? {
@@ -529,6 +542,7 @@ async function versionDetail(
       ?.content.replace(header, "") ?? "";
   return {
     ...rest,
+    ...(review && findings ? { scan: { status: review, findings } } : {}),
     origin,
     attachments: await versionAttachments(db, id),
     instructions,
@@ -587,17 +601,34 @@ export async function readSkill(
   db: Db,
   a: Access,
   name: string,
-  agent: boolean | "connector" | "inspect" = false,
+  agent: boolean | "connector" | "inspect" | "download" = false,
   days?: number,
 ) {
   return db.transaction(
     async (tx) => {
       const policy = await access(tx, a);
       const start = days ? windowStart(days) : undefined;
-      const result = await detail(tx, policy, name, start, !!agent);
-      if (agent && agent !== "inspect" && result.state === "archived")
+      const result = await detail(
+        tx,
+        policy,
+        name,
+        start,
+        !!agent && agent !== "download",
+        !!agent,
+      );
+      if (
+        agent &&
+        agent !== "inspect" &&
+        agent !== "download" &&
+        result.state === "archived"
+      )
         throw new SkillError(409, name + " is archived.");
-      if (agent && agent !== "inspect" && !result.reachesAgents)
+      if (
+        agent &&
+        agent !== "inspect" &&
+        agent !== "download" &&
+        !result.reachesAgents
+      )
         throw new SkillError(
           result.offStack ? 403 : 404,
           result.offStack
@@ -672,9 +703,10 @@ export async function skillSummaries(
   agent: boolean | "catalog" = false,
   start = windowStart(30),
   archived: "show" | "only" | "hide" = "hide",
+  published = !!agent,
 ) {
   const p = await access(db, a);
-  const rows = await latest(db, p, start, agent !== true, !!agent)
+  const rows = await latest(db, p, start, agent !== true, !!agent, published)
     .where(
       and(
         p.scope,
@@ -943,7 +975,13 @@ export async function saveSkill(
         files = [writeItem(change.input, live.files[0].content)];
         message = change.input.message?.trim() || "Update " + files[0].path;
       } else if (change.kind === "restore") {
-        const restored = await historyVersion(tx, skillId, change.version);
+        const restored = await historyVersion(
+          tx,
+          skillId,
+          change.version,
+          false,
+          !!authorAgent,
+        );
         ({ files, attachments } = restored);
         message = "Restore v" + restored.semver;
       } else if (change.kind === "files") {
@@ -1103,6 +1141,7 @@ export async function saveSkill(
           blobHash: f.hash,
         })),
       );
+    await scanVersion(tx, a, name, saved, files, attachments);
     return detail(tx, policy, name);
   });
 }
@@ -1144,6 +1183,7 @@ export function changesSinceUse(
     .where(
       and(
         eq(version.skillId, skillId),
+        released,
         sql`${version.number} <= ${number} and ${version.createdAt} > (${lastUse})`,
       ),
     )
@@ -1152,9 +1192,14 @@ export function changesSinceUse(
 export async function history(db: Db, a: Access, name: string, agent = false) {
   return db.transaction(
     async (tx) => {
-      const { id } = await skillPermission(tx, a, name, skill, agent);
+      const { id, level } = await skillPermission(tx, a, name, skill, agent);
       return versions(tx)
-        .where(eq(version.skillId, id))
+        .where(
+          and(
+            eq(version.skillId, id),
+            agent || level !== "edit" ? released : undefined,
+          ),
+        )
         .orderBy(desc(version.number));
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -1165,6 +1210,7 @@ export async function historyVersion(
   skillId: string,
   reference: string | number,
   metadataOnly = false,
+  published = true,
 ) {
   const value = String(reference).replace(/^v/, "");
   const sequence = /^\d+$/.test(value) ? Number(value) : undefined;
@@ -1177,6 +1223,7 @@ export async function historyVersion(
     .where(
       and(
         eq(version.skillId, skillId),
+        published ? released : undefined,
         sequence === undefined
           ? eq(version.version, value)
           : eq(version.number, sequence),
@@ -1198,14 +1245,14 @@ export async function publicSkill(db: Db, token: string) {
           reason: skill.reason,
           state: skill.state,
           name: skill.name,
-          description: skill.description,
+          description: publishedDescription,
           version: version.number,
           semver: version.version,
           createdAt: version.createdAt,
           id: version.id,
         })
         .from(skill)
-        .innerJoin(version, eq(version.skillId, skill.id))
+        .innerJoin(version, and(eq(version.skillId, skill.id), released))
         .innerJoin(workspace, eq(workspace.id, skill.workspaceId))
         .where(
           and(
@@ -1253,14 +1300,14 @@ export async function linkedStack(tx: Db, token: string) {
       state: skill.state,
       id: version.id,
       name: skill.name,
-      description: skill.description,
+      description: publishedDescription,
       version: version.number,
       semver: version.version,
       createdAt: version.createdAt,
     })
     .from(stackSkill)
     .innerJoin(skill, eq(skill.id, stackSkill.skillId))
-    .innerJoin(version, eq(version.skillId, skill.id))
+    .innerJoin(version, and(eq(version.skillId, skill.id), released))
     .where(
       and(sql`${skill.state} <> 'archived'`, eq(stackSkill.stackId, row.id)),
     )

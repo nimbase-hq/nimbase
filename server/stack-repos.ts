@@ -4,6 +4,7 @@ import {
   storedPluginFiles,
   pluginBytes,
 } from "./plugin-files.js";
+import { released } from "./release.js";
 import { refreshMarketplace } from "./marketplace.js";
 import { planItem } from "../shared/sync/plan.js";
 import { memberContext } from "./people.js";
@@ -51,8 +52,9 @@ export async function versionCopy(
   db: Db,
   id: string,
   version: number,
+  published = true,
 ): Promise<RepoFile[]> {
-  const row = await historyVersion(db, id, version);
+  const row = await historyVersion(db, id, version, false, published);
   return [...row.files, ...row.attachments];
 }
 type Repo = typeof stackRepo.$inferSelect;
@@ -67,9 +69,10 @@ async function members(db: Db, id: string, allKinds = false) {
             latestSemver: skillVersion.version,
           })
           .from(skillVersion)
-          .where(eq(skillVersion.skillId, m.skillId))
+          .where(and(eq(skillVersion.skillId, m.skillId), released))
           .orderBy(desc(skillVersion.number))
           .limit(1);
+        if (!v) throw new SkillError(409, m.name + " has no released version.");
         return { ...m, ...v };
       }),
   );
@@ -826,6 +829,8 @@ export async function promote(
       attachments,
       message: "From " + repo.fullName,
     });
+    if (saved.scan?.status === "pending" || saved.scan?.status === "rejected")
+      return;
     const needsUpdate = !sameCopy(files, target);
     const fields = {
       base: needsUpdate && row ? row.base : saved.version,
