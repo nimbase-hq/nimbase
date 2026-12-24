@@ -33,14 +33,39 @@ services:
     volumes:
       - rustfs:/data
     command: ["/data"]
+  scanner:
+    build: ./scanner
+    network_mode: none
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    pids_limit: 96
+    cpus: 1
+    tmpfs:
+      - /tmp:size=128m,noexec,nosuid,nodev
+    volumes:
+      - scan-socket:/run/nimbase
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/nimbase/scan.sock"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
   app:
     build: .
+    volumes:
+      - scan-socket:/run/nimbase:ro
     depends_on:
+      scanner:
+        condition: service_healthy
       db:
         condition: service_healthy
     ports:
       - "4000:4000"
     environment:
+      NIMBASE_SCANNER_SOCKET: /run/nimbase/scan.sock
       DATABASE_URL: postgresql://nimbase:nimbase@db:5432/nimbase
       APP_URL: ${APP_URL:-http://localhost:4000}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET to at least 32 characters}
@@ -66,5 +91,6 @@ services:
       S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
       S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
 volumes:
+  scan-socket:
   rustfs:
   postgres:

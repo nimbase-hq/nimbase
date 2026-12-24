@@ -24,6 +24,7 @@ export const securityDecision = z.object({
 export const securityOverview = z.object({
   policy: securityPolicy,
   eligible: z.boolean(),
+  packageScanning: z.boolean().optional(),
   pending: z.array(
     z.object({
       id: z.string(),

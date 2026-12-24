@@ -12,7 +12,7 @@ export function Findings({ findings }: { findings: Finding[] }) {
   return (
     <ul className="text-label grid gap-1 break-words">
       {findings.map((f) => (
-        <li key={f.path + ":" + f.rule}>
+        <li key={JSON.stringify([f.path, f.rule, f.line])}>
           <bdi className="font-mono">{f.path}</bdi>
           {f.line && " · line " + f.line} — {f.message}
         </li>
@@ -99,6 +99,10 @@ const actions: Record<string, string> = {
   rejected: "Rejected",
   pending: "Held for review",
   warning: "Flagged",
+  "warning-package": "Package scan flagged",
+  "pending-package": "Held after package scan",
+  "warning-incomplete": "Package scan incomplete",
+  "pending-incomplete": "Held after incomplete package scan",
 };
 export function Security() {
   const { data, error, setData } = useResource("security", securityOverview);
@@ -137,6 +141,9 @@ export function Security() {
               )}
             </div>
             <p className="text-ink-soft text-label">
+              {data.packageScanning
+                ? "Built-in and offline package checks are enabled. "
+                : "Only built-in checks are enabled. "}
               {data.policy === "review"
                 ? "Agents keep the last released version until an admin approves a flagged update. New flagged skills stay unavailable."
                 : "New versions reach agents even when flagged. Existing holds stay in place."}{" "}

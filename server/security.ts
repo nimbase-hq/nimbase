@@ -1,3 +1,5 @@
+import { env } from "./env.js";
+import { scanPackage } from "./scanner.js";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { scanFiles } from "../shared/scan.js";
 import type { securityDecision, securityPolicy } from "../shared/security.js";
@@ -52,7 +54,8 @@ export async function scanVersion(
   files: { path: string; content: string }[],
   attachments: { path: string }[],
 ) {
-  const findings = scanFiles(files, attachments);
+  const packageFindings = await scanPackage(files);
+  const findings = [...scanFiles(files, attachments), ...packageFindings];
   const [row] = await tx
     .select({ enforce: workspace.reviewSkills, description: skill.description })
     .from(skill)
@@ -67,7 +70,13 @@ export async function scanVersion(
       findings: findings.length ? findings : null,
     })
     .where(eq(version.id, saved.id));
-  if (review) await record(tx, a, review, name, saved.version);
+  if (review) {
+    const action = packageFindings.length
+      ? review +
+        (packageFindings[0].rule === "incomplete" ? "-incomplete" : "-package")
+      : review;
+    await record(tx, a, action, name, saved.version);
+  }
 }
 export async function securityOverview(tx: Db, a: Access) {
   const [row] = await tx
@@ -100,6 +109,7 @@ export async function securityOverview(tx: Db, a: Access) {
   return {
     policy: row.reviewSkills ? "review" : "warn",
     eligible: await eligible(tx, a.workspaceId),
+    packageScanning: !!env.NIMBASE_SCANNER_SOCKET,
     pending,
     events,
   };

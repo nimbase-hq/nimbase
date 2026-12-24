@@ -11,6 +11,7 @@ export const envSchema = z
     NIMBASE_AUTH_DISABLED: z.string().optional(),
     NIMBASE_AUTH_DISABLED_AS: z.email().or(z.literal("")).optional(),
     TRUST_PROXY: optional,
+    NIMBASE_SCANNER_SOCKET: optional,
     RESEND_API_KEY: optional,
     EMAIL_FROM: optional,
     FEEDBACK_EMAIL: z.email().or(z.literal("")).optional(),
