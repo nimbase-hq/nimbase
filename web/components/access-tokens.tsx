@@ -175,7 +175,7 @@ export function AccessTokens() {
   const list = useResource("access-tokens", tokens, revision),
     action = useAction();
   return (
-    <section className="grid gap-3">
+    <section className="grid grid-cols-1 gap-3">
       <header className="flex items-center justify-between">
         <h2 className="text-lead font-semibold">Access tokens</h2>
         <Button onClick={() => create(true)}>New token</Button>

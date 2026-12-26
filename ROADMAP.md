@@ -15,14 +15,24 @@ Nimbase is where a team keeps its agent skills, grouped into stacks, for every a
 ## GitHub and codebases
 
 - Show a codebase's own skill folders as a stack.
-- Let a repo name the stacks it uses, with pinned versions.
+- Let a repo name the stacks it uses.
 - Treat a repo link and its default branch link as one source.
 - Sync from GitLab, Bitbucket and Azure DevOps.
 
 ## Quality
 
-- Scan skills for security and privacy risks on save.
 - Offer to merge overlapping skills.
+- Save a correction to a shared skill for everyone.
+- Compare a skill on past tasks before and after a change.
+- Connect a team's evals tool.
+
+## Review and access
+
+- Always review changes to chosen skills.
+- Release a version to a few people first.
+- Show who has the latest version.
+- Add single sign-on.
+- Add a full audit log.
 
 ## Local work
 
@@ -35,6 +45,9 @@ Nimbase is where a team keeps its agent skills, grouped into stacks, for every a
 
 ## Other
 
+- Take a new teammate from an invite straight to a first skill.
+- Turn a document into a skill.
+- Keep hosted skill files in a team's own bucket.
 - Join multiple workspaces with one account.
 - Add Slack integration.
 - Suggest skills from agent traces.

@@ -21,7 +21,7 @@ export function Segmented({
       value={value ?? selection}
       className={cn(
         "text-label font-medium",
-        "rounded-track bg-deep inline-flex h-8 gap-0.5 p-0.75",
+        "rounded-track bg-deep inline-flex min-h-8 gap-0.5 p-0.75",
         className,
       )}
       onValueChange={(value) => {
@@ -37,7 +37,7 @@ export function Segmented({
           value={option}
           className={cn(
             "rounded-row text-ink-soft data-[state=on]:bg-surface",
-            "data-[state=on]:text-ink data-[state=on]:shadow-ring px-2.5",
+            "data-[state=on]:text-ink data-[state=on]:shadow-ring px-2.5 max-sm:px-2",
           )}
         >
           {option}

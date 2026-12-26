@@ -1389,7 +1389,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
         id: team,
         level: "use",
         name: "Support",
-        detail: "Team · 1 people",
+        detail: "Team · 1 person",
       },
     ]),
   });
@@ -1500,7 +1500,7 @@ test("workspace sharing follows live grants, roles, teams and invite membership 
   await admin.request("skills/restricted", "DELETE");
   for (const [subject, detail] of [
     [direct, "ravi.sharing@brackenmoor.example"],
-    [group, "Team · 1 people"],
+    [group, "Team · 1 person"],
     [all, "Workspace · 3 people"],
   ] as const) {
     for (const level of ["use", "edit"]) {

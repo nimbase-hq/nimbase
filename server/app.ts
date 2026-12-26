@@ -167,6 +167,9 @@ async function body<T>(c: Context, schema: z.ZodType<T>) {
   }
   return schema.parse(value);
 }
+function peopleCount(count: number) {
+  return count + (count === 1 ? " person" : " people");
+}
 export function createApp(
   database: Database,
   authentication?: ReturnType<typeof createAuth>,
@@ -2635,13 +2638,13 @@ export function createApp(
                 kind: "workspace",
                 id: ws.id,
                 name: ws.name,
-                detail: "Workspace · " + people.length + " people",
+                detail: "Workspace · " + peopleCount(people.length),
               },
               ...teams.map((t) => ({
                 kind: "team",
                 id: t.id,
                 name: t.name,
-                detail: "Team · " + t.members.length + " people",
+                detail: "Team · " + peopleCount(t.members.length),
               })),
               ...people.map((p) => ({
                 kind: "user",

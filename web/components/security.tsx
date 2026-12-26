@@ -112,7 +112,7 @@ export function Security() {
       setData(await request("security", securityOverview, method, input)),
     );
   return (
-    <section id="security" className="grid gap-3">
+    <section id="security" className="grid grid-cols-1 gap-3">
       <h2 className="text-lead font-semibold">Skill security</h2>
       {(error || action.error) && (
         <p role="alert" className="text-danger">

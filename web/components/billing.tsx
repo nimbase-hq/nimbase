@@ -117,7 +117,7 @@ export function Billing({ workspaceId }: { workspaceId: string }) {
   if (!session && !data?.enabled)
     return error ? <p role="alert">{error}</p> : null;
   return (
-    <section className="grid gap-3">
+    <section className="grid grid-cols-1 gap-3">
       <h2 className="text-lead font-semibold">Plan</h2>
       {data?.enabled && (
         <Card className="divide-line-soft @container divide-y">

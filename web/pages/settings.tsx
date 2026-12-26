@@ -52,7 +52,7 @@ function Field({
   const action = useAction();
   return (
     <Row label={label} tip={tip}>
-      <div className="grid w-75 max-w-1/2 gap-1">
+      <div className="grid w-75 max-w-1/2 grid-cols-1 gap-1">
         <Input
           aria-label={label}
           value={draft}
@@ -130,10 +130,10 @@ export function Settings() {
   return (
     <>
       <PageHeader>Settings</PageHeader>
-      <div className="grid max-w-200 gap-8 p-6">
+      <div className="grid max-w-200 grid-cols-1 gap-8 p-6">
         {ws.role === "admin" && <Billing workspaceId={ws.id} />}
         {ws.role === "admin" && <Security key={ws.id} />}
-        <section className="grid gap-3">
+        <section className="grid grid-cols-1 gap-3">
           <h2 className="text-lead font-semibold">Account</h2>
           <Card>
             <Field
@@ -157,7 +157,7 @@ export function Settings() {
           {remove("account")}
         </section>
         {ws.role === "admin" && (
-          <section className="grid gap-3">
+          <section className="grid grid-cols-1 gap-3">
             <h2 className="text-lead font-semibold">Workspace</h2>
             <Card>
               <Field
