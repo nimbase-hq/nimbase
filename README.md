@@ -1,25 +1,19 @@
 <p align="center">
   <a href="https://nimbase.ai">
-    <img src="web/public/mark.svg" width="72" height="72" alt="Nimbase logo" />
+    <img src=".github/assets/banner.png" width="100%" alt="Nimbase. Your team’s agent skills in one place." />
   </a>
-</p>
-
-<h1 align="center">Nimbase</h1>
-
-<p align="center">The open-source registry for your team's agent skills.</p>
-
-<p align="center">
-  <a href="https://skills.nimbase.ai"><strong>Hosted app</strong></a> ·
-  <a href="https://nimbase.ai">Website</a> ·
-  <a href="#run-your-own">Run your own</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/nimbase-hq/nimbase/actions/workflows/ci.yml"><img src="https://github.com/nimbase-hq/nimbase/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-0f1319" alt="Licence: AGPL-3.0" /></a>
+  <a href="https://skills.nimbase.ai"><img src="https://img.shields.io/badge/open-Nimbase-0288D1" alt="Open Nimbase" /></a>
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-0f1319" alt="Pull requests welcome" /></a>
 </p>
+
+**[Nimbase](https://nimbase.ai) is an open-source registry for your team's agent skills.** Save a skill in Claude Code, improve it in Codex and share it with a teammate who uses ChatGPT. Each connected agent can fetch the latest version through MCP.
+
+Say your team keeps catching the same mistake in code review. Add the check to your shared `code-review` skill once. The next time a teammate's agent loads the skill, it gets the new check. You can see who changed it, review the diff and restore an earlier version.
 
 <p align="center">
   <a href="https://skills.nimbase.ai">
@@ -30,19 +24,23 @@
   </a>
 </p>
 
-Save a skill once and share it with your team. Every teammate's agent can then find and use it: Claude Code, Claude, ChatGPT, Codex, Cursor or any other MCP client. Each change is a numbered version with an author, so you can see what changed and go back.
+## Try it with your agent
 
-## What you get
+[Open Nimbase](https://skills.nimbase.ai), name your workspace and connect an agent. Try this prompt in a project you know.
 
-- **One home for skills.** A skill lives in Nimbase or in a GitHub repo you connect.
-- **Stacks in repos.** Admins can send shared skills to repos through pull requests and keep each repo’s edits.
-- **Every agent.** One MCP connector serves coding agents and chat apps. Agents look for a team skill before they start a task.
-- **No install step.** Once a skill is shared with you, your connected agents can use it.
-- **History.** Every save is a numbered version with its author, a person or their agent, and a diff. Undo or restore any of them.
-- **Sharing.** Share with a person, a team or the whole workspace, to use or to edit. A link covers people outside.
-- **Stacks.** Put skills in an ordered list and share them in one step.
-- **GitHub.** Sync skills from a repo on every push, or import one from any public repo.
-- **Your own models.** The server makes no model calls. All AI work runs on your agent.
+> Save a private skill called code-review. When reviewing a change, find one caller that might break, explain why and suggest a test. Cite the file and line.
+
+Then ask your agent to improve it.
+
+> Update code-review to check whether the suggested test already exists. Show me the diff.
+
+Share the skill with a teammate or connect a second agent. Ask it to use `code-review` on a change and tell you which version it used.
+
+## What you can share
+
+- **Skills.** Write a `SKILL.md` in Nimbase, import one from GitHub or sync a repository on every push.
+- **Stacks.** Group skills for a workflow and share them together. Admins can send a stack to multiple repositories through pull requests and preserve local edits.
+- **Access.** Give a person, team or workspace permission to use or edit a skill. Create a link to share outside your workspace.
 
 <p align="center">
   <picture>
@@ -51,7 +49,9 @@ Save a skill once and share it with your team. Every teammate's agent can then f
   </picture>
 </p>
 
-## Works with your agents
+## Connect an agent
+
+Nimbase serves skills through MCP. Your agent runs the instructions using its own model. Nimbase makes no model calls.
 
 | Agent                    | How it connects                                                                      |
 | ------------------------ | ------------------------------------------------------------------------------------ |
@@ -64,16 +64,25 @@ Save a skill once and share it with your team. Every teammate's agent can then f
 
 Claude Code, Codex and Cursor can also install the [plugin](plugins/nimbase).
 
-## Get started
+For agents that read local skill folders, the [CLI](cli/README.md) can preview an import and sync skills to your laptop.
 
-1. Sign in at [skills.nimbase.ai](https://skills.nimbase.ai) and name your workspace.
-2. Connect an agent. The app has a step for each one.
-3. Ask your agent to save a skill and share it with your team.
-4. Invite your team.
+## Local development
 
-## Run your own
+With Node.js 22 and Corepack installed, run the following commands.
 
-Start Nimbase and Postgres with Docker Compose. From a fresh clone, generate a sign-in secret with OpenSSL and start the app:
+```bash
+git clone https://github.com/nimbase-hq/nimbase
+cd nimbase
+corepack pnpm install
+NIMBASE_AUTH_DISABLED=true corepack pnpm dev
+```
+
+Open [localhost:5173](http://localhost:5173). The local development session signs you in as a sample user. Without `DATABASE_URL`, Nimbase stores data in embedded Postgres under `.data/pglite`.
+
+<details>
+<summary>Run the production build with Docker Compose</summary>
+
+Start Nimbase, Postgres and the skill scanner with Docker Compose. From a fresh clone, generate a sign-in secret with OpenSSL and start the app.
 
 ```bash
 git clone https://github.com/nimbase-hq/nimbase
@@ -84,28 +93,18 @@ docker compose up
 
 Open [localhost:4000](http://localhost:4000) and enter your email. Until you configure email delivery, the sign-in link appears in the Compose logs. See the [environment settings](.env.example) to configure your instance.
 
-## Contributing
-
-<details>
-<summary><strong>Set up a development checkout</strong></summary>
-
-With Node.js 22 installed, run these commands from the repository root:
-
-```bash
-corepack pnpm install
-NIMBASE_AUTH_DISABLED=true corepack pnpm dev
-```
-
-Open [localhost:5173](http://localhost:5173). The development app signs you in as a sample user.
-
-Before opening a pull request, run the formatter check, linter, type checker, tests and builds:
-
-```bash
-corepack pnpm check
-```
-
 </details>
 
-Read the [contributing guide](CONTRIBUTING.md) before opening a pull request. On your first one, the bot will ask you to sign the [contributor agreement](CLA.md). To report a vulnerability privately, use the [security policy](SECURITY.md).
+## Explore the code
+
+- [Web app](web/pages) · Edit skills, compare versions and manage stacks.
+- [MCP server](server/mcp) and [operations](server/operations) · See how agents find, use and update skills.
+- [Skill documents](shared/skill-document.ts) · Read and update `SKILL.md` files.
+- [CLI](cli) · Import and sync local skills.
+- [Tests](tests) and [agent evaluations](evals) · Check the product and exercise agent workflows.
+
+## Contributing
+
+Read the [contributing guide](CONTRIBUTING.md) and run `corepack pnpm check` before opening a pull request. On your first one, the bot will ask you to sign the [contributor agreement](CLA.md). To report a vulnerability privately, use the [security policy](SECURITY.md).
 
 [Product decisions](DECISIONS.md) · [Roadmap](ROADMAP.md) · [Design guidelines](DESIGN.md) · [AGPL-3.0 licence](LICENSE)
